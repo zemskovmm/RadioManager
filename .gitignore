@@ -1,0 +1,8 @@
+**/bin/
+**/obj/
+.vs/
+.DS_Store
+.env
+.local/
+**/appsettings.Local.json
+TestResults/

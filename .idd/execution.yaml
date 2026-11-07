@@ -1,0 +1,12 @@
+version: 1
+factory:
+  executionProfiles:
+    economy:
+      codex:
+        model: gpt-6-luna
+    standard:
+      codex:
+        model: gpt-6.1-terra
+    strong:
+      codex:
+        model: gpt-6.1-sol
