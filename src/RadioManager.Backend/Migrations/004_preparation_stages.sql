@@ -1,0 +1,20 @@
+CREATE TABLE IF NOT EXISTS PreparationStages (
+ TopicId CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ Stage VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ DependencyHash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ ResultJson MEDIUMTEXT NOT NULL,
+ AttemptId CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ UpdatedAt DATETIME(6) NOT NULL,
+ PRIMARY KEY (TopicId,Stage),
+ CONSTRAINT FK_Preparation_Topic FOREIGN KEY (TopicId) REFERENCES Topics(Id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS PreparationDiagnostics (
+ TopicId CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ AttemptId CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ Stage VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ Code VARCHAR(48) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ SemanticCoverageComplete BOOLEAN NOT NULL DEFAULT FALSE,
+ UpdatedAt DATETIME(6) NOT NULL,
+ PRIMARY KEY (TopicId,AttemptId,Stage),
+ CONSTRAINT FK_PreparationDiagnostics_Topic FOREIGN KEY (TopicId) REFERENCES Topics(Id)
+) ENGINE=InnoDB;

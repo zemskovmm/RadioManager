@@ -6,3 +6,6 @@
 .local/
 **/appsettings.Local.json
 TestResults/
+
+# Worktree-local Factory requests, credentials and orchestration state
+.idd/factory/

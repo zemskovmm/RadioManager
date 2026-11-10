@@ -1,0 +1,9 @@
+<Router AppAssembly="typeof(Program).Assembly">
+    <Found Context="routeData">
+        <AuthorizeRouteView RouteData="routeData">
+            <NotAuthorized><main><h1>Sign in required</h1><a href="/auth/sign-in">Sign in with Google</a></main></NotAuthorized>
+        </AuthorizeRouteView>
+        <FocusOnNavigate RouteData="routeData" Selector="h1" />
+    </Found>
+    <NotFound><main><h1>Page not found</h1><a href="/">Home</a></main></NotFound>
+</Router>

@@ -1,0 +1,16 @@
+@namespace Compatibility
+@page "/"
+@using Microsoft.AspNetCore.Components.Web
+@using static Microsoft.AspNetCore.Components.Web.RenderMode
+@rendermode InteractiveServer
+<!DOCTYPE html>
+<html lang="en">
+<head><title>Compatibility probe</title></head>
+<body>
+<h1>Blazor server compatibility probe</h1>
+<p>This is a toolchain probe. Radio Manager application features are not implemented.</p>
+<button @onclick="() => count++">Server interactions: @count</button>
+<script src="_framework/blazor.web.js"></script>
+</body>
+</html>
+@code { private int count; }

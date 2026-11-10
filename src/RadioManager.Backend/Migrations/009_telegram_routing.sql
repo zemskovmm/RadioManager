@@ -1,0 +1,27 @@
+CREATE TABLE IF NOT EXISTS TelegramRouting (
+ BotId BIGINT NOT NULL,
+ ChatId BIGINT NOT NULL,
+ MessageId BIGINT NOT NULL,
+ SenderId BIGINT NOT NULL,
+ InternalUser VARCHAR(128) NOT NULL,
+ Payload MEDIUMTEXT NOT NULL,
+ Route VARCHAR(16) NULL,
+ Token CHAR(32) NOT NULL,
+ CreatedAt DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+ Decision VARCHAR(16) NULL,
+ TopicId CHAR(36) NULL,
+ Delivery VARCHAR(16) NOT NULL DEFAULT 'Pending',
+ ResponseMessageId BIGINT NULL,
+ ResponseChatId BIGINT NULL,
+ Diagnostic VARCHAR(64) NULL,
+ RetryAt DATETIME(6) NULL,
+ PRIMARY KEY (BotId,ChatId,MessageId),
+ UNIQUE KEY UX_TelegramRouting_Token (Token)
+) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS TelegramClarificationActions (
+ BotId BIGINT NOT NULL,
+ CallbackId VARCHAR(128) NOT NULL,
+ PayloadHash CHAR(64) NOT NULL,
+ Outcome VARCHAR(64) NULL,
+ PRIMARY KEY (BotId,CallbackId)
+) ENGINE=InnoDB;

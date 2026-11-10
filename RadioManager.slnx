@@ -1,0 +1,15 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/RadioManager.AppHost/RadioManager.AppHost.csproj" />
+    <Project Path="src/RadioManager.Backend/RadioManager.Backend.csproj" />
+    <Project Path="src/RadioManager.Telegram/RadioManager.Telegram.csproj" />
+    <Project Path="src/RadioManager.Web/RadioManager.Web.csproj" />
+    <Project Path="src/RadioManager.Worker/RadioManager.Worker.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/RadioManager.Backend.IntegrationTests/RadioManager.Backend.IntegrationTests.csproj" />
+    <Project Path="tests/RadioManager.Backend.WebTests/RadioManager.Backend.WebTests.csproj" />
+    <Project Path="tests/RadioManager.Telegram.Tests/RadioManager.Telegram.Tests.csproj" />
+    <Project Path="tests/RadioManager.Web.Tests/RadioManager.Web.Tests.csproj" />
+  </Folder>
+</Solution>
