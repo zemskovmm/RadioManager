@@ -52,7 +52,7 @@ static class LivePreparationSmoke
             var humanTitle = second ? "Bridge opening" : null;
             var topic = (await topics.CreateAsync(new(original, humanTitle, "", "synthetic smoke"))).Topic;
             var attempt = (await processing.TryClaimAsync(topic.Id, TimeSpan.FromMinutes(2)))!;
-            using var handler = new CountHandler(controlled ? (second ? CorrectionModel() : LibraryModel()) : new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false }); using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(50) };
+            using var handler = new CountHandler(controlled ? (second ? CorrectionModel() : LibraryModel()) : new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false }, second ? 3 : 4); using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(50) };
             var service = new TextPreparationService(topics, processing, new TextSearchService(cs), new WebSourceService(), model,
                 new() { Lease = TimeSpan.FromMinutes(2), ModelTimeout = TimeSpan.FromSeconds(45), MaximumModelAttempts = 1 }, http);
             var result = await service.PrepareAsync(attempt);
@@ -60,6 +60,9 @@ static class LivePreparationSmoke
             var diagnostics = await processing.GetPreparationDiagnosticsAsync(attempt);
             Console.WriteLine($"Smoke: {handler.Count} inference request(s); provider HTTP {handler.LastStatus}; result {result.Error?.ToString() ?? "published"}.");
             Console.WriteLine("Stages: " + string.Join(", ", diagnostics.Select(d => $"{d.Step}={d.Code}")));
+            if (persisted is null || persisted.Id != topic.Id || persisted.OriginalContent != original || (humanTitle is not null && persisted.Title != humanTitle))
+                throw new InvalidOperationException("Smoke identity/original/human title preservation failed.");
+            Console.WriteLine($"Persistence: identity/original/human title preserved; location {persisted.Location.Folder}; generated fields {(string.IsNullOrEmpty(persisted.FinalContent) && persisted.Title == humanTitle ? "unpublished" : "present")}.");
             if (result.PublishedTopic is null || persisted is null || persisted.Id != topic.Id || persisted.Location.Folder != SystemFolder.Inbox || persisted.OriginalContent != original || string.IsNullOrWhiteSpace(persisted.Title) || (humanTitle is not null && persisted.Title != humanTitle) || string.IsNullOrWhiteSpace(persisted.FinalContent) ||
                 !diagnostics.Any(d => d.Step == PreparationStep.Extraction && d.Code == PreparationDiagnosticCode.Validated) ||
                 (humanTitle is null && !diagnostics.Any(d => d.Step == PreparationStep.Headline && d.Code == PreparationDiagnosticCode.Validated)) ||
@@ -82,10 +85,11 @@ static class LivePreparationSmoke
     sealed class CountHandler : DelegatingHandler
     {
         internal int Count; internal int LastStatus;
-        internal CountHandler(HttpMessageHandler inner) : base(inner) { }
+        readonly int limit;
+        internal CountHandler(HttpMessageHandler inner, int limit) : base(inner) { this.limit = limit; }
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
-            if (Interlocked.Increment(ref Count) > 12) throw new InvalidOperationException("Inference request budget exhausted.");
+            if (Interlocked.Increment(ref Count) > limit) throw new InvalidOperationException("Inference request budget exhausted.");
             var response = await base.SendAsync(request, ct); LastStatus = (int)response.StatusCode;
             if (Environment.GetEnvironmentVariable("RADIOMANAGER_SMOKE_EVIDENCE_DIR") is { } dir)
             {

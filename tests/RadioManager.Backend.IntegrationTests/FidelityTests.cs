@@ -7,6 +7,7 @@ static class FidelityTests
     public static async Task Run(string cs, string root, Action<string> pass)
     {
         await HeadlineTests.Run(cs, root, pass);
+        await ArticleTests.Run(cs, root, pass);
         const string original = "The fictional town of Alderwick opened a library on Tuesday. The council said it cost 2 million dollars. Officials say it may serve 5,000 residents, but that estimate is not confirmed.";
         var topics = new TopicService(cs, new ManagedAttachmentStore(root));
         var processing = new ProcessingService(cs);
@@ -21,8 +22,6 @@ static class FidelityTests
         foreach (var article in badArticles)
             await Reject("Editorial", (_, _) => JsonSerializer.Serialize(new NewsArticle(article)), "observed or altered article");
         await Reject("Editorial", (_, _) => JsonSerializer.Serialize(new NewsArticle("The station is open on Sunday.")), "dropped contracted negation", source: "The station isn't open on Sunday.");
-        foreach (var title in new[] { "Library will serve 5,000 residents", "Library built for community access", "Library construction cost 2 million dollars" })
-            await Reject("Headline", (_, data) => JsonSerializer.Serialize(ControlledModel.Headline(data, title)), "unsupported headline", title: null);
         foreach (var corruption in new[] { "invented", "number", "quote", "source", "omission", "meaning", "uncertainty" })
             await Reject("Extraction", (_, data) =>
             {
@@ -146,7 +145,7 @@ static class FidelityTests
         pass("independent semantic evidence rejects event reversal despite identical protected tokens and numbers");
 
         // Reconstruct the previous release's actual dependency identity and ungrounded cached payloads.
-        foreach (var previousContract in new[] { "contracts-v1", "grounded-copyedit-v2", "evidence-reviewed-edit-v3", "evidence-reviewed-edit-v4-fact-index", "evidence-reviewed-edit-v5-source-passages" })
+        foreach (var previousContract in new[] { "contracts-v1", "grounded-copyedit-v2", "evidence-reviewed-edit-v3", "evidence-reviewed-edit-v4-fact-index", "evidence-reviewed-edit-v5-source-passages", "evidence-reviewed-edit-v6-headline-claims", "evidence-reviewed-edit-v7-expressed-uncertainty", "evidence-reviewed-edit-v8-claim-relative-headline" })
         {
             var legacy = (await topics.CreateAsync(new("Legacy cache migration test.", null, "", ""))).Topic;
             var legacyAttempt = (await processing.TryClaimAsync(legacy.Id, TimeSpan.FromSeconds(30)))!;
@@ -203,7 +202,14 @@ static class FidelityTests
         {
             var item = (await topics.CreateAsync(new(source, title, "", "fidelity-negative"))).Topic;
             var attempt = (await processing.TryClaimAsync(item.Id, TimeSpan.FromSeconds(30)))!;
-            using var handler = new ControlledModel { Override = (step, data) => step == badStep ? response(step, data) : null };
+            using var handler = new ControlledModel { Override = (step, data) => {
+                if (step == badStep) return response(step, data);
+                if (badStep != "Editorial" || step != "Fidelity") return null;
+                using var doc = JsonDocument.Parse(data);
+                var review = ControlledModel.Verification(doc.RootElement);
+                return JsonSerializer.Serialize(review with { Article = [review.Article[0] with {
+                    Relation = "Unsupported", Reason = "Independent controlled reviewer rejects changed meaning, attribution, uncertainty or unsupported additions." }] });
+            } };
             using var http = new HttpClient(handler);
             var outcome = await PreparationTests.Service(cs, root, http).PrepareAsync(attempt);
             var saved = (await topics.GetAsync(item.Id))!;

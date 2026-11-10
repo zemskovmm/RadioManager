@@ -81,54 +81,62 @@ internal static partial class SourceFidelity
     private static string Prose(string text) => Regex.Replace(text.Trim(), @"\s+", " ");
     // These checks establish specific invariants, never general semantic equivalence. The independent
     // reviewer must explain the remaining edits and can require intervention despite passing them.
-    private static void Guard(string source, string result, bool headline, bool local = true)
+    private static void Guard(string source, string result, bool headline)
     {
-        // Expand negative contractions for the invariant check, without rewriting published prose.
-        string[] GuardTokens(string text) => Tokens(text).SelectMany(t => t.Replace('’', '\'') switch {
-            "can't" => new[] { "can", "not" }, "won't" => new[] { "will", "not" },
-            var n when n.EndsWith("n't", StringComparison.Ordinal) => new[] { n[..^3], "not" },
-            _ => new[] { t }
-        }).ToArray();
-        var from = GuardTokens(source); var to = GuardTokens(result);
-        var numbers = from.Where(t => t.Any(char.IsDigit) || t is "$" or "€" or "£" or "%").ToArray();
-        var changed = to.Where(t => t.Any(char.IsDigit) || t is "$" or "€" or "£" or "%").ToArray();
+        var from = Tokens(source); var to = Tokens(result);
+        var numbers = from.Where(t => t.Any(char.IsDigit) || (headline && t == "%")).ToArray();
+        var changed = to.Where(t => t.Any(char.IsDigit) || (headline && t == "%")).ToArray();
         if (headline ? changed.Any(t => changed.Count(x => x == t) > numbers.Count(x => x == t)) : !numbers.SequenceEqual(changed)) Fail();
         if (headline)
         {
-            string Event(string token) => token switch {
-                "opened" or "opens" or "opening" => "open", "closed" or "closes" or "closing" => "close", _ => token
-            };
-            var sourceEvents = from.Select(Event).ToArray(); var titleEvents = to.Select(Event).ToArray();
-            foreach (var (positive, negative) in new[] { ("open", "close"), ("approved", "rejected"), ("increased", "decreased") })
-                if (sourceEvents.Contains(positive) && titleEvents.Contains(negative) || sourceEvents.Contains(negative) && titleEvents.Contains(positive)) Fail("headline event reversal");
             // If a number is retained its stated scale cannot silently change or disappear.
             var scales = new[] { "thousand", "million", "billion", "trillion", "percent" };
             for (var i = 0; i < to.Length; i++)
                 if (to[i].Any(char.IsDigit))
                 {
                     var positions = Enumerable.Range(0, from.Length).Where(n => from[n] == to[i]);
-                    if (!positions.Any(n => n + 1 >= from.Length || !scales.Contains(from[n + 1])
-                        || i + 1 < to.Length && to[i + 1] == from[n + 1])) Fail("headline numeric scale");
+                    string Scale(string[] tokens, int index) => index + 1 < tokens.Length && scales.Contains(tokens[index + 1]) ? tokens[index + 1] : "";
+                    if (!positions.Any(n => Scale(from, n) == Scale(to, i))) Fail("headline numeric scale");
                 }
+            // Currency symbols express units, not a national currency. Keep explicit
+            // national/code specificity and currency family changes mechanically bounded.
+            string Currency(string token) => token switch {
+                "$" or "dollar" or "dollars" => "dollar",
+                "€" or "euro" or "euros" => "euro",
+                "£" or "pound" or "pounds" => "pound", _ => token
+            };
+            var currencyWords = new[] { "dollar", "euro", "pound", "yen", "sterling", "usd", "eur", "gbp", "cad", "aud", "nzd", "us", "american", "canadian", "australian", "british" };
+            var sourceCurrency = from.Select(Currency).ToArray();
+            if (to.Select(Currency).Where(currencyWords.Contains).Any(t => !sourceCurrency.Contains(t))) Fail("headline currency specificity");
+            // Attribution, uncertain modality and other qualifications apply to claims,
+            // not every word in a supporting paragraph. The mandatory independent
+            // candidate-dependent review decides their semantic preservation.
+            return;
         }
-        string Normalize(string t) => t switch { "says" => "say", "officals" => "officials", "councel" => "council", "aims" => "aim", "goals" => "goal", "benefits" => "benefit", _ => t };
-        var protectedWords = new HashSet<string>(StringComparer.Ordinal) {
-            "not", "no", "never", "without", "may", "might", "could", "will", "would", "should", "must", "can", "possibly", "probably", "allegedly", "reportedly", "unconfirmed", "estimated", "estimate", "approximately", "around",
-            "say", "said", "according", "officials", "council", "researchers", "proved",
-            "usd", "eur", "gbp", "us", "american", "dollar", "dollars", "pound", "pounds", "euro", "euros", "sterling", "yen", "billion", "million", "thousand",
-            "aim", "goal", "purpose", "benefit", "motivation", "enhance", "improve", "provide", "construction", "building", "funding" };
-        var left = from.Select(Normalize).Where(protectedWords.Contains).ToArray();
-        var right = to.Select(Normalize).Where(protectedWords.Contains).ToArray();
-        if (!headline && !left.SequenceEqual(right)) Fail();
-        if (headline && right.Any(t => right.Count(x => x == t) > left.Count(x => x == t))) Fail();
-        if (headline && local && left.Where(t => t is "say" or "said" or "according" or "officials" or "council" or "researchers" or "proved")
-            .Any(t => !right.Contains(t))) Fail();
-        // Qualification is checked locally against the actual headline evidence, allowing
-        // unrelated details to be omitted by selecting a narrower complete source passage.
-        var qualifiers = new HashSet<string>(StringComparer.Ordinal) {
-            "may", "might", "could", "not", "no", "never", "without", "unconfirmed", "possibly", "probably",
-            "allegedly", "reportedly", "estimated", "estimate", "approximately", "around" };
-        if (headline && local && left.Where(qualifiers.Contains).Any(t => !right.Contains(t))) Fail();
+        // Only mechanically comparable quantities and explicit units are invariants here.
+        // Attribution, polarity, modality, purpose and lexical changes belong to the mandatory
+        // independent semantic review; a word sequence cannot establish their meaning.
+        string Unit(string token) => token switch {
+            "percent" or "%" => "%", "kilometres" or "kilometers" or "kilometre" or "kilometer" or "km" => "km",
+            "metres" or "meters" or "metre" or "meter" => "m", "kilograms" or "kilogram" or "kg" => "kg",
+            "grams" or "gram" or "g" => "g", "miles" or "mile" => "mile",
+            "hours" or "hour" => "hour", "minutes" or "minute" => "minute",
+            "seconds" or "second" => "second", "litres" or "liters" or "litre" or "liter" => "litre", _ => token };
+        var units = new HashSet<string> { "thousand", "million", "billion", "trillion", "%", "km", "m", "kg", "g", "mile", "hour", "minute", "second", "litre" };
+        string[] Measures(string[] tokens) => Enumerable.Range(0, tokens.Length).Where(i => tokens[i].Any(char.IsDigit))
+            .Select(i => tokens[i] + ":" + string.Join(":", tokens.Skip(i + 1).Select(Unit).TakeWhile(units.Contains))).ToArray();
+        if (!Measures(from).SequenceEqual(Measures(to))) Fail("article quantity scale or unit");
+        string ArticleCurrency(string token) => token switch {
+            "$" or "dollar" or "dollars" => "dollar", "€" or "euro" or "euros" => "euro",
+            "£" or "pound" or "pounds" => "pound", _ => token };
+        var currencies = new HashSet<string> { "dollar", "euro", "pound", "yen", "sterling", "usd", "eur", "gbp", "cad", "aud", "nzd" };
+        var specificity = new HashSet<string> { "us", "american", "canadian", "australian", "british" };
+        string[] CurrencyUnits(string[] tokens) => tokens.Select(ArticleCurrency).Where(currencies.Contains).ToArray();
+        // National qualifiers are relevant only with a currency; 'new library' is ordinary prose.
+        string[] Specificity(string[] tokens) => tokens.Any(t => currencies.Contains(ArticleCurrency(t)))
+            ? tokens.Where(t => specificity.Contains(t)).ToArray() : [];
+        if (!CurrencyUnits(from).SequenceEqual(CurrencyUnits(to)) || !Specificity(from).SequenceEqual(Specificity(to)))
+            Fail("article currency specificity");
     }
     [System.Diagnostics.CodeAnalysis.DoesNotReturn]
     private static void Fail(string reason = "fidelity") => throw new InvalidPreparationException(reason);

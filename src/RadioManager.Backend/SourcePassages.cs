@@ -10,7 +10,7 @@ internal sealed record PassageSelection([property: JsonRequired] string PassageI
 // not assertions about linguistic meaning: abbreviations can be kept together by paragraph.
 internal static class SourcePassages
 {
-    internal const string Contract = "evidence-reviewed-edit-v7-expressed-uncertainty";
+    internal const string Contract = "evidence-reviewed-edit-v9-semantic-article";
     internal static SourcePassage[] Create(IReadOnlyList<PreparationSource> sources)
     {
         if (sources.Select(s => s.SourceId).Distinct(StringComparer.Ordinal).Count() != sources.Count)

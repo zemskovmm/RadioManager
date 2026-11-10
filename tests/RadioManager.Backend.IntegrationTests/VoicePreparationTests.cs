@@ -101,15 +101,15 @@ static class VoicePreparationTests
             var topic = await New(); using var vh = new VoiceModel(); using var v = new HttpClient(vh);
             using var th = new ControlledModel { Override = (step, input) =>
             {
-                if (step != stage) return null;
+                if (step != stage && !(stage == "Editorial" && step == "Fidelity")) return null;
                 if (step == "Editorial") return JsonSerializer.Serialize(new NewsArticle("The mayor said the bridge may open Tuesday to provide benefits."));
                 using var json = JsonDocument.Parse(input); var review = ControlledModel.Verification(json.RootElement);
                 return JsonSerializer.Serialize(review with { Article = review.Article.Select(p => p with { Relation = "Unsupported" }).ToArray() });
             } };
             using var text = new HttpClient(th); using var service = Service(text, v);
-            Check((await service.PrepareAsync(await Claim(topic))).Error == ProcessingError.InvalidResult && (await topics.GetAsync(topic.Id))!.FinalContent == "", "voice invention/fidelity rejection " + stage);
+            Check((await service.PrepareAsync(await Claim(topic))).Error == ProcessingError.InvalidResult && (await topics.GetAsync(topic.Id))!.FinalContent == "" && th.Calls.GetValueOrDefault("Fidelity") == 1, "voice invention/fidelity rejection " + stage);
         }
-        pass("voice-derived article cannot bypass invention invariants or mandatory fidelity rejection");
+        pass("voice-derived invented benefit reaches independent review and cannot bypass mandatory fidelity rejection");
         // A controlled executable stalls with a child process while actual retained audio is on stdin.
         // This exercises decoding ownership cancellation and tree cleanup without live recognition.
         foreach (var mode in new[] { "cancel", "stop", "move", "reenter", "deadline" })

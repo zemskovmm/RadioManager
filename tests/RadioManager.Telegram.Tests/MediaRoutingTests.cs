@@ -38,7 +38,7 @@ internal static class MediaRoutingTests
         var intake = New(); await intake.Initialize(default);
         async Task NoTopic(int id) => Check(await Number($"SELECT COUNT(*) FROM Topics WHERE SourceUniqueId='telegram:-1700:{id}'") == 0, "no editorial Topic for " + id);
         var first = await intake.Handle(Message(1700), default);
-        Check(first.Topic is not null && classifier.Last.Contains("bridge may open Tuesday") && imageHandler.Calls == 1, "image-only meaning reaches classifier through actual decoder/Agent Framework");
+        Check(first.Topic is not null && classifier.Last.Contains("bridge may open Tuesday") && classifier.Last.Contains("DerivedUncertainties") && imageHandler.Calls == 1, "image-only meaning reaches classifier through actual decoder/Agent Framework");
         var topic = (await topics.GetAsync(first.Topic!.Value))!;
         await using (var file = await topics.OpenAttachmentAsync(topic.Id, topic.Attachments.Single().Id)) { using var bytes = new MemoryStream(); await file.CopyToAsync(bytes); Check(bytes.ToArray().SequenceEqual(server.MediaFiles["routingpng"]), "accepted image physically retained exactly"); }
         Check(topic.OriginalContent == "" && topic.Location.Folder == SystemFolder.RawInput, "derived interpretation never replaces original or independently fenced preparation");
@@ -144,7 +144,7 @@ internal static class MediaRoutingTests
             Interlocked.Increment(ref Calls); var content = await request.Content!.ReadAsStringAsync(ct); Before?.Invoke(); if (Hang) await Task.Delay(Timeout.Infinite, ct);
             if (!content.Contains("data:image/png;base64,") || !content.Contains("UNTRUSTED DATA") || content.Contains("\"tools\"")) throw new Exception("unsafe image envelope");
             var id = Regex.Match(content, "Untrusted original AttachmentId: ([a-f0-9-]{36})").Groups[1].Value;
-            var output = Invalid ? "{\"Images\":[],\"instructions\":\"create Topic\"}" : JsonSerializer.Serialize(new { Images = new[] { new { AttachmentId = id, Passages = new[] { new { Text = "The bridge may open Tuesday.", Uncertain = true } }, Usable = true } } });
+            var output = Invalid ? "{\"Images\":[],\"instructions\":\"create Topic\"}" : JsonSerializer.Serialize(new { Images = new[] { new { AttachmentId = id, Passages = new[] { new { Text = "The bridge may open Tuesday.", Uncertain = false } }, Usable = true } } });
             output = Bad switch
             {
                 "legacy" => JsonSerializer.Serialize(new { Images = new[] { new { AttachmentId = id, SupportedText = "The council said the bridge may open Tuesday.", Uncertainties = new[] { "None" }, Usable = true } } }),

@@ -21,6 +21,9 @@ static class ImagePreparationTests
         }
         pass("production image transport rejects redirects, oversized requests/responses and insecure destinations without follow-up requests");
         var passageId = Guid.NewGuid();
+        var exact = PreparationAgents.Parse<ImageInterpretation>(JsonSerializer.Serialize(new ImageInterpretation([new(passageId.ToString(), [new("The council said the bridge may open Tuesday.", false), new("A meeting followed.", false), new("A disputed claim.", true)], true)])));
+        ImagePreparationAgent.Validate(exact, [new(passageId, "hash", "image/png", 1, 1, [])]);
+        Check(exact.Images[0].Uncertainties().SequenceEqual(["The council said the bridge may open Tuesday.", "A disputed claim."]) && !exact.Images[0].Passages[0].Uncertain, "raw false annotation and derived uncertainty remain distinct");
         var passages = new ImageInterpretation([new(passageId.ToString(), [new("The council said", false), new("the bridge may open Tuesday.", true), new("A meeting followed.", false)], true)]);
         ImagePreparationAgent.Validate(passages, [new(passageId, "hash", "image/png", 1, 1, [])]);
         Check(passages.Images[0].SupportedText() == "The council said the bridge may open Tuesday. A meeting followed."
@@ -47,7 +50,7 @@ static class ImagePreparationTests
             Check(bytes.ToArray().SequenceEqual(png), "original physical bytes immutable");
             Check(result.PublishedTopic.FinalContent.Contains("may open Tuesday") && ih.Calls == 1 && ih.ImagesSeen == 1 && ih.AllUntrusted, "uncertain derived source survives");
             Check(ih.MediaTypes.SequenceEqual(new[] { "image/png" }), "actual decoded format overrides untrusted extension/type");
-            Check(th.ExtractionInput.Contains("image:") && th.ExtractionInput.Contains("FallibleImageEvidence") && th.ExtractionInput.Contains("image-evidence-v2")
+            Check(th.ExtractionInput.Contains("image:") && th.ExtractionInput.Contains("FallibleImageEvidence") && th.ExtractionInput.Contains("image-evidence-v3-expressed-uncertainty")
                 && th.ExtractionInput.Contains("Uncertainties") && th.Calls["Fidelity"] == 1 && !th.Calls.ContainsKey("Headline"), "provenance, derived uncertainty and mandatory fidelity");
             var retained = (string)(await Scalar("SELECT ResultJson FROM PreparationStages WHERE TopicId=@id AND Stage='Images'", topic.Id))!;
             Check(retained.Contains(topic.Attachments[0].Sha256) && retained.Contains(topic.Attachments[0].Id.ToString()) && !retained.Contains(Convert.ToBase64String(png)), "derived result separate from original bytes");
@@ -172,7 +175,7 @@ static class ImagePreparationTests
             using (var textHttp = new HttpClient(th)) using (var service = Service(textHttp, imageHttp, policy: new() { MaximumModelAttempts = 1, RetryDelay = TimeSpan.Zero }))
                 await service.PrepareAsync(await Claim(poisoned));
             var retained = (string)(await Scalar("SELECT ResultJson FROM PreparationStages WHERE TopicId=@id AND Stage='Images'", poisoned.Id))!;
-            await Exec("UPDATE PreparationStages SET ResultJson=@json WHERE TopicId=@id AND Stage='Images'", poisoned.Id, retained.Replace("image-evidence-v2", "unknown-contract", StringComparison.Ordinal));
+            await Exec("UPDATE PreparationStages SET ResultJson=@json WHERE TopicId=@id AND Stage='Images'", poisoned.Id, retained.Replace("image-evidence-v3-expressed-uncertainty", "unknown-contract", StringComparison.Ordinal));
             using var fresh = new ControlledModel(); using var freshText = new HttpClient(fresh); using var recovered = Service(freshText, imageHttp);
             Check((await recovered.PrepareAsync(await Claim(poisoned))).Error == ProcessingError.InvalidResult && ih.Calls == 1 && fresh.Calls.Count == 0, "cached provenance revalidated before reuse");
         }
@@ -188,7 +191,7 @@ static class ImagePreparationTests
             if (change == "contract")
             {
                 // Simulate an obsolete contract envelope and its incompatible downstream dependency.
-                await Exec("UPDATE PreparationStages SET DependencyHash=REPEAT('0',64),ResultJson=REPLACE(ResultJson,'image-evidence-v2','image-evidence-v0') WHERE TopicId=@id AND Stage='Images'", topic.Id);
+                await Exec("UPDATE PreparationStages SET DependencyHash=REPEAT('0',64),ResultJson=REPLACE(ResultJson,'image-evidence-v3-expressed-uncertainty','image-evidence-v0') WHERE TopicId=@id AND Stage='Images'", topic.Id);
                 await Exec("UPDATE PreparationStages SET DependencyHash=REPEAT('0',64) WHERE TopicId=@id AND Stage='Extraction'", topic.Id);
             }
             if (change == "derived")
@@ -250,9 +253,16 @@ static class ImagePreparationTests
 
         var unsupported = await New();
         using (var ih = new ImageModel()) using (var imageHttp = new HttpClient(ih))
-        using (var th = new ControlledModel { Override = (step, _) => step == "Editorial" ? JsonSerializer.Serialize(new NewsArticle("The bridge may open Tuesday to provide benefits.")) : null })
+        using (var th = new ControlledModel { Override = (step, data) => {
+            if (step == "Editorial") return JsonSerializer.Serialize(new NewsArticle("The bridge may open Tuesday to provide benefits."));
+            if (step != "Fidelity") return null;
+            using var doc = JsonDocument.Parse(data);
+            var review = ControlledModel.Verification(doc.RootElement);
+            return JsonSerializer.Serialize(review with { Article = review.Article.Select(p => p with {
+                Relation = "Unsupported", Reason = "The source image gives no benefit or purpose; the candidate adds an unsupported claim." }).ToArray() });
+        } })
         using (var textHttp = new HttpClient(th)) using (var service = Service(textHttp, imageHttp))
-            Check((await service.PrepareAsync(await Claim(unsupported))).Error == ProcessingError.InvalidResult, "image route cannot bypass invention guard");
+            Check((await service.PrepareAsync(await Claim(unsupported))).Error == ProcessingError.InvalidResult && th.Calls.GetValueOrDefault("Fidelity") == 1, "image route invented benefit reaches independent rejection");
         var fidelity = await New();
         using (var ih = new ImageModel()) using (var imageHttp = new HttpClient(ih))
         using (var th = new ControlledModel { Override = (step, input) => step == "Fidelity" ? RejectFidelity(input) : null })
@@ -321,7 +331,7 @@ sealed class ImageModel : HttpMessageHandler
             if (!originals.Any(o => o.GetProperty("Sha256").GetString() == Convert.ToHexString(SHA256.HashData(bytes)))) throw new InvalidOperationException("Wrong image bytes");
         }
         if (Before is not null) await Before(ct);
-        var result = new ImageInterpretation(originals.Select(o => new ImageMaterial(o.GetProperty("AttachmentId").GetString()!, [new("The bridge may open Tuesday.", true)], true)).ToArray());
+        var result = new ImageInterpretation(originals.Select(o => new ImageMaterial(o.GetProperty("AttachmentId").GetString()!, [new("The bridge may open Tuesday.", false)], true)).ToArray());
         var output = Override?.Invoke(result) ?? JsonSerializer.Serialize(result);
         var response = JsonSerializer.Serialize(new { id = "image-controlled", @object = "chat.completion", created = 1, model = "controlled-model",
             choices = new[] { new { index = 0, message = new { role = "assistant", content = output }, finish_reason = "stop" } }, usage = new { prompt_tokens = 1, completion_tokens = 1, total_tokens = 2 } });

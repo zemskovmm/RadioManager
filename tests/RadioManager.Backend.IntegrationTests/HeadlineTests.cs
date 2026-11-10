@@ -12,30 +12,35 @@ static class HeadlineTests
         const string estimate = "Officials say it may serve 5,000 residents, but that estimate is not confirmed.";
         var topics = new TopicService(cs, new ManagedAttachmentStore(root));
         var processing = new ProcessingService(cs);
-        foreach (var (title, selected, accepted) in new[] {
-            ("Alderwick opens library", opening, true),
-            ("The council said it cost 2 million dollars", cost, true),
-            ("Officials say it may serve 5,000 residents; estimate not confirmed", estimate, true),
-            ("Alderwick opens library for community benefit", opening, false),
-            ("Alderwick closes library", opening, false),
-            ("Library opens in Alderwick at $2 million cost; it may serve 5,000 residents, estimate not confirmed", original, false),
-            ("Library cost $2 million", cost, false), // observed live candidate loses attribution and adds currency specificity
-            ("The council said it cost $2 million", cost, false),
-            ("The council said it cost 2 million US dollars", cost, false),
-            ("The council said it cost 3 million dollars", cost, false),
-            ("The council said it cost 2 billion dollars", cost, false),
-            ("The council said it cost 2 dollars", cost, false),
-            ("It cost 2 million dollars", cost, false),
-            ("Officials say it will serve 5,000 residents", estimate, false),
-            ("Officials say it may serve 5,000 residents", estimate, false),
-            ("Officials say it may serve 5,000 residents; estimate confirmed", estimate, false) })
-        {
-            await Exercise(title, selected, accepted);
-        }
+        foreach (var (title, selected) in new[] {
+            ("Alderwick opens library", opening),
+            ("Alderwick opens library", original),
+            ("The council said it cost 2 million dollars", cost),
+            ("The council said it cost $2 million", cost),
+            ("According to the council, it cost $2 million", cost),
+            ("Officials say it may serve 5,000 residents; estimate not confirmed", estimate) })
+            await Exercise(title, selected, true);
+        foreach (var title in new[] {
+            "The council said it cost 2 million US dollars", "The council said it cost 2 million USD",
+            "The council said it cost €2 million", "The council said it cost 3 million dollars",
+            "The council said it cost 2 billion dollars", "The council said it cost 2 dollars" })
+            await Exercise(title, cost, false);
+        await Exercise("Alderwick closes library", opening, false, semanticDisagreement: true);
+        // These are semantic judgments by the independent reviewer, not lexical rules.
+        foreach (var (title, selected) in new[] {
+            ("Alderwick opens library for community benefit", opening),
+            ("Researchers proved it cost 2 million dollars", cost),
+            ("Officials say it will serve 5,000 residents", estimate),
+            ("Officials say it may serve 5,000 residents; estimate confirmed", estimate),
+            ("Library construction cost 2 million dollars", cost) })
+            await Exercise(title, selected, false, semanticDisagreement: true);
         await Exercise("Alderwick opens library", opening, false, semanticDisagreement: true);
         // A lexically plausible changed relationship still needs independent semantic review.
         await Exercise("Tuesday opens Alderwick library", opening, false, semanticDisagreement: true);
-        pass("source-bound headline MySQL: short opening omits unrelated cost/uncertain estimate; attributed estimate succeeds; observed $ candidate, specificity, scale, attribution, negation, purpose and event changes rejected; independent semantic disagreement blocks publication");
+        // Reproduce the actual private candidate. Passing mechanical checks does not
+        // approve its meaning: a separate reviewer may still reject its cost framing.
+        await Exercise("Alderwick Opens New Library at $2 Million Cost", original, false, semanticDisagreement: true);
+        pass("source-bound headline MySQL: equivalent currency/attribution and short paragraph-supported title pass; quantity/scale/national specificity guards and independent semantic certainty/attribution/purpose/reversal rejection retained");
 
         foreach (var corruption in new[] { "missing", "unknown", "duplicate", "null", "fabricated", "legacy", "wrongtype", "other-source" })
             await Exercise("Alderwick opens library", opening, false, corruption: corruption);
