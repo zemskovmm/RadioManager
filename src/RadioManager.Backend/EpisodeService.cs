@@ -3,7 +3,7 @@ using MySqlConnector;
 
 namespace RadioManager.Backend;
 
-public sealed class EpisodeService(string connectionString, TimeProvider? timeProvider = null)
+public sealed class EpisodeService(string connectionString, TimeProvider? timeProvider = null) : IEpisodeService
 {
     private readonly TimeProvider clock = timeProvider ?? TimeProvider.System;
     private const string Projection = "e.Id,e.BroadcastDate,e.Theme,e.Aired,COALESCE(r.Revision,1),c.EpisodeId IS NOT NULL";

@@ -13,6 +13,8 @@ using Microsoft.Extensions.Hosting;
 using RadioManager.Web;
 
 if (args.Contains("--console")) { await ConsoleTests.Run(); return; }
+if (args.Contains("--cloud")) { await CloudHostTests.RunAsync(); return; }
+if (args.Contains("--cloud-console")) { await CloudConsoleTests.RunAsync(); return; }
 
 var root = Path.Combine(Path.GetTempPath(), "radiomanager-web-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(root);
@@ -48,10 +50,11 @@ try
     var transport = factory.Transport;
     var cookies = new CookieContainer();
     using var client = factory.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false, HandleCookies = false });
-    async Task<HttpResponseMessage> Send(string path, HttpMethod? method = null, HttpContent? content = null)
+    async Task<HttpResponseMessage> Send(string path, HttpMethod? method = null, HttpContent? content = null, string? encoding = null)
     {
         using var request = new HttpRequestMessage(method ?? HttpMethod.Get, path) { Content = content };
         request.Headers.TryAddWithoutValidation("Cookie", cookies.GetCookieHeader(new Uri(client.BaseAddress!, path)));
+        if (encoding is not null) request.Headers.AcceptEncoding.ParseAdd(encoding);
         var response = await client.SendAsync(request);
         if (response.Headers.TryGetValues("Set-Cookie", out var values)) foreach (var cookie in values) cookies.SetCookies(new Uri("https://localhost"), cookie);
         return response;
@@ -65,7 +68,7 @@ try
         return await Send("/signin-google?code=controlled-code&state=" + Uri.EscapeDataString(state));
     }
     const string approved = "{\"sub\":\"google-123\",\"email\":\"team@example.test\",\"email_verified\":true,\"name\":\"Team Presenter\"}";
-    foreach (var path in new[] { "/", "/_blazor/negotiate?negotiateVersion=1", "/_blazor" })
+    foreach (var path in new[] { "/", "/_blazor/negotiate?negotiateVersion=1", "/_blazor", "/console.css", "/_framework/blazor.web.js" })
     {
         var response = await Send(path, path.Contains("negotiate") ? HttpMethod.Post : null);
         Check(response.StatusCode is HttpStatusCode.Redirect or HttpStatusCode.Unauthorized, "anonymous application/circuit blocked: " + path);
@@ -101,6 +104,24 @@ try
     Check(page.StatusCode == HttpStatusCode.OK && html.Contains("team@example.test") && html.Contains("Team Presenter") && html.Contains("blazor.web.js"), "approved actual cookie renders server profile and Blazor");
     Check(!html.Contains("simulated-secret") && !html.Contains("access_token"), "no client credentials/tokens");
     Check((await Send("/_framework/blazor.web.js")).StatusCode == HttpStatusCode.OK, "Blazor browser script is served");
+    foreach (var (path, mediaType) in new[] { ("/console.css", "text/css"), ("/_framework/blazor.web.js", "text/javascript") })
+    {
+        using var asset = await Send(path);
+        Check(asset.StatusCode == HttpStatusCode.OK && asset.Content.Headers.ContentType?.MediaType == mediaType, "production asset and MIME type: " + path);
+        var bytes = await asset.Content.ReadAsByteArrayAsync();
+        Check(bytes.Length > 0, "production asset is not empty: " + path);
+        if (path == "/console.css")
+        {
+            var source = await File.ReadAllBytesAsync("src/RadioManager.Web/wwwroot/console.css");
+            Check(bytes.SequenceEqual(source), "production CSS matches source");
+        }
+        using var compressed = await Send(path, encoding: "gzip");
+        Check(compressed.StatusCode == HttpStatusCode.OK && compressed.Content.Headers.ContentEncoding.Contains("gzip"), "production compressed asset: " + path);
+        using var gzip = new System.IO.Compression.GZipStream(await compressed.Content.ReadAsStreamAsync(), System.IO.Compression.CompressionMode.Decompress);
+        using var decoded = new MemoryStream();
+        await gzip.CopyToAsync(decoded);
+        Check(bytes.SequenceEqual(decoded.ToArray()), "production compressed asset matches identity: " + path);
+    }
     var negotiate = await Send("/_blazor/negotiate?negotiateVersion=1", HttpMethod.Post);
     Check(negotiate.StatusCode == HttpStatusCode.OK && (await negotiate.Content.ReadAsStringAsync()).Contains("connectionToken"), "approved interactive negotiation");
     await using (var restartedHost = new HostFactory())
@@ -145,6 +166,7 @@ sealed class HostFactory : WebApplicationFactory<WebHostMarker>
     public GoogleTransport Transport { get; } = new();
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
+        builder.UseEnvironment(Environments.Production);
         builder.UseContentRoot(Path.GetFullPath("src/RadioManager.Web"));
         builder.ConfigureServices(services =>
         {

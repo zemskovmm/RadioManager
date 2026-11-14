@@ -97,7 +97,8 @@ static AIAgent CreateProbeAgent(string key, string deployment, OpenAIClientOptio
         .AsAIAgent(new ChatClientAgentOptions
         {
             Name = "CompatibilityOnly",
-            ChatOptions = new() { Instructions = "Reply with exactly compatibility-ok. Do not use tools.", MaxOutputTokens = 12 }
+            // Completion budgets include reasoning, not just the short visible answer.
+            ChatOptions = new() { Instructions = "Reply with exactly compatibility-ok. Do not use tools.", MaxOutputTokens = 4096 }
         });
 
 record InferenceConfig(string Endpoint, string Key, string Deployment);
@@ -105,16 +106,19 @@ record InferenceConfig(string Endpoint, string Key, string Deployment);
 sealed class SyntheticChatHandler : HttpMessageHandler
 {
     public int RequestCount { get; private set; }
-    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         RequestCount++;
         if (request.Method != HttpMethod.Post || request.RequestUri?.AbsolutePath != "/openai/v1/chat/completions")
             throw new InvalidOperationException("Unexpected adapter request shape.");
-        return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+        using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
+        if (!body.RootElement.TryGetProperty("max_completion_tokens", out var budget) || budget.GetInt32() != 4096 || body.RootElement.TryGetProperty("max_tokens", out _) || body.RootElement.TryGetProperty("tools", out _))
+            throw new InvalidOperationException("Unexpected reasoning-inclusive completion budget or tools.");
+        return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
         {
             Content = new StringContent("""
                 {"id":"synthetic-probe","object":"chat.completion","created":1,"model":"synthetic-model","choices":[{"index":0,"message":{"role":"assistant","content":"compatibility-ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}
                 """, System.Text.Encoding.UTF8, "application/json")
-        });
+        };
     }
 }

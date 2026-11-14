@@ -86,12 +86,13 @@ static class FidelityTests
             (original, original),
             ("The council said the library aims to provide resources and services to the local community.", "The council said the library aims to provide resources and services to the local community.") })
         {
+            var summary = ControlledModel.CompactAll(clean);
             var item = (await topics.CreateAsync(new(source, null, "", "fidelity-positive"))).Topic;
             var attempt = (await processing.TryClaimAsync(item.Id, TimeSpan.FromSeconds(30)))!;
-            using var handler = new ControlledModel { Override = (step, data) => step == "Headline" ? JsonSerializer.Serialize(ControlledModel.Headline(data, clean)) : step == "Editorial" ? JsonSerializer.Serialize(new NewsArticle(clean)) : null };
+            using var handler = new ControlledModel { Override = (step, data) => step == "Headline" ? JsonSerializer.Serialize(ControlledModel.Headline(data, clean)) : step == "Editorial" ? JsonSerializer.Serialize(new NewsArticle(summary)) : null };
             using var http = new HttpClient(handler);
             var outcome = await PreparationTests.Service(cs, root, http).PrepareAsync(attempt);
-            Check(outcome.PublishedTopic is { Location.Folder: SystemFolder.Inbox } && outcome.PublishedTopic.FinalContent == clean && outcome.PublishedTopic.OriginalContent == source, "positive copy-edit and supported purpose");
+            Check(outcome.PublishedTopic is { Location.Folder: SystemFolder.Inbox } && outcome.PublishedTopic.FinalContent == "Unconfirmed lead: " + summary && outcome.PublishedTopic.OriginalContent == source, "positive concise copy-edit retains lead uncertainty");
         }
         pass("grounded MySQL successes: ordinary spelling, grammar insertion/removal, natural wording, clean article, supported purpose and uncertainty");
 
@@ -103,7 +104,7 @@ static class FidelityTests
         using (var http = new HttpClient(handler))
         {
             var outcome = await PreparationTests.Service(cs, root, http).PrepareAsync(shortAttempt);
-            Check(outcome.PublishedTopic?.Title == shortTitle && outcome.PublishedTopic.FinalContent == longSource && handler.Calls["Fidelity"] == 1, "short entailed headline independently reviewed against longer source");
+            Check(outcome.PublishedTopic?.Title == "Unconfirmed: " + shortTitle && outcome.PublishedTopic.FinalContent == "Unconfirmed lead: " + longSource && handler.Calls["Fidelity"] == 1, "short entailed headline independently reviewed against longer unconfirmed lead");
         }
         pass("grounded MySQL short headline from longer certain statement without whole-fact token equality");
 
@@ -118,7 +119,7 @@ static class FidelityTests
                     "uncertain" => [passage with { Relation = "Uncertain", Reason = "Cannot establish that this wording preserves the original meaning." }],
                     "quote" => [passage with { Evidence = [new("submission", original + " Invented evidence.")] }],
                     "source" => [passage with { Evidence = [new("invented-source", original)] }],
-                    "coverage" => [passage with { Evidence = [new("submission", "The fictional town of Alderwick opened a library on Tuesday.")] }],
+                    "coverage" => [passage with { Evidence = [] }],
                     "output" => [passage with { Text = "A different article." }],
                     _ => [passage with { Reason = "Approved" }]
                 } });
@@ -130,7 +131,7 @@ static class FidelityTests
         var reversed = (await topics.CreateAsync(new(original, "Human event title", "", "fidelity-event"))).Topic;
         var reversedAttempt = (await processing.TryClaimAsync(reversed.Id, TimeSpan.FromSeconds(30)))!;
         using (var handler = new ControlledModel { Override = (step, data) => {
-            if (step == "Editorial") return JsonSerializer.Serialize(new NewsArticle(original.Replace("opened", "closed")));
+            if (step == "Editorial") return JsonSerializer.Serialize(new NewsArticle(ControlledModel.CompactAll(original.Replace("opened", "closed"))));
             if (step != "Fidelity") return null;
             using var doc = JsonDocument.Parse(data);
             var review = ControlledModel.Verification(doc.RootElement);
@@ -140,7 +141,8 @@ static class FidelityTests
         {
             var outcome = await PreparationTests.Service(cs, root, http).PrepareAsync(reversedAttempt);
             var saved = (await topics.GetAsync(reversed.Id))!;
-            Check(handler.Calls["Fidelity"] == 1 && outcome.Error == ProcessingError.InvalidResult && saved.FinalContent == "" && saved.Title == "Human event title" && saved.OriginalContent == original, "semantic event reversal blocks publication after invariant checks pass");
+            Check(handler.Calls["Fidelity"] == 1 && outcome.Error is null && saved.FinalContent.StartsWith("Unconfirmed submitted note:")
+                && !saved.FinalContent.Contains("closed") && saved.Title == "Human event title" && saved.OriginalContent == original, "semantic event reversal replaces candidate after invariant checks pass");
         }
         pass("independent semantic evidence rejects event reversal despite identical protected tokens and numbers");
 
@@ -170,7 +172,7 @@ static class FidelityTests
             using (var http = new HttpClient(handler))
             {
                 var result = await PreparationTests.Service(cs, root, http).PrepareAsync(legacyAttempt);
-                Check(result.PublishedTopic?.Title == legacy.OriginalContent && handler.Calls["Extraction"] == 1 && handler.Calls["Headline"] == 1 && handler.Calls["Editorial"] == 1, "old validated contracts cannot bypass upgraded checks");
+                Check(result.PublishedTopic?.Title == "Unconfirmed: " + legacy.OriginalContent && handler.Calls["Extraction"] == 1 && handler.Calls["Headline"] == 1 && handler.Calls["Editorial"] == 1, "old validated contracts cannot bypass upgraded checks");
             }
         }
         pass("grounded contract upgrade invalidates actual previous model/source dependency identities and cached unsupported results");
@@ -194,7 +196,7 @@ static class FidelityTests
         using (var http = new HttpClient(handler))
         {
             var outcome = await PreparationTests.Service(cs, root, http).PrepareAsync(draftAttempt, new PreparationRunOptions { RerunSteps = [PreparationStep.Editorial] });
-            Check(outcome.PublishedTopic?.FinalContent == "The government opened the centre." && !handler.Calls.ContainsKey("Extraction") && handler.Calls["Fidelity"] == 1, "changed candidate invalidates previously successful fidelity cache");
+            Check(outcome.PublishedTopic?.FinalContent == "Unconfirmed lead: The government opened the centre." && !handler.Calls.ContainsKey("Extraction") && handler.Calls["Fidelity"] == 1, "changed candidate invalidates previously successful fidelity cache");
         }
         pass("changed article rerun invalidates durable successful fidelity result while preserving reusable extraction");
 
@@ -203,7 +205,12 @@ static class FidelityTests
             var item = (await topics.CreateAsync(new(source, title, "", "fidelity-negative"))).Topic;
             var attempt = (await processing.TryClaimAsync(item.Id, TimeSpan.FromSeconds(30)))!;
             using var handler = new ControlledModel { Override = (step, data) => {
-                if (step == badStep) return response(step, data);
+                if (step == badStep)
+                {
+                    var raw = response(step, data);
+                    // Preserve the semantic mutation while meeting the new short-summary shape.
+                    return badStep == "Editorial" ? JsonSerializer.Serialize(new NewsArticle(ControlledModel.CompactAll(PreparationAgents.Parse<NewsArticle>(raw).Markdown))) : raw;
+                }
                 if (badStep != "Editorial" || step != "Fidelity") return null;
                 using var doc = JsonDocument.Parse(data);
                 var review = ControlledModel.Verification(doc.RootElement);
@@ -213,7 +220,9 @@ static class FidelityTests
             using var http = new HttpClient(handler);
             var outcome = await PreparationTests.Service(cs, root, http).PrepareAsync(attempt);
             var saved = (await topics.GetAsync(item.Id))!;
-            Check(outcome.Error == ProcessingError.InvalidResult && outcome.PublishedTopic is null && saved.Id == item.Id && saved.FinalContent == "" && saved.Title == title && saved.OriginalContent == source && saved.Location.Folder == SystemFolder.ParsingErrors, label);
+            Check(outcome.Error is null && outcome.PublishedTopic is not null && saved.Id == item.Id
+                && saved.FinalContent.StartsWith("Unconfirmed submitted note:") && saved.Title == title
+                && saved.OriginalContent == source && saved.Location.Folder == SystemFolder.Inbox, label);
             await using var sql = new MySqlConnection(cs); await sql.OpenAsync();
             await using var command = new MySqlCommand("SELECT COUNT(*) FROM PreparationStages WHERE TopicId=@id AND Stage=@stage", sql);
             command.Parameters.AddWithValue("@id", item.Id.ToString()); command.Parameters.AddWithValue("@stage", badStep);

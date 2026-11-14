@@ -1,0 +1,151 @@
+using RadioManager.Storage;
+
+namespace RadioManager.Backend;
+
+public sealed class CloudCompositionService(AzureWorkspace workspace) : ICompositionService
+{
+    public async Task<EpisodeContents> GetEpisodeAsync(Guid id, CancellationToken cancellationToken = default)
+    {
+        var snapshot = await workspace.ReadAsync(cancellationToken);
+        var episode = await CloudRecords.EpisodeAsync(snapshot, id, cancellationToken) ?? throw new KeyNotFoundException("Episode not found.");
+        return new(episode, await ReadContentsAsync(snapshot, l => l.EpisodeId == id, false, cancellationToken));
+    }
+
+    public async Task<CurrentEpisodeContents> GetCurrentAsync(CancellationToken cancellationToken = default)
+    {
+        var snapshot = await workspace.ReadAsync(cancellationToken);
+        var slot = await CloudRecords.CurrentAsync(snapshot, cancellationToken);
+        var episode = slot.EpisodeId is Guid id ? await CloudRecords.EpisodeAsync(snapshot, id, cancellationToken) : null;
+        var topics = slot.EpisodeId is Guid currentId ? await ReadContentsAsync(snapshot, l => l.EpisodeId == currentId, false, cancellationToken) : [];
+        return new(new(slot.Generation, episode), topics);
+    }
+
+    public async Task<IReadOnlyList<Topic>> GetFolderAsync(SystemFolder folder, CancellationToken cancellationToken = default)
+    {
+        ValidateFolder(folder);
+        return await ReadContentsAsync(await workspace.ReadAsync(cancellationToken), l => l.Folder == folder, true, cancellationToken);
+    }
+
+    public Task<Topic> MoveToFolderAsync(Guid id, long expectedRevision, SystemFolder folder, long? expectedSourceEpisodeRevision = null, CancellationToken cancellationToken = default)
+    {
+        ValidateFolder(folder);
+        return MoveAsync(id, expectedRevision, folder, null, null, expectedSourceEpisodeRevision, false, cancellationToken);
+    }
+    public Task<Topic> RemoveToInboxAsync(Guid id, long expectedRevision, long expectedSourceEpisodeRevision, CancellationToken cancellationToken = default)
+        => MoveAsync(id, expectedRevision, SystemFolder.Inbox, null, null, expectedSourceEpisodeRevision, true, cancellationToken);
+    public Task<Topic> MoveToEpisodeAsync(Guid id, long expectedRevision, Episode destination, long? expectedSourceEpisodeRevision = null, CancellationToken cancellationToken = default)
+        => MoveAsync(id, expectedRevision, null, destination, null, expectedSourceEpisodeRevision, false, cancellationToken);
+    public Task<Topic> AppendToCurrentAsync(Guid id, long expectedRevision, CurrentEpisode observedCurrent, long? expectedSourceEpisodeRevision = null, CancellationToken cancellationToken = default)
+        => MoveAsync(id, expectedRevision, null, null, observedCurrent, expectedSourceEpisodeRevision, false, cancellationToken);
+
+    // The frozen integration parameter appendCurrent retains the old Move's requireEpisode
+    // semantics: RemoveToInbox sets it; current appends are identified by the current argument.
+    internal Task<Topic> MoveAsync(Guid id, long expectedRevision, SystemFolder? folder, Episode? destination, CurrentEpisode? current,
+        long? expectedSourceEpisodeRevision, bool appendCurrent, CancellationToken ct, bool regenerate = false, SystemFolder? requiredSource = null)
+        => workspace.MutateAsync(async (tx, token) =>
+        {
+            var slot = await CloudRecords.CurrentAsync(tx, token);
+            Guid? target = destination?.Id;
+            if (current is not null)
+            {
+                if (slot.Generation != current.Generation || slot.EpisodeId != current.Episode?.Id) throw new EpisodeConflictException();
+                destination = current.Episode;
+                target = slot.EpisodeId;
+            }
+            if (destination is not null)
+            {
+                var actual = await CloudRecords.EpisodeAsync(tx, destination.Id, token) ?? throw new KeyNotFoundException("Episode not found.");
+                if (actual.Revision != destination.Revision || actual.IsCurrent != destination.IsCurrent) throw new EpisodeConflictException();
+            }
+            var topic = await CloudRecords.TopicAsync(tx, id, token) ?? throw new KeyNotFoundException("Topic not found.");
+            if (requiredSource is not null && topic.Location.Folder != requiredSource) throw new EditorialConflictException();
+            if (regenerate && topic.Location.Folder == SystemFolder.AiProcessing) throw new EditingProhibitedException();
+            if (folder == SystemFolder.AiProcessing && !regenerate && topic.FinalContent.Length != 0) throw new ProcessingEntryProhibitedException();
+            if (topic.Revision != expectedRevision) throw new EditorialConflictException();
+            if (appendCurrent && topic.Location.EpisodeId is null) throw new EditorialConflictException();
+            if (topic.Location.EpisodeId is Guid source)
+            {
+                var actual = await CloudRecords.EpisodeAsync(tx, source, token) ?? throw new InvalidDataException("Topic Episode is missing.");
+                if (actual.Revision != expectedSourceEpisodeRevision) throw new EpisodeConflictException();
+            }
+            else if (expectedSourceEpisodeRevision is not null) throw new EpisodeConflictException();
+            if (current is not null && target is null) target = CloudEpisodeService.InsertCurrent(tx, slot).Id;
+            if (topic.Location.EpisodeId != target || topic.Location.Folder != folder)
+                await ApplyMovementAsync(tx, topic, folder, target, token);
+            var result = await CloudRecords.TopicAsync(tx, id, token) ?? throw new InvalidDataException("Moved Topic is missing.");
+            if (regenerate)
+            {
+                result = result with { FinalContent = "" };
+                CloudRecords.SetTopic(tx, result);
+                CloudRecords.Signal(tx, "prepare", id.ToString("D"));
+            }
+            return result;
+        }, ct);
+
+    internal static async Task ApplyMovementAsync(WorkspaceTransaction tx, Topic topic, SystemFolder? folder, Guid? episodeId, CancellationToken ct)
+    {
+        if (folder is SystemFolder destinationFolder) ValidateFolder(destinationFolder);
+        if ((folder is null) == (episodeId is null)) throw new ArgumentException("A Topic requires exactly one folder or Episode location.");
+        if ((topic.Location.Folder == SystemFolder.AiProcessing || folder is SystemFolder.RawInput or SystemFolder.AiProcessing)
+            && await tx.GetAsync<ProcessingDiagnostics>(CloudRecords.ProcessingKey(topic.Id), ct) is { } work
+            && (topic.Location.Folder == SystemFolder.AiProcessing || work.Stage == ProcessingStage.Cancelled))
+            tx.Set(CloudRecords.ProcessingKey(topic.Id), work with
+            {
+                AttemptId = null, LeaseUntilUtc = null, RetryAtUtc = null,
+                Stage = topic.Location.Folder == SystemFolder.AiProcessing ? ProcessingStage.Cancelled : ProcessingStage.Waiting,
+                UpdatedAtUtc = tx.UtcNow
+            });
+        long? order = episodeId is Guid target ? await NextOrderAsync(tx, target, ct) : null;
+        var moved = topic with { Location = new(folder, episodeId, order), Revision = checked(topic.Revision + 1) };
+        CloudRecords.SetTopic(tx, moved);
+        foreach (var episode in new[] { topic.Location.EpisodeId, episodeId }.OfType<Guid>().Distinct()) await CloudEpisodeService.BumpAsync(tx, episode, ct);
+        if (folder is SystemFolder.RawInput or SystemFolder.AiProcessing && moved.FinalContent.Length == 0
+            && !(topic.Location.Folder == SystemFolder.AiProcessing && folder == SystemFolder.RawInput))
+            CloudRecords.Signal(tx, "prepare", topic.Id.ToString("D"));
+        else tx.Delete("signal:prepare:" + topic.Id.ToString("D"));
+    }
+
+    public Task<EpisodeContents> ReorderAsync(Episode observed, IReadOnlyList<Guid> topicIds, CancellationToken cancellationToken = default)
+    {
+        var ids = topicIds.ToArray();
+        if (ids.Distinct().Count() != ids.Length) throw new ArgumentException("Each member must occur once.", nameof(topicIds));
+        return workspace.MutateAsync(async (tx, ct) =>
+        {
+            var episode = await CloudRecords.EpisodeAsync(tx, observed.Id, ct) ?? throw new KeyNotFoundException("Episode not found.");
+            if (episode.Revision != observed.Revision || episode.IsCurrent != observed.IsCurrent) throw new EpisodeConflictException();
+            var members = await ReadContentsAsync(tx, l => l.EpisodeId == observed.Id, false, ct);
+            if (members.Count != ids.Length || !members.Select(x => x.Id).ToHashSet().SetEquals(ids)) throw new EpisodeConflictException();
+            // Preserve the old order-overflow guard, though immutable versions need no parking phase.
+            _ = checked(await NextOrderAsync(tx, observed.Id, ct) + ids.Length);
+            var byId = members.ToDictionary(x => x.Id);
+            for (var i = 0; i < ids.Length; i++)
+            {
+                var topic = byId[ids[i]];
+                CloudRecords.SetTopic(tx, topic with { Location = topic.Location with { EpisodeOrder = i }, Revision = checked(topic.Revision + 1) });
+            }
+            await CloudEpisodeService.BumpAsync(tx, episode.Id, ct);
+            return new EpisodeContents((await CloudRecords.EpisodeAsync(tx, episode.Id, ct))!, await ReadContentsAsync(tx, l => l.EpisodeId == episode.Id, false, ct));
+        }, cancellationToken);
+    }
+
+    private static async Task<IReadOnlyList<Topic>> ReadContentsAsync(WorkspaceSnapshot snapshot, Func<CloudLocationRecord, bool> predicate, bool folderOrder, CancellationToken ct)
+    {
+        var locations = (await snapshot.ListAsync<CloudLocationRecord>("location:", ct)).Where(predicate);
+        var ordered = folderOrder
+            ? locations.OrderBy(l => l.TopicId.ToString("D"), StringComparer.Ordinal).ToArray()
+            : locations.OrderBy(l => l.EpisodeOrder).ToArray();
+        var topics = new Topic[ordered.Length];
+        await Parallel.ForEachAsync(Enumerable.Range(0, ordered.Length), new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct }, async (i, token) =>
+            topics[i] = await CloudRecords.TopicAsync(snapshot, ordered[i].TopicId, token) ?? throw new InvalidDataException("Committed location's Topic is missing."));
+        return topics;
+    }
+
+    private static async Task<long> NextOrderAsync(WorkspaceSnapshot snapshot, Guid id, CancellationToken ct)
+    {
+        var members = (await snapshot.ListAsync<CloudLocationRecord>("location:", ct)).Where(x => x.EpisodeId == id).ToArray();
+        return members.Length == 0 ? 0 : checked(members.Max(x => x.EpisodeOrder ?? throw new InvalidDataException("Episode member order is missing.")) + 1);
+    }
+
+    private static void ValidateFolder(SystemFolder folder)
+    { if (!Enum.IsDefined(folder)) throw new ArgumentOutOfRangeException(nameof(folder)); }
+}

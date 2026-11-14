@@ -2,32 +2,49 @@
 @attribute [Authorize(Policy = WebHostSetup.ApprovedPolicy)]
 @using RadioManager.Backend
 @using RadioManager.Web
-@inject TopicService Topics
-@inject EpisodeService Episodes
-@inject CompositionService Composition
-@inject ProcessingService Processing
-@inject HybridSearchService Search
+@inject ITopicService Topics
+@inject IEpisodeService Episodes
+@inject ICompositionService Composition
+@inject IProcessingService Processing
+@inject IHybridSearchService Search
 
 <div class="console" data-interactive="@(interactiveReady ? "true" : "false")">
     <aside class="navigation" aria-label="Workspace navigation">
-        <div class="brand"><span>◉</span> Radio Manager</div>
-        <div class="nav-heading">WORKSPACE</div>
+        <div class="brand"><span class="brand-mark"><ConsoleIcon Name="radio" /></span><span>Radio Manager</span></div>
+        <div class="nav-heading">Workspace</div>
         @foreach (var folder in Enum.GetValues<SystemFolder>())
         {
-            <button aria-label="@FolderName(folder)" class="nav-row @(selectedFolder == folder ? "active" : "")" disabled="@NavigationLocked" @onclick="() => OpenFolder(folder)"><span class="nav-icon">@FolderIcon(folder)</span>@FolderName(folder)</button>
+            <button aria-label="@FolderName(folder)" class="nav-row @(selectedFolder == folder ? "active" : "")" disabled="@NavigationLocked" @onclick="() => OpenFolder(folder)">
+                <ConsoleIcon Name="@FolderIcon(folder)" Class="nav-icon" />
+                <span class="nav-copy"><span>@FolderName(folder)</span><small>@FolderDescription(folder)</small></span>
+            </button>
         }
-        <div class="nav-heading">EPISODES</div>
-        <button aria-label="Current episode" class="nav-row episode @(currentSelected ? "active" : "")" disabled="@NavigationLocked" @onclick="OpenCurrent"><span class="nav-icon">▷</span>Current episode</button>
+        <div class="nav-heading episodes-heading">Episodes</div>
+        <button aria-label="Current episode" class="nav-row episode @(currentSelected ? "active" : "")" disabled="@NavigationLocked" @onclick="OpenCurrent"><ConsoleIcon Name="play" Class="nav-icon" /><span class="nav-copy"><span>Current episode</span><small>Your programme in progress</small></span></button>
         <div class="episode-history">
             @foreach (var episode in history)
             {
-                <button class="nav-row episode @(selectedEpisode?.Id == episode.Id && !currentSelected ? "active" : "")" disabled="@NavigationLocked" @onclick="() => OpenHistory(episode.Id)"><span class="nav-icon">◷</span><span>@EpisodeName(episode)<small>@episode.Theme</small></span></button>
+                <button class="nav-row episode historical @(selectedEpisode?.Id == episode.Id && !currentSelected ? "active" : "")" disabled="@NavigationLocked" @onclick="() => OpenHistory(episode.Id)"><ConsoleIcon Name="history" Class="nav-icon" /><span class="nav-copy"><span>@EpisodeName(episode)</span><small title="@episode.Theme">@episode.Theme</small></span></button>
             }
         </div>
-        <div class="profile"><AuthorizeView><Authorized Context="auth"><strong>@auth.User.FindFirstValue(ClaimTypes.Name)</strong><small>@auth.User.FindFirstValue(ClaimTypes.Email)</small><form method="post" action="/auth/sign-out" data-enhance="false"><AntiforgeryToken /><button type="submit">Sign out</button></form></Authorized></AuthorizeView></div>
+        <section class="settings" aria-label="Settings"><div class="nav-heading"><ConsoleIcon Name="settings" />Settings</div><button aria-expanded="@(contextOpen ? "true" : "false")" @onclick="() => contextOpen = !contextOpen"><ConsoleIcon Name="panel" />@(contextOpen ? "Hide context" : "Show context")</button></section>
     </aside>
     <main class="workspace">
-        <header class="topbar"><form class="search-form" @onsubmit="RunSearch" @onsubmit:preventDefault><label for="search-query">Search</label><input id="search-query" @bind="searchQuery" @bind:event="oninput" placeholder="Topics, episodes, sources" /><button type="submit">Search</button></form><div><button disabled="@NavigationLocked" @onclick="Refresh">Refresh</button><button aria-expanded="@(contextOpen ? "true" : "false")" @onclick="() => contextOpen = !contextOpen">@(contextOpen ? "Hide context" : "Show context")</button></div></header>
+        <header class="topbar">
+            <form class="search-form" @onsubmit="RunSearch" @onsubmit:preventDefault>
+                <label class="sr-only" for="search-query">Search</label>
+                <div class="search-field"><ConsoleIcon Name="search" /><input id="search-query" @bind="searchQuery" @bind:event="oninput" placeholder="Search topics, episodes, sources…" /></div>
+                <button type="submit">Search</button>
+            </form>
+            <div class="topbar-controls">
+                <button class="refresh-button" disabled="@NavigationLocked" @onclick="Refresh"><ConsoleIcon Name="refresh" />Refresh</button>
+                <div class="profile"><AuthorizeView><Authorized Context="auth">
+                    <span class="profile-avatar"><ConsoleIcon Name="user" /></span>
+                    <div class="profile-identity"><strong>@auth.User.FindFirstValue(ClaimTypes.Name)</strong><small title="@auth.User.FindFirstValue(ClaimTypes.Email)">@auth.User.FindFirstValue(ClaimTypes.Email)</small></div>
+                    <form method="post" action="/auth/sign-out" data-enhance="false"><AntiforgeryToken /><button type="submit">Sign out</button></form>
+                </Authorized></AuthorizeView></div>
+            </div>
+        </header>
         @if (searchVisible)
         {
             <section class="search-results" aria-label="Search results" aria-busy="@(searchLoading ? "true" : "false")">
@@ -43,46 +60,67 @@
         @if (Dirty || EpisodeDirty) { <div class="notice">Unsaved changes. Save before navigating, or <button disabled="@saving" @onclick="Discard">Discard changes</button>.</div> }
         <div class="columns @(contextOpen ? "" : "context-hidden")">
             <section class="feed" aria-label="Topic feed" aria-busy="@(loading ? "true" : "false")">
-                <header class="location-header"><h1>@LocationHeading</h1><small>@feed.Count topic@(feed.Count == 1 ? "" : "s")</small>
-                    @if (selectedFolder is null) { <div class="episode-meta">
-                        @if (currentSelected && selectedEpisode is null) { <span>Virtual empty episode</span><button disabled="@NavigationLocked" @onclick="CreateEpisode">Create empty episode</button> }
-                        <label for="episode-date">Date</label><input id="episode-date" type="date" @bind="episodeDate" disabled="@(saving || loading || Dirty)" />
-                        <label for="episode-theme">Theme</label><input id="episode-theme" value="@episodeTheme" @oninput="ThemeChanged" disabled="@(saving || loading || Dirty)" />
-                        <label><input type="checkbox" @bind="episodeAired" disabled="@(saving || loading || Dirty)" /> Episode aired</label>
-                        <button disabled="@(saving || loading || Dirty || !EpisodeDirty)" @onclick="SaveEpisode">Save episode</button>
-                    </div> }
+                <header class="location-header">
+                    <div class="location-heading"><span class="location-icon"><ConsoleIcon Name="@(selectedFolder is SystemFolder locationFolder ? FolderIcon(locationFolder) : "play")" /></span><div><h1>@LocationHeading</h1><small>@feed.Count topic@(feed.Count == 1 ? "" : "s")</small></div></div>
+                    @if (selectedFolder is null)
+                    {
+                        <div class="episode-meta">
+                            @if (currentSelected && selectedEpisode is null) { <div class="virtual-episode"><small>Virtual empty episode</small><button disabled="@NavigationLocked" @onclick="CreateEpisode">Create empty episode</button></div> }
+                            <div class="episode-field"><label for="episode-date">Date</label><input id="episode-date" type="date" @bind="episodeDate" disabled="@(saving || loading || Dirty)" /></div>
+                            <div class="episode-field"><label for="episode-theme">Theme</label><input id="episode-theme" value="@episodeTheme" @oninput="ThemeChanged" disabled="@(saving || loading || Dirty)" placeholder="Optional episode theme" /></div>
+                            <div class="episode-save"><label><input type="checkbox" @bind="episodeAired" disabled="@(saving || loading || Dirty)" /> Episode aired</label><button disabled="@(saving || loading || Dirty || !EpisodeDirty)" @onclick="SaveEpisode">Save episode</button></div>
+                        </div>
+                    }
                 </header>
-                @if (loading) { <p class="empty">Loading…</p> }
-                else if (feed.Count == 0) { <p class="empty">No topics here yet.</p> }
+                @if (loading) { <div class="empty feed-empty"><ConsoleIcon Name="processing" /><p>Loading…</p></div> }
+                else if (feed.Count == 0) { <div class="empty feed-empty"><ConsoleIcon Name="inbox" /><p>No topics here yet.</p><small>Select another location or add material from Inbox.</small></div> }
                 @foreach (var item in feed)
                 {
-                    <div class="feed-item"><button data-topic-id="@item.Id" class="topic-card @(selected?.Id == item.Id ? "selected" : "")" disabled="@NavigationLocked" @onclick="() => Select(item.Id)"><strong>@TitleOf(item)</strong><span class="excerpt">@Excerpt(item)</span><small>@item.Source</small>@if (item.Attachments.Count > 0) { <small>♧ @item.Attachments.Count attachment@(item.Attachments.Count == 1 ? "" : "s")</small> }</button>
-                    @if (selectedFolder is null && selectedEpisode is not null) { <div class="order-controls"><button aria-label="Move @TitleOf(item) up" disabled="@(NavigationLocked || feed[0].Id == item.Id)" @onclick="() => Reorder(item.Id, -1)">↑</button><button aria-label="Move @TitleOf(item) down" disabled="@(NavigationLocked || feed[^1].Id == item.Id)" @onclick="() => Reorder(item.Id, 1)">↓</button><button aria-label="Remove @TitleOf(item) to Inbox" disabled="@NavigationLocked" @onclick="() => Remove(item)">Remove to Inbox</button></div> }</div>
+                    <div class="feed-item">
+                        <button data-topic-id="@item.Id" class="topic-card @(selected?.Id == item.Id ? "selected" : "")" disabled="@NavigationLocked" @onclick="() => Select(item.Id)">
+                            <span class="card-heading"><ConsoleIcon Name="@(selectedFolder == SystemFolder.AiProcessing ? "processing" : "file")" /><strong title="@TitleOf(item)">@TitleOf(item)</strong></span>
+                            <span class="excerpt">@Excerpt(item)</span>
+                            <span class="card-meta"><small class="card-source" title="@item.Source">@item.Source</small>@if (item.Attachments.Count > 0) { <small class="card-attachments"><ConsoleIcon Name="paperclip" />@item.Attachments.Count attachment@(item.Attachments.Count == 1 ? "" : "s")</small> }</span>
+                        </button>
+                        @if (selectedFolder is null && selectedEpisode is not null)
+                        {
+                            <div class="order-controls"><button aria-label="Move @TitleOf(item) up" disabled="@(NavigationLocked || feed[0].Id == item.Id)" @onclick="() => Reorder(item.Id, -1)"><ConsoleIcon Name="up" /></button><button aria-label="Move @TitleOf(item) down" disabled="@(NavigationLocked || feed[^1].Id == item.Id)" @onclick="() => Reorder(item.Id, 1)"><ConsoleIcon Name="down" /></button><button aria-label="Remove @TitleOf(item) to Inbox" disabled="@NavigationLocked" @onclick="() => Remove(item)">Remove to Inbox</button></div>
+                        }
+                    </div>
                 }
             </section>
             <section class="editor" aria-label="Topic editor">
-                @if (selected is null) { <div class="empty editor-empty"><h2>Your programme starts here</h2><p>Select a topic to read and edit in place.</p></div> }
+                @if (selected is null) { <div class="empty editor-empty"><span class="empty-illustration"><ConsoleIcon Name="file" /></span><small>Presenter workspace</small><h2>Your programme starts here</h2><p>Select a topic to read and edit in place.<br />Your notes, sources and original material stay together.</p></div> }
                 else
                 {
-                    <div class="editor-heading"><label class="sr-only" for="topic-title">Title</label><input id="topic-title" placeholder="Untitled" @bind="title" @bind:event="oninput" disabled="@ReadOnly" /><button class="primary" disabled="@(ReadOnly || !Dirty)" @onclick="Save">@(saving ? "Saving…" : "Save")</button></div>
-                    <div class="topic-meta"><span>♙ @selected.Source</span><span>▱ @ActualLocation(selected)</span></div>
-                    <div class="topic-actions" aria-label="Topic actions">
-                        @if (selected.Location.Folder == SystemFolder.Inbox) { <button disabled="@ActionsLocked" @onclick="AddToCurrent">Add to current episode</button> }
-                        @if (selected.Location.Folder == SystemFolder.Review) { <button disabled="@ActionsLocked" @onclick="AcceptNews">Accept news</button><button disabled="@ActionsLocked" @onclick="RejectDuplicate">Reject as duplicate</button> }
-                        @if (selected.Location.Folder == SystemFolder.ParsingErrors) { <button disabled="@ActionsLocked" @onclick="RetryAi">Retry AI</button> }
-                        @if (selected.Location.Folder == SystemFolder.AiProcessing) { <button disabled="@ActionsLocked" @onclick="StopAi">Stop AI</button> }
-                        else { <button disabled="@ActionsLocked" @onclick="Regenerate">Regenerate: clear FinalContent and start AI</button> }
-                        <label for="move-destination">Move to</label>
-                        <select id="move-destination" @bind="destination" disabled="@ActionsLocked">
-                            <option value="">Choose destination</option>
-                            @foreach (var folder in Enum.GetValues<SystemFolder>()) { <option value="folder:@folder">@FolderName(folder)</option> }
-                            <option value="current">Current episode</option>
-                            @foreach (var episode in history) { <option value="episode:@episode.Id">@EpisodeName(episode) · @episode.Id.ToString()[..8]</option> }
-                        </select>
-                        <button disabled="@(ActionsLocked || destination == "")" @onclick="Move">Move@(selected.Location.Folder == SystemFolder.AiProcessing ? " and cancel AI" : "")</button>
-                    </div>
-                    @if (selected.Location.Folder == SystemFolder.AiProcessing) { <div class="notice">AI Processing · Viewing only. Manual editing is unavailable.</div> }
+                    <div class="editor-sticky">
+                        <div class="editor-heading"><label class="sr-only" for="topic-title">Title</label><input id="topic-title" placeholder="Untitled" @bind="title" @bind:event="oninput" disabled="@ReadOnly" /><button class="primary" disabled="@(ReadOnly || !Dirty)" @onclick="Save"><ConsoleIcon Name="save" />@(saving ? "Saving…" : "Save")</button>
+                            <details class="topic-actions">
+                                <summary aria-label="Topic actions" title="Topic actions"><ConsoleIcon Name="more" /></summary>
+                                <div class="topic-action-menu" aria-label="Topic actions">
+                                    <div class="action-menu-heading">Topic actions</div>
+                                    @if (selected.Location.Folder == SystemFolder.Inbox) { <button disabled="@ActionsLocked" @onclick="AddToCurrent">Add to current episode</button> }
+                                    @if (selected.Location.Folder == SystemFolder.Review) { <button disabled="@ActionsLocked" @onclick="AcceptNews">Accept news</button><button disabled="@ActionsLocked" @onclick="RejectDuplicate">Reject as duplicate</button> }
+                                    @if (selected.Location.Folder == SystemFolder.ParsingErrors) { <button disabled="@ActionsLocked" @onclick="RetryAi">Retry AI</button> }
+                                    @if (selected.Location.Folder == SystemFolder.AiProcessing) { <button disabled="@ActionsLocked" @onclick="StopAi">Stop AI</button> }
+                                    else { <button disabled="@ActionsLocked" @onclick="Regenerate">Regenerate: clear FinalContent and start AI</button> }
+                                    <div class="move-controls">
+                                        <label for="move-destination">Move to</label>
+                                        <select id="move-destination" @bind="destination" disabled="@ActionsLocked">
+                                            <option value="">Choose destination</option>
+                                            @foreach (var folder in Enum.GetValues<SystemFolder>()) { <option value="folder:@folder">@FolderName(folder)</option> }
+                                            <option value="current">Current episode</option>
+                                            @foreach (var episode in history) { <option value="episode:@episode.Id">@EpisodeName(episode) · @episode.Id.ToString()[..8]</option> }
+                                        </select>
+                                        <button disabled="@(ActionsLocked || destination == "")" @onclick="Move">Move@(selected.Location.Folder == SystemFolder.AiProcessing ? " and cancel AI" : "")</button>
+                                    </div>
+                                </div>
+                            </details>
+                        </div>
+                        <div class="topic-meta"><span title="@selected.Source"><ConsoleIcon Name="user" /><span>@selected.Source</span></span><span title="@ActualLocation(selected)"><ConsoleIcon Name="folder" /><span>@ActualLocation(selected)</span></span></div>
+                        @if (selected.Location.Folder == SystemFolder.AiProcessing) { <div class="notice editing-notice"><ConsoleIcon Name="info" /><span>AI Processing · Viewing only. Manual editing is unavailable.</span></div> }
                     <div class="markdown-toolbar" aria-label="Markdown controls"><button disabled="@ReadOnly" title="Heading" @onclick='() => AddMarkdown("\n## Heading\n")'>H₂</button><button disabled="@ReadOnly" title="Bold emphasis" @onclick='() => AddMarkdown("**bold text**")'><b>B</b></button><button disabled="@ReadOnly" title="Italic emphasis" @onclick='() => AddMarkdown("*emphasis*")'><i>I</i></button><button disabled="@ReadOnly" title="Bullet list" @onclick='() => AddMarkdown("\n- List item\n")'>• List</button><button disabled="@ReadOnly" title="Numbered list" @onclick='() => AddMarkdown("\n1. List item\n")'>1. List</button><button disabled="@ReadOnly" title="Quote" @onclick='() => AddMarkdown("\n> Quote\n")'>❞</button><button disabled="@ReadOnly" title="Link" @onclick='() => AddMarkdown("[link text](https://example.com)")'>↗ Link</button><button aria-pressed="@(preview ? "true" : "false")" @onclick="() => preview = !preview">@(preview ? "Edit" : "Preview")</button></div>
+                    </div>
                     @if (preview) { <article class="preview" aria-label="Markdown preview">@((MarkupString)SafeMarkdown.Render(final))</article> }
                     else { <label class="sr-only" for="final-content">Final content</label><textarea id="final-content" class="final-content" @bind="final" @bind:event="oninput" disabled="@ReadOnly" placeholder="Write your article in Markdown…"></textarea> }
                     <details class="original"><summary>Original material · comparison and correction</summary><label class="sr-only" for="original-content">Original content</label><textarea id="original-content" @bind="original" @bind:event="oninput" disabled="@ReadOnly"></textarea></details>
@@ -93,11 +131,39 @@
                 <aside class="context" aria-label="Topic context">
                     @if (selected is not null)
                     {
-                        <section class="context-panel"><h2>Preparation</h2>@if (diagnostics is null) { <p>No processing recorded.</p> } else { <p>@diagnostics.Stage · attempt @diagnostics.AttemptNumber</p><small>Updated @diagnostics.UpdatedAtUtc.ToString("dd MMM HH:mm") UTC</small>@if (diagnostics.Error is not null) { <p class="error">@diagnostics.Error</p> }<details><summary>Workflow diagnostics</summary><p>Failures: @diagnostics.FailureCount</p>@if (diagnostics.RetryAtUtc is not null) { <p>Retry: @diagnostics.RetryAtUtc UTC</p> }@foreach (var step in steps) { <p>@step.Step: @step.Code</p> }@if (steps.Count == 0) { <p>No stage details recorded.</p> }</details> }</section>
-                        <section class="context-panel"><h2>Source links</h2><p>@selected.Source</p>@foreach (var link in SourceLinks) { <div><a class="source-link" href="@link" target="_blank" rel="noopener noreferrer">@link ↗</a><button disabled="@ReadOnly" @onclick="() => InsertLink(link)">Insert into text</button></div> }@if (SourceLinks.Count == 0) { <small>No external links in this topic.</small> }</section>
-                        <section class="context-panel"><h2>Attachments <span>@selected.Attachments.Count</span></h2>@foreach (var attachment in selected.Attachments) { var url = $"/topics/{selected.Id}/attachments/{attachment.Id}"; var media = AttachmentPresentation.InlineMedia(attachment.MediaType);<div class="attachment">@if (media?.StartsWith("image/") == true) { <a href="@url" target="_blank" rel="noopener noreferrer"><img src="@url" alt="@attachment.FileName" /></a> } else if (media?.StartsWith("audio/") == true) { <audio controls preload="none" src="@url">Audio preview</audio> }<a href="@(url + "?download=true")">@attachment.FileName ↓</a><small>@attachment.Kind · @attachment.ByteLength bytes</small></div> }@if (selected.Attachments.Count == 0) { <small>No retained files.</small> }</section>
+                        <section class="context-panel preparation-panel @DiagnosticTone(diagnostics)">
+                            <h2><ConsoleIcon Name="@(diagnostics is null ? "info" : diagnostics.Stage == ProcessingStage.Completed ? "review" : diagnostics.Stage == ProcessingStage.Failed ? "warning" : diagnostics.Stage is ProcessingStage.Cancelled or ProcessingStage.Retrying ? "history" : "processing")" />Preparation</h2>
+                            @if (diagnostics is null) { <p class="context-muted">No processing recorded.</p> }
+                            else
+                            {
+                                <p class="preparation-status">@DiagnosticHeading(diagnostics.Stage)</p>
+                                <small>Updated @diagnostics.UpdatedAtUtc.ToString("dd MMM HH:mm") UTC</small>
+                                <div class="preparation-facts"><span>@diagnostics.Stage</span><span>Attempt @diagnostics.AttemptNumber</span></div>
+                                @if (diagnostics.Error is not null) { <p class="diagnostic-error"><ConsoleIcon Name="info" /><span>@diagnostics.Error</span></p> }
+                                <details class="workflow-diagnostics"><summary>Workflow diagnostics</summary><p>Failures: @diagnostics.FailureCount</p>@if (diagnostics.RetryAtUtc is not null) { <p>Retry: @diagnostics.RetryAtUtc UTC</p> }@foreach (var step in steps) { <p class="diagnostic-step"><span>@step.Step:</span><span>@step.Code</span></p> }@if (steps.Count == 0) { <p>No stage details recorded.</p> }</details>
+                            }
+                        </section>
+                        <section class="context-panel sources-panel">
+                            <h2><ConsoleIcon Name="link" />Source links</h2><p class="source-name">@selected.Source</p>
+                            @foreach (var link in SourceLinks) { <div class="source-item"><a class="source-link" href="@link" target="_blank" rel="noopener noreferrer"><span>@link</span><ConsoleIcon Name="external" /></a><button disabled="@ReadOnly" @onclick="() => InsertLink(link)">Insert into text</button></div> }
+                            @if (SourceLinks.Count == 0) { <small>No external links in this topic.</small> }
+                        </section>
+                        <section class="context-panel attachments-panel">
+                            <h2><ConsoleIcon Name="paperclip" />Attachments <span class="count-badge">@selected.Attachments.Count</span></h2>
+                            @foreach (var attachment in selected.Attachments)
+                            {
+                                var url = $"/topics/{selected.Id}/attachments/{attachment.Id}";
+                                var media = AttachmentPresentation.InlineMedia(attachment.MediaType);
+                                <div class="attachment">
+                                    @if (media?.StartsWith("image/") == true) { <a class="attachment-preview" href="@url" target="_blank" rel="noopener noreferrer"><img src="@url" alt="@attachment.FileName" /></a> }
+                                    else if (media?.StartsWith("audio/") == true) { <audio controls preload="none" src="@url">Audio preview</audio> }
+                                    <a class="attachment-download" href="@(url + "?download=true")"><span>@attachment.FileName</span><ConsoleIcon Name="down" /></a><small>@attachment.Kind · @FormatBytes(attachment.ByteLength)</small>
+                                </div>
+                            }
+                            @if (selected.Attachments.Count == 0) { <small>No retained files.</small> }
+                        </section>
                     }
-                    else { <p class="empty">Sources and preparation details appear here.</p> }
+                    else { <div class="empty context-empty"><ConsoleIcon Name="info" /><p>Sources and preparation details appear here.</p><small>Select a topic to see its context.</small></div> }
                 </aside>
             }
         </div>
@@ -183,7 +249,11 @@
     private IReadOnlyList<string> SourceLinks => selected is null ? [] : WebSourceService.ExtractLinks(selected.OriginalContent + "\n" + selected.FinalContent).Where(SafeMarkdown.IsExternal).ToArray();
     protected override Task OnInitializedAsync() => OpenCurrent();
     private static string FolderName(SystemFolder f) => f switch { SystemFolder.RawInput => "Raw Input", SystemFolder.AiProcessing => "AI Processing", SystemFolder.ParsingErrors => "Parsing Errors", _ => f.ToString() };
-    private static string FolderIcon(SystemFolder f) => f switch { SystemFolder.RawInput => "▣", SystemFolder.AiProcessing => "◌", SystemFolder.Inbox => "▱", SystemFolder.Review => "✓", SystemFolder.Duplicates => "⊘", _ => "△" };
+    private static string FolderIcon(SystemFolder f) => f switch { SystemFolder.RawInput => "raw-input", SystemFolder.AiProcessing => "processing", SystemFolder.Inbox => "inbox", SystemFolder.Review => "review", SystemFolder.Duplicates => "duplicates", _ => "warning" };
+    private static string FolderDescription(SystemFolder f) => f switch { SystemFolder.RawInput => "Waiting for preparation", SystemFolder.AiProcessing => "Active work and retries", SystemFolder.Inbox => "Ready for your programme", SystemFolder.Review => "Possible duplicates to review", SystemFolder.Duplicates => "Retained duplicate material", _ => "Processing needs attention" };
+    private static string DiagnosticTone(ProcessingDiagnostics? info) => info?.Stage switch { ProcessingStage.Failed => "status-error", ProcessingStage.Completed => "status-success", ProcessingStage.Retrying => "status-warning", ProcessingStage.Cancelled => "status-neutral", null => "status-neutral", _ => "status-active" };
+    private static string DiagnosticHeading(ProcessingStage stage) => stage switch { ProcessingStage.Waiting => "Waiting for preparation", ProcessingStage.Acquired => "Processing started", ProcessingStage.Extracting => "Extracting source material", ProcessingStage.Preparing => "Preparing material", ProcessingStage.SimilarityReview => "Checking for similar topics", ProcessingStage.Retrying => "Waiting to retry", ProcessingStage.Completed => "Preparation completed", ProcessingStage.Failed => "Processing needs attention", ProcessingStage.Cancelled => "Processing cancelled", _ => stage.ToString() };
+    private static string FormatBytes(long bytes) => bytes >= 1024 * 1024 ? $"{bytes / (1024d * 1024):0.#} MB" : bytes >= 1024 ? $"{bytes / 1024d:0.#} KB" : $"{bytes} bytes";
     private static string EpisodeName(Episode e) => e.BroadcastDate?.ToString("dd MMM yyyy") ?? "Undated episode";
     private static string TitleOf(Topic t) => string.IsNullOrWhiteSpace(t.Title) ? "Untitled" : t.Title;
     private static string Excerpt(Topic t) { var text = string.IsNullOrWhiteSpace(t.FinalContent) ? t.OriginalContent : t.FinalContent; text = System.Text.RegularExpressions.Regex.Replace(text, @"\[([^\]]+)\]\([^)]*\)", "$1"); text = System.Text.RegularExpressions.Regex.Replace(text, @"<[^>]*>|[#*_`]", ""); text = System.Text.RegularExpressions.Regex.Replace(text, @"\s+", " "); return text.Length > 170 ? text[..170] + "…" : text; }

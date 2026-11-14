@@ -17,12 +17,12 @@ public sealed record DispatchOptions
 public enum RunnerDiagnostic { DiscoveryUnavailable, AttemptUnavailable, OwnershipLost, UnexpectedFailure, FailureRecordingUnavailable }
 public sealed class PreparationDispatcher
 {
-    private readonly ProcessingService processing;
+    private readonly IProcessingService processing;
     private readonly TextPreparationService preparation;
     private readonly DispatchOptions options;
     private readonly TextPreparationOptions policy;
     private readonly Action<RunnerDiagnostic> diagnostic;
-    public PreparationDispatcher(ProcessingService processing, TextPreparationService preparation, DispatchOptions options,
+    public PreparationDispatcher(IProcessingService processing, TextPreparationService preparation, DispatchOptions options,
         TextPreparationOptions policy, Action<RunnerDiagnostic>? diagnostic = null)
     {
         options.Validate();

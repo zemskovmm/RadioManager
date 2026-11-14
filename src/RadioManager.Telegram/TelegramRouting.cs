@@ -36,7 +36,7 @@ internal sealed class TelegramRouting(TelegramSettings settings, TelegramApi api
             else
             {
                 if (classifier is null) throw new TelegramFailure("classifier-unavailable");
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop); timeout.CancelAfter(TimeSpan.FromSeconds(5));
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop); timeout.CancelAfter(TimeSpan.FromSeconds(30));
                 // WaitAsync enforces the deadline even for an implementation that ignores cancellation.
                 try { route = await classifier.Classify(JsonSerializer.Serialize(new { Text = text, Attribution = originalMessage.TryGetProperty("forward_origin", out var attribution) ? attribution.GetRawText() : null,
                     DerivedMedia = derived, HasImage = originalMessage.TryGetProperty("photo", out _), HasVoice = originalMessage.TryGetProperty("voice", out _) }), timeout.Token).WaitAsync(timeout.Token); }
@@ -93,7 +93,7 @@ internal sealed class TelegramRouting(TelegramSettings settings, TelegramApi api
             var derived = hasMedia && media is not null ? await media.Meaning(original, stop) : null;
             if (hasMedia && derived is null) throw new TelegramFailure("query-media-unavailable");
             RadioQuery request;
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop); deadline.CancelAfter(TimeSpan.FromSeconds(5));
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop); deadline.CancelAfter(TimeSpan.FromSeconds(30));
             try
             {
                 request = await queryInterpreter.Interpret(JsonSerializer.Serialize(new { Text = text, DerivedMedia = derived }), deadline.Token).WaitAsync(deadline.Token);

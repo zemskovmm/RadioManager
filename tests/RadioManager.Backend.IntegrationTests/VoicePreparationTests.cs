@@ -67,8 +67,15 @@ static class VoicePreparationTests
         foreach (var change in new[] { "reuse", "model", "contract", "derived", "media", "rerun", "poison" })
         {
             var topic = await New(); using var vh = new VoiceModel(); using var v = new HttpClient(vh);
-            using (var th = new ControlledModel { BeforeResponse = (step, _, _) => step == "Editorial" ? Task.FromException(new HttpRequestException()) : Task.CompletedTask }) using (var text = new HttpClient(th)) using (var service = Service(text, v))
-                Check((await service.PrepareAsync(await Claim(topic))).Error == ProcessingError.ModelUnavailable, "retained on later failure");
+            var retainedAttempt = await Claim(topic);
+            using (var cancel = new CancellationTokenSource())
+            using (var th = new ControlledModel { BeforeResponse = (step, _, ct) => {
+                if (step != "Editorial") return Task.CompletedTask;
+                cancel.Cancel(); return Task.Delay(Timeout.Infinite, ct);
+            } }) using (var text = new HttpClient(th)) using (var service = Service(text, v))
+            {
+                await Throws<OperationCanceledException>(() => service.PrepareAsync(retainedAttempt, cancel.Token));
+            }
             if (change == "contract") await Exec("UPDATE PreparationStages SET DependencyHash=REPEAT('0',64) WHERE TopicId=@id AND Stage='Transcription'", topic.Id);
             if (change == "derived" || change == "poison")
             {
@@ -79,7 +86,7 @@ static class VoicePreparationTests
             if (change == "media")
             { var bytes = Wav(8000); await System.IO.File.WriteAllBytesAsync(Path.Combine(root, topic.Attachments[0].Id.ToString("N") + ".blob"), bytes); await using var cmd = new MySqlCommand("UPDATE TopicAttachments SET ByteLength=@length,Sha256=@hash WHERE Id=@id", sql); cmd.Parameters.AddWithValue("length", bytes.Length); cmd.Parameters.AddWithValue("hash", Convert.ToHexString(SHA256.HashData(bytes))); cmd.Parameters.AddWithValue("id", topic.Attachments[0].Id.ToString()); await cmd.ExecuteNonQueryAsync(); }
             using var fresh = new ControlledModel(); using var http = new HttpClient(fresh); using var recovered = Service(http, v, model: change == "model" ? "different-model" : "synthetic-model");
-            var result = await recovered.PrepareAsync(await Claim(topic), new PreparationRunOptions { RerunSteps = change == "rerun" ? [PreparationStep.Transcription] : [] });
+            var result = await recovered.PrepareAsync(retainedAttempt, new PreparationRunOptions { RerunSteps = change == "rerun" ? [PreparationStep.Transcription] : [] });
             if (change == "poison") Check(result.Error == ProcessingError.InvalidResult && fresh.Calls.Count == 0, "poisoned provenance");
             else Check(result.PublishedTopic is not null && fresh.Calls.ContainsKey("Extraction") == (change != "reuse") && vh.Calls == (change is "reuse" or "derived" ? 1 : 2), "reuse/invalidation " + change);
         }
@@ -107,7 +114,9 @@ static class VoicePreparationTests
                 return JsonSerializer.Serialize(review with { Article = review.Article.Select(p => p with { Relation = "Unsupported" }).ToArray() });
             } };
             using var text = new HttpClient(th); using var service = Service(text, v);
-            Check((await service.PrepareAsync(await Claim(topic))).Error == ProcessingError.InvalidResult && (await topics.GetAsync(topic.Id))!.FinalContent == "" && th.Calls.GetValueOrDefault("Fidelity") == 1, "voice invention/fidelity rejection " + stage);
+            Check((await service.PrepareAsync(await Claim(topic))).PublishedTopic is { Location.Folder: SystemFolder.Inbox } saved
+                && saved.FinalContent.Contains("Unconfirmed") && !saved.FinalContent.Contains("benefits")
+                && th.Calls.GetValueOrDefault("Fidelity") == 1, "voice invention/fidelity rejection replaces candidate while retaining lead " + stage);
         }
         pass("voice-derived invented benefit reaches independent review and cannot bypass mandatory fidelity rejection");
         // A controlled executable stalls with a child process while actual retained audio is on stdin.

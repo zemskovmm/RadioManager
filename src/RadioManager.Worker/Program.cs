@@ -34,7 +34,7 @@ try
     if (voiceEnabled is not (null or "false" or "true")) throw new ArgumentException("Invalid optional voice configuration.");
     var voice = voiceEnabled == "true" ? new VoicePreparationOptions(new Uri(Required("RADIOMANAGER_VOICE_ENDPOINT"), UriKind.Absolute),
         Required("RADIOMANAGER_VOICE_KEY"), Required("RADIOMANAGER_VOICE_MODEL"), Required("RADIOMANAGER_VOICE_FFMPEG")) : null;
-    using var preparation = new TextPreparationService(new TopicService(connection, store), processing, vectors?.Retrieval(connection) ?? new HybridSearchService(connection), new WebSourceService(), model, policy, imageCapability: image, voiceCapability: voice);
+    using var preparation = new TextPreparationService(new TopicService(connection, store), processing, vectors?.Retrieval(connection) ?? new HybridSearchService(connection), new WebSourceService(), model, policy, imageCapability: image, voiceCapability: voice, research: new AzureNewsResearch(model));
     // Validate schema before starting Quartz. Runtime deployment does not silently acquire schema privileges.
     await processing.DiscoverEligibleAsync(1);
     using var stop = new CancellationTokenSource();

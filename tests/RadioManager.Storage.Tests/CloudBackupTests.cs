@@ -1,0 +1,262 @@
+using System.Globalization;
+using System.IO.Compression;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Azure.Core.Pipeline;
+using Azure.Storage.Blobs;
+using MySqlConnector;
+using RadioManager.Backend;
+using RadioManager.Storage;
+
+public static class CloudBackupTests
+{
+    public static async Task RunAsync(AzureWorkspace workspace, Action<bool, string> check)
+    {
+        var connection = Environment.GetEnvironmentVariable("RADIOMANAGER_TEST_STORAGE")
+            ?? throw new InvalidOperationException("Use the isolated Storage emulator fixture.");
+        AzureWorkspace NewWorkspace() => AzureWorkspace.FromConnectionString(connection, "b" + Guid.NewGuid().ToString("N")[..24], "radiomanagertests");
+        async Task<AzureWorkspace> Empty()
+        { var target = NewWorkspace(); await target.InitializeAsync(); return target; }
+        var id = Guid.NewGuid(); var attachmentId = Guid.NewGuid(); var episode = Guid.NewGuid(); var historical = Guid.NewGuid(); var attempt = Guid.NewGuid();
+        var bytes = new byte[1024 * 1024 + 17]; new Random(31337).NextBytes(bytes);
+        var hash = Convert.ToHexString(SHA256.HashData(bytes));
+        await workspace.UploadAttachmentAsync(attachmentId, new MemoryStream(bytes, writable: false));
+        var original = "Original — 原稿\n" + new string('x', 180_000);
+        var final = "# Preserved article\n" + new string('y', 220_000);
+        var source = "telegram:-900:37";
+        var info = new AttachmentInfo(attachmentId, "../display-name-is-not-a-path.ogg", "audio/ogg", AttachmentKind.OriginalVoice, bytes.LongLength, hash);
+        var topic = new CloudTopicRecord(id, original, "", final, "Presenter / Telegram", source, 29, [info]);
+        var updated = new DateTime(2026, 2, 3, 4, 5, 6, DateTimeKind.Utc).AddTicks(1230);
+        var diagnostic = new ProcessingDiagnostics(id, null, 7, null, null, 2, ProcessingStage.Completed, ProcessingError.SemanticCheckIncomplete, updated);
+        await workspace.MutateAsync((tx, ct) =>
+        {
+            tx.Set(CloudRecords.TopicKey(id), topic); tx.Set(CloudRecords.LocationKey(id), new CloudLocationRecord(id, null, historical, 17));
+            tx.Set(CloudRecords.EpisodeKey(episode), new CloudEpisodeRecord(episode, null, null, false, 13));
+            tx.Set(CloudRecords.EpisodeKey(historical), new CloudEpisodeRecord(historical, new DateOnly(2026, 2, 1), "", false, 41));
+            tx.Set("current", new CloudCurrentRecord(19, episode));
+            tx.Set("source:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source))), new CloudSourceRecord(source, id));
+            tx.Set(CloudRecords.ProcessingKey(id), diagnostic);
+            tx.Set(CloudRecords.CompletionKey(attempt), new CloudCompletionRecord(attempt, id, source, null, SystemFolder.Inbox, updated, null, 23));
+            tx.Set("preparation-diagnostic:" + id.ToString("D") + ":" + attempt.ToString("D") + ":Similarity",
+                new { AttemptId = attempt, Step = PreparationStep.Similarity, Code = PreparationDiagnosticCode.SemanticCheckIncomplete, SemanticCoverageComplete = false,
+                    Retrieval = new HybridSearchDiagnostics("IndexNotReady", false, true, false, 1), UpdatedAtUtc = updated });
+            tx.Set("preparation-latest:" + id.ToString("D"), new { AttemptId = attempt });
+            for (var i = 0; i < 205; i++) tx.Set("technical-test:" + i.ToString("D4", CultureInfo.InvariantCulture), new { Index = i });
+            return Task.FromResult(true);
+        });
+        var pinned = await workspace.ReadAsync();
+        await using var backup = WorkspaceArchive.PrivateTemporaryFile();
+        var exported = await CloudBackup.ExportAsync(workspace, backup);
+        check(exported.PrivateKeyRing is null, "data backup does not claim private authentication-key recovery");
+        backup.Position = 0; var restored = await Empty();
+        var imported = await CloudBackup.RestoreAsync(restored, backup);
+        var snapshot = await restored.ReadAsync();
+        check(imported == exported.Workspace && snapshot.Generation == pinned.Generation && snapshot.Keys().SequenceEqual(pinned.Keys()), "backup restores exact committed key inventory and generation including receipts");
+        var actualTopic = await snapshot.GetAsync<CloudTopicRecord>(CloudRecords.TopicKey(id));
+        check(actualTopic is not null && actualTopic.Id == id && actualTopic.Revision == 29 && actualTopic.SourceUniqueId == source && actualTopic.Title == "" &&
+            actualTopic.OriginalContent == original && actualTopic.FinalContent == final && actualTopic.Attachments.Single() == info,
+            "large original/final content, source identity, revision, null/empty fields and attachment metadata survive restore");
+        check(await snapshot.GetAsync<CloudLocationRecord>(CloudRecords.LocationKey(id)) == new CloudLocationRecord(id, null, historical, 17) &&
+            await snapshot.GetAsync<CloudCurrentRecord>("current") == new CloudCurrentRecord(19, episode) &&
+            await snapshot.GetAsync<CloudEpisodeRecord>(CloudRecords.EpisodeKey(historical)) == new CloudEpisodeRecord(historical, new DateOnly(2026, 2, 1), "", false, 41),
+            "location/order, historical Episode identity and independent current slot survive restore");
+        check(await snapshot.GetAsync<ProcessingDiagnostics>(CloudRecords.ProcessingKey(id)) == diagnostic &&
+            (await new CloudProcessingService(restored).GetLatestPreparationDiagnosticsAsync(id)).Single().Retrieval?.RejectedPoints == 1,
+            "processing state, UTC microseconds and latest preparation/retrieval diagnostics remain readable");
+        await using (var physical = await restored.OpenAttachmentAsync(attachmentId))
+            check(Convert.ToHexString(await SHA256.HashDataAsync(physical)) == hash, "physical binary original SHA-256 survives real Blob restore");
+        // Compare exact raw record hashes, not just a handful of projected fields.
+        await using var restoredBackup = WorkspaceArchive.PrivateTemporaryFile(); await restored.ExportArchiveAsync(restoredBackup); restoredBackup.Position = 0; backup.Position = 0;
+        await using (var before = await WorkspaceArchive.OpenAsync(backup))
+        await using (var after = await WorkspaceArchive.OpenAsync(restoredBackup))
+            check(before.Manifest.Records.SequenceEqual(after.Manifest.Records) && before.Manifest.Attachments.SequenceEqual(after.Manifest.Attachments),
+                "every committed typed record byte hash and immutable version is preserved without whole-workspace reserialization");
+        var duplicates = await new CloudTopicService(restored).CreateAsync(new CreateTopic("do not replace", null, "", "duplicate", source));
+        check(!duplicates.Created && duplicates.Topic.Id == id, "restored source hashing matches runtime atomic delivery deduplication");
+
+        backup.Position = 0; var occupiedGeneration = (await restored.ReadAsync()).Generation;
+        await Reject(() => CloudBackup.RestoreAsync(restored, backup));
+        check((await restored.ReadAsync()).Generation == occupiedGeneration, "occupied restore target is rejected without changing its committed head");
+
+        foreach (var mode in new[] { "missing-bytes", "corrupt-manifest", "duplicate-path", "duplicate-key", "zip-slip", "tampered-bytes", "tampered-record", "invalid-domain", "unsupported-schema" })
+        {
+            var target = await Empty(); backup.Position = 0; await using var damaged = WorkspaceArchive.PrivateTemporaryFile();
+            await Damage(backup, damaged, mode); damaged.Position = 0;
+            await Reject(() => CloudBackup.RestoreAsync(target, damaged));
+            var untouched = await target.ReadAsync();
+            check(untouched.Generation == 0 && !untouched.Keys().Any(), mode + " rejected before activation on real empty storage");
+        }
+        var missing = await Empty(); var missingTopic = Guid.NewGuid();
+        await missing.MutateAsync((tx, ct) =>
+        {
+            tx.Set(CloudRecords.TopicKey(missingTopic), topic with { Id = missingTopic, SourceUniqueId = null, Attachments = [info with { Id = Guid.NewGuid() }] });
+            tx.Set(CloudRecords.LocationKey(missingTopic), new CloudLocationRecord(missingTopic, SystemFolder.Inbox, null, null));
+            return Task.FromResult(true);
+        });
+        await using (var invalid = WorkspaceArchive.PrivateTemporaryFile()) await Reject(() => CloudBackup.ExportAsync(missing, invalid));
+        check((await missing.ReadAsync()).Generation == 1, "export rejects missing referenced physical originals without mutating source");
+
+        var gated = await Empty();
+        await gated.MutateAsync((tx, ct) => { tx.Set("migration-gate", new CloudMigrationGate(false, [new("TelegramUpdates", 3, "unmapped-pending-work")])); return Task.FromResult(true); });
+        await using (var gatedArchive = WorkspaceArchive.PrivateTemporaryFile())
+        {
+            await gated.ExportArchiveAsync(gatedArchive); gatedArchive.Position = 0; var target = await Empty();
+            await Reject(() => CloudBackup.RestoreAsync(target, gatedArchive));
+            gatedArchive.Position = 0; await using var package = await WorkspaceArchive.OpenAsync(gatedArchive);
+            await Reject(() => target.ImportArchiveAsync(package));
+            check((await target.ReadAsync()).Generation == 0, "unresolved Telegram conversion blocks both domain and generic Storage activation");
+        }
+        // A real post-reservation transport failure must leave the namespace unservable, not an empty or partial success.
+        var failed = await Empty();
+        using (var handler = new FailStagedAttachment())
+        using (var http = new HttpClient(handler))
+        {
+            var options = new BlobClientOptions { Transport = new HttpClientTransport(http) };
+            var interrupted = AzureWorkspace.FromConnectionString(connection, failed.Name, "radiomanagertests", options);
+            backup.Position = 0;
+            await Reject(() => CloudBackup.RestoreAsync(interrupted, backup));
+            await Reject(() => failed.ReadAsync());
+            check(handler.Reserved && handler.Failed, "failure after restore reservation never activates partial records and normal readers fail closed");
+        }
+        var mysql = Environment.GetEnvironmentVariable("RADIOMANAGER_TEST_MYSQL");
+        if (mysql is not null) await IsolatedMySql(mysql, Empty, check);
+    }
+
+    private static async Task Reject(Func<Task> operation)
+    {
+        try { await operation(); }
+        catch (Exception error) when (error is InvalidDataException or InvalidOperationException or ArgumentException or IOException or Azure.RequestFailedException) { return; }
+        throw new Exception("Expected recovery validation to reject the operation.");
+    }
+    private static async Task Damage(Stream source, Stream output, string mode)
+    {
+        using var input = new ZipArchive(source, ZipArchiveMode.Read, leaveOpen: true);
+        using var result = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true);
+        var manifestEntry = input.GetEntry("manifest.json")!;
+        using var manifestText = new StreamReader(manifestEntry.Open());
+        var manifest = JsonNode.Parse(await manifestText.ReadToEndAsync())!.AsObject();
+        string? changedPath = null; byte[]? changedPayload = null;
+        if (mode == "invalid-domain")
+        {
+            var row = manifest["Records"]!.AsArray().Single(x => x!["Key"]!.GetValue<string>().StartsWith("topic:", StringComparison.Ordinal))!;
+            changedPath = row["Path"]!.GetValue<string>();
+            using var reader = new StreamReader(input.GetEntry(changedPath)!.Open());
+            var payload = JsonNode.Parse(await reader.ReadToEndAsync())!.AsObject(); payload["Revision"] = 0;
+            changedPayload = Encoding.UTF8.GetBytes(payload.ToJsonString());
+            row["ByteLength"] = changedPayload.LongLength; row["Sha256"] = Convert.ToHexString(SHA256.HashData(changedPayload));
+        }
+        if (mode == "duplicate-key") manifest["Records"]![1]!["Key"] = manifest["Records"]![0]!["Key"]!.DeepClone();
+        if (mode == "unsupported-schema") manifest["Format"] = 2;
+        var replaceManifest = mode is "corrupt-manifest" or "duplicate-key" or "unsupported-schema" or "invalid-domain";
+        byte[]? manifestBytes = replaceManifest ? Encoding.UTF8.GetBytes(manifest.ToJsonString() + (mode == "corrupt-manifest" ? " " : "")) : null;
+        foreach (var entry in input.Entries)
+        {
+            if (mode == "missing-bytes" && entry.FullName.StartsWith("attachments/", StringComparison.Ordinal)) continue;
+            await using var target = result.CreateEntry(entry.FullName, CompressionLevel.Fastest).Open();
+            if (entry.FullName == "manifest.json" && manifestBytes is not null) await target.WriteAsync(manifestBytes);
+            else if (entry.FullName == changedPath) await target.WriteAsync(changedPayload!);
+            else if (entry.FullName == "seal.json" && mode is "duplicate-key" or "unsupported-schema" or "invalid-domain")
+            {
+                using var reader = new StreamReader(entry.Open()); var seal = JsonNode.Parse(await reader.ReadToEndAsync())!.AsObject();
+                seal["ManifestSha256"] = Convert.ToHexString(SHA256.HashData(manifestBytes!)); await target.WriteAsync(Encoding.UTF8.GetBytes(seal.ToJsonString()));
+            }
+            else
+            {
+                await using var stream = entry.Open();
+                if ((mode == "tampered-bytes" && entry.FullName.StartsWith("attachments/", StringComparison.Ordinal)) ||
+                    (mode == "tampered-record" && entry.FullName.StartsWith("records/", StringComparison.Ordinal)))
+                { var first = stream.ReadByte(); target.WriteByte((byte)(first ^ 1)); }
+                await stream.CopyToAsync(target);
+            }
+        }
+        if (mode == "duplicate-path")
+        { await using var target = result.CreateEntry("manifest.json").Open(); await target.WriteAsync("{}"u8.ToArray()); }
+        if (mode == "zip-slip")
+        { await using var target = result.CreateEntry("../not-an-extracted-file").Open(); target.WriteByte(1); }
+    }
+
+    private static async Task IsolatedMySql(string explicitConnection, Func<Task<AzureWorkspace>> empty, Action<bool, string> check)
+    {
+        // Never query the database named by the supplied string. Only the new random database created below is read/written.
+        var settings = new MySqlConnectionStringBuilder(explicitConnection) { Database = "" };
+        var name = "rm_migration_test_" + Guid.NewGuid().ToString("N");
+        await using var admin = new MySqlConnection(settings.ConnectionString); await admin.OpenAsync();
+        await using (var create = new MySqlCommand("CREATE DATABASE `" + name + "` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin", admin)) await create.ExecuteNonQueryAsync();
+        var root = Path.Combine(Path.GetTempPath(), name); Directory.CreateDirectory(root);
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(root, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        try
+        {
+            settings.Database = name; var sourceConnection = settings.ConnectionString;
+            await SchemaMigrator.ApplyAsync(sourceConnection);
+            await using var source = new MySqlConnection(sourceConnection); await source.OpenAsync();
+            var episode = Guid.NewGuid(); var topic = Guid.NewGuid(); var attachment = Guid.NewGuid(); var attempt = Guid.NewGuid();
+            var bytes = Encoding.UTF8.GetBytes("isolated migration physical original\0\u00ff"); var hash = Convert.ToHexString(SHA256.HashData(bytes));
+            await File.WriteAllBytesAsync(Path.Combine(root, attachment.ToString("N") + ".blob"), bytes);
+            async Task Sql(string sql, params (string Name, object Value)[] values)
+            {
+                await using var command = new MySqlCommand(sql, source);
+                foreach (var (key, value) in values) command.Parameters.AddWithValue(key, value);
+                await command.ExecuteNonQueryAsync();
+            }
+            await Sql("INSERT INTO Episodes VALUES (@id,'2026-02-01','',FALSE)", ("id", episode.ToString("D")));
+            await Sql("INSERT INTO EpisodeRevisions VALUES (@id,43)", ("id", episode.ToString("D")));
+            await Sql("UPDATE CurrentEpisode SET Generation=23,EpisodeId=@id WHERE Singleton=1", ("id", episode.ToString("D")));
+            await Sql("INSERT INTO Topics VALUES (@id,@original,NULL,@final,'isolated test','telegram:-123:4',31)", ("id", topic.ToString("D")), ("original", new string('o', 180_000)), ("final", new string('f', 220_000)));
+            await Sql("INSERT INTO TopicLocations VALUES (@topic,NULL,@episode,17)", ("topic", topic.ToString("D")), ("episode", episode.ToString("D")));
+            await Sql("INSERT INTO TopicAttachments VALUES (@id,@topic,'voice.ogg','audio/ogg','OriginalVoice',@length,@hash)", ("id", attachment.ToString("D")), ("topic", topic.ToString("D")), ("length", bytes.LongLength), ("hash", hash));
+            await Sql("INSERT INTO ProcessingWork (TopicId,AttemptId,AttemptNumber,LeaseUntil,RetryAt,FailureCount,Stage,ErrorCode,UpdatedAt) VALUES (@topic,NULL,5,NULL,NULL,2,'Completed','SemanticCheckIncomplete','2026-02-03 04:05:06.123456')", ("topic", topic.ToString("D")));
+            await Sql("INSERT INTO ProcessingCompletions VALUES (@attempt,@topic,'telegram:-123:4',NULL,'Inbox','2026-02-03 04:05:06.123456')", ("attempt", attempt.ToString("D")), ("topic", topic.ToString("D")));
+            await Sql("INSERT INTO PreparationDiagnostics VALUES (@topic,@attempt,'Similarity','SemanticCheckIncomplete',FALSE,'2026-02-03 04:05:06.123456')", ("topic", topic.ToString("D")), ("attempt", attempt.ToString("D")));
+            await Sql("INSERT INTO PreparationRetrievalDiagnostics VALUES (@topic,@attempt,'IndexNotReady',TRUE,FALSE,2)", ("topic", topic.ToString("D")), ("attempt", attempt.ToString("D")));
+            await using (var plan = await CloudMigration.PrepareAsync(sourceConnection, root))
+            {
+                check(plan.Report.CutoverAllowed && plan.Report.SourceRows["Topics"] == 1 && plan.Report.SourceRows["TopicAttachments"] == 1, "isolated MySQL snapshot produces exact source counts without operational gaps");
+                var target = await empty(); await plan.ImportIntoEmptyAsync(target); var snapshot = await target.ReadAsync();
+                var restored = await snapshot.GetAsync<CloudTopicRecord>(CloudRecords.TopicKey(topic));
+                check(restored?.Revision == 31 && restored.SourceUniqueId == "telegram:-123:4" && restored.OriginalContent.Length == 180_000 && restored.FinalContent.Length == 220_000 &&
+                    await snapshot.GetAsync<CloudCurrentRecord>("current") == new CloudCurrentRecord(23, episode) &&
+                    await snapshot.GetAsync<CloudLocationRecord>(CloudRecords.LocationKey(topic)) == new CloudLocationRecord(topic, null, episode, 17), "one-time MySQL conversion preserves large content, revisions, ordering and current Episode identity");
+                await using var physical = await target.OpenAttachmentAsync(attachment);
+                check(Convert.ToHexString(await SHA256.HashDataAsync(physical)) == hash && snapshot.Keys("legacy-sql:").Count() == plan.Report.ArchivedRows &&
+                    (await new CloudProcessingService(target).GetLatestPreparationDiagnosticsAsync(topic)).Single().Retrieval?.RejectedPoints == 2,
+                    "MySQL physical original, every retained SQL row and runtime diagnostics survive actual Storage import");
+            }
+            await Sql("INSERT INTO TelegramUpdates (BotId,UpdateId,Payload,Attempts) VALUES (1,7,'{\"update_id\":7}',2)");
+            await using (var blocked = await CloudMigration.PrepareAsync(sourceConnection, root))
+            {
+                check(!blocked.Report.CutoverAllowed && blocked.Report.Gaps.Any(x => x.Table == "TelegramUpdates" && x.Rows == 1), "pending Telegram SQL rows expose exact fail-closed operational mapping gap");
+                var target = await empty(); await Reject(() => blocked.ImportIntoEmptyAsync(target));
+                check((await target.ReadAsync()).Generation == 0, "unresolved MySQL operational conversion never reserves or activates destination");
+                await using var archive = WorkspaceArchive.PrivateTemporaryFile(); await blocked.WriteStagingArchiveAsync(archive); archive.Position = 0;
+                await Reject(() => CloudBackup.RestoreAsync(target, archive));
+                check((await target.ReadAsync()).Generation == 0, "staging SQL archive cannot bypass Telegram cutover gate through backup restore");
+            }
+            await using (var command = new MySqlCommand("SELECT COUNT(*) FROM TelegramUpdates WHERE BotId=1 AND UpdateId=7 AND Attempts=2", source))
+                check(Convert.ToInt64(await command.ExecuteScalarAsync(), CultureInfo.InvariantCulture) == 1, "migration leaves source pending work unchanged");
+        }
+        finally
+        {
+            // Only delete the exact database and temporary root created by THIS test.
+            MySqlConnection.ClearAllPools();
+            await using var drop = new MySqlCommand("DROP DATABASE `" + name + "`", admin); await drop.ExecuteNonQueryAsync();
+            Directory.Delete(root, recursive: true);
+        }
+    }
+    private sealed class FailStagedAttachment : DelegatingHandler
+    {
+        public bool Reserved { get; private set; } public bool Failed { get; private set; }
+        public FailStagedAttachment() : base(new HttpClientHandler { AllowAutoRedirect = false }) { }
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            if (Reserved && request.Method == HttpMethod.Put && request.RequestUri!.AbsolutePath.Contains("/attachments/", StringComparison.Ordinal))
+            { Failed = true; throw new IOException("Controlled isolated restore transport failure."); }
+            var response = await base.SendAsync(request, ct);
+            if (request.Method == HttpMethod.Put && request.RequestUri!.AbsolutePath.EndsWith("/head.json", StringComparison.Ordinal) && request.RequestUri.Query.Length == 0 && response.StatusCode == HttpStatusCode.Created)
+                Reserved = true;
+            return response;
+        }
+    }
+}

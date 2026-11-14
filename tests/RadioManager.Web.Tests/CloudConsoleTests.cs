@@ -1,0 +1,255 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.Json;
+using Azure.Storage.Blobs;
+using Azure.Storage.Blobs.Models;
+using Microsoft.AspNetCore.Authentication.Google;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
+using RadioManager.Backend;
+using RadioManager.Storage;
+using RadioManager.Web;
+
+public static class CloudConsoleTests
+{
+    // Run through tools/test-storage-local.py, which owns the disposable loopback Storage account.
+    public static async Task RunAsync()
+    {
+        var connection = Environment.GetEnvironmentVariable("RADIOMANAGER_TEST_STORAGE")
+            ?? throw new InvalidOperationException("Cloud console requires the isolated RADIOMANAGER_TEST_STORAGE fixture.");
+        var name = "console-" + Guid.NewGuid().ToString("N")[..20];
+        // This SDK factory rejects non-loopback Blob, Table and Queue endpoints before any request.
+        var workspace = AzureWorkspace.FromConnectionString(connection, name, "radiomanagertests");
+        var keyContainer = new BlobContainerClient(connection, "keys");
+        if (!keyContainer.Uri.IsLoopback) throw new InvalidOperationException("Loopback key storage required.");
+        var root = Path.GetFullPath(Path.Combine(".AI/artifacts/storage-cloud", name));
+        Directory.CreateDirectory(root);
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(root, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        // Reserve an OS-selected unused port; Kestrel must bind it itself or fail (never reuse a server).
+        var reservation = new TcpListener(IPAddress.Loopback, 0); reservation.Start();
+        var port = ((IPEndPoint)reservation.LocalEndpoint).Port; reservation.Stop();
+        if (port == 7443) throw new InvalidOperationException("Refusing the unrelated local server port.");
+        var origin = $"https://localhost:{port}";
+        var config = new Dictionary<string, string?>
+        {
+            ["RadioManager__StorageMode"] = "Azure", ["RadioManager__HostingMode"] = "DirectTls",
+            ["ASPNETCORE_FORWARDEDHEADERS_ENABLED"] = "false", // Real TLS; no synthetic forwarded identity/scheme headers.
+            ["RadioManager__PublicOrigin"] = origin,
+            ["RadioManager__MySql"] = "", ["RadioManager__Attachments"] = "", ["RadioManager__DataProtectionKeys"] = "",
+            ["Google__ClientId"] = "controlled-console-client", ["Google__ClientSecret"] = "controlled-console-secret",
+            ["Google__ApprovedEmails__0"] = "team@example.test",
+            ["RADIOMANAGER_TELEGRAM_BOT_ID"] = "12345", ["RADIOMANAGER_TELEGRAM_USERNAME"] = "radio_test_bot",
+            ["RADIOMANAGER_TELEGRAM_USERS"] = "{\"42\":\"presenter\"}", ["RADIOMANAGER_TELEGRAM_WEBHOOK_SECRET"] = "controlled_webhook_secret",
+            ["RADIOMANAGER_STORAGE_ACCOUNT"] = "", ["RADIOMANAGER_WORKSPACE"] = name, ["RADIOMANAGER_TELEGRAM_TOKEN"] = "",
+            ["RADIOMANAGER_EMBEDDING_ENABLED"] = "false" // No ambient provider; the test DI supplies an explicit HTTP transport below.
+        };
+        var saved = config.Keys.ToDictionary(k => k, Environment.GetEnvironmentVariable);
+        using var embeddingTransport = new DeterministicEmbeddingTransport();
+        using var embeddingHttp = new HttpClient(embeddingTransport);
+        using var vectors = CloudVectorServices.Create(new(new Uri("https://embedding.example.test/embeddings"),
+            "controlled-embedding-key", "controlled-v1", "fixture-v1", new VectorOptions
+            {
+                IndexName = "rmv_console", Model = "controlled-console", ModelDigest = new string('a', 64),
+                Dimensions = 3, ChunkCharacters = 900, OverlapCharacters = 100, BatchSize = 4,
+                DocumentPrefix = "", QueryPrefix = ""
+            }, CloudEmbeddingAuthentication.Bearer), embeddingHttp);
+        Process? process = null;
+        Task<string>? stdout = null, stderr = null;
+        try
+        {
+            await workspace.InitializeAsync();
+            await keyContainer.CreateIfNotExistsAsync(PublicAccessType.None);
+            var keys = keyContainer.GetBlobClient(name + ".xml");
+            var topics = new CloudTopicService(workspace);
+            var episodes = new CloudEpisodeService(workspace);
+            var composition = new CloudCompositionService(workspace);
+            var bytes = Encoding.UTF8.GetBytes("Radio Manager isolated cloud attachment\nOriginal bytes survive editorial moves.\n");
+            var editable = (await topics.CreateAsync(new("Cloud original https://news.example.test/report", "Cloud editable item",
+                "## Cloud article\nA retained **fact**.", "Fixture presenter", Attachments:
+                [new("cloud-original.txt", "text/plain", AttachmentKind.Attachment, new MemoryStream(bytes))]))).Topic;
+            editable = await composition.MoveToFolderAsync(editable.Id, editable.Revision, SystemFolder.Inbox);
+            var archive = (await topics.CreateAsync(new("Archive original", "Archive cloud item", "Archived astronomy bulletin.", "Fixture archive"))).Topic;
+            await composition.AppendToCurrentAsync(archive.Id, archive.Revision, await episodes.GetCurrentAsync());
+            var aired = await episodes.AirCurrentAsync(await episodes.GetCurrentAsync());
+            await episodes.SaveAsync(aired.HistoricalEpisode.Id, new(aired.HistoricalEpisode.Revision, new DateOnly(2026, 11, 1), "Cloud archive theme", true));
+            var running = (await topics.CreateAsync(new("Current original", "Cloud running order item", "Current programme notes.", "Fixture presenter"))).Topic;
+            await composition.AppendToCurrentAsync(running.Id, running.Revision, await episodes.GetCurrentAsync());
+            var current = await episodes.GetCurrentAsync();
+            var review = (await topics.CreateAsync(new("Review original", "Cloud review item", "Review notes.", "Fixture reviewer"))).Topic;
+            await composition.MoveToFolderAsync(review.Id, review.Revision, SystemFolder.Review);
+            var index = new CloudVectorIndex(workspace, vectors.Embedding, vectors.Options);
+            for (var i = 0; ; i++)
+            {
+                var batch = await index.RunBatchAsync();
+                Require(batch.Failure is null && !batch.ArchiveBoundReached, "deterministic Storage vector indexing");
+                if (!batch.HasMore) break;
+                Require(i < 20, "finite fixture vector sweep");
+            }
+            foreach (var pair in config) Environment.SetEnvironmentVariable(pair.Key, pair.Value);
+            using var rsa = RSA.Create(2048);
+            var certificateRequest = new CertificateRequest("CN=localhost", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            var san = new SubjectAlternativeNameBuilder(); san.AddDnsName("localhost"); certificateRequest.CertificateExtensions.Add(san.Build());
+            using var certificate = certificateRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+            await using var factory = new CloudConsoleFactory(workspace, keys, vectors);
+            factory.UseKestrel(o => o.Listen(IPAddress.Loopback, port, l => l.UseHttps(certificate)));
+            using var client = factory.CreateClient(new() { BaseAddress = new Uri(origin), AllowAutoRedirect = false });
+            using (var scope = factory.Services.CreateScope())
+            {
+                Require(scope.ServiceProvider.GetRequiredService<ITopicService>() is CloudTopicService
+                    && scope.ServiceProvider.GetRequiredService<IEpisodeService>() is CloudEpisodeService
+                    && scope.ServiceProvider.GetRequiredService<ICompositionService>() is CloudCompositionService
+                    && scope.ServiceProvider.GetRequiredService<IHybridSearchService>() is CloudSearchService,
+                    "production cloud service registrations, not test service substitutes");
+            }
+            var fixture = Path.Combine(root, "fixture.json");
+            await File.WriteAllTextAsync(fixture, JsonSerializer.Serialize(new
+            {
+                origin, topic = editable.Id, running = running.Id, archive = archive.Id, review = review.Id,
+                attachment = editable.Attachments.Single().Id, sha256 = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(),
+                savedTitle = "Cloud browser saved title", savedContent = "## Browser article\nDurable **cloud** notes.", evidence = root
+            }));
+            process = Process.Start(new ProcessStartInfo("node")
+            {
+                ArgumentList = { "tests/RadioManager.Web.Tests/cloud-console-browser.cjs", fixture },
+                UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true
+            }) ?? throw new InvalidOperationException("Browser process did not start.");
+            stdout = process.StandardOutput.ReadToEndAsync(); stderr = process.StandardError.ReadToEndAsync();
+            using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+            // Only a private file rendezvous drives a second writer/readback; no test HTTP routes or auth bypass.
+            while (!process.HasExited)
+            {
+                foreach (var action in new[] { "embedding-outage", "assert-saved", "concurrent-save", "assert-conflict", "assert-order", "assert-final" })
+                {
+                    var signal = Path.Combine(root, action);
+                    if (!File.Exists(signal)) continue;
+                    File.Delete(signal);
+                    // A fresh SDK/service instance proves durable state rather than the UI's or seed service's memory.
+                    var reopened = AzureWorkspace.FromConnectionString(connection, name, "radiomanagertests");
+                    var reader = new CloudTopicService(reopened);
+                    var actual = await reader.GetAsync(editable.Id, deadline.Token) ?? throw new Exception("Fixture Topic missing.");
+                    if (action == "embedding-outage") embeddingTransport.Unavailable = true;
+                    if (action == "assert-saved")
+                        Require(actual.Title == "Cloud browser saved title" && actual.FinalContent == "## Browser article\nDurable **cloud** notes."
+                            && actual.OriginalContent == editable.OriginalContent && actual.Revision > editable.Revision && actual.Location.Folder == SystemFolder.Inbox
+                            && !(await reopened.ReadAsync(deadline.Token)).Keys("processing:").Any(), "browser Save durable and editorial-only");
+                    if (action == "concurrent-save")
+                        await reader.SaveAsync(actual.Id, new(actual.Revision, actual.OriginalContent, "Other presenter title", "## Concurrent article\nOther presenter durable note."), deadline.Token);
+                    if (action == "assert-conflict")
+                        Require(actual.Title == "Other presenter title" && actual.FinalContent == "## Concurrent article\nOther presenter durable note."
+                            && actual.Location.Folder == SystemFolder.Inbox, "stale browser save did not overwrite the concurrent commit");
+                    if (action == "assert-order")
+                    {
+                        var ordered = await new CloudCompositionService(reopened).GetCurrentAsync(deadline.Token);
+                        Require(ordered.Current.Episode?.Id == current.Episode!.Id && ordered.Topics.Select(t => t.Id).SequenceEqual(new[] { editable.Id, running.Id }),
+                            "browser append/reorder persisted through real Storage");
+                    }
+                    if (action == "assert-final")
+                    {
+                        var readerEpisodes = new CloudEpisodeService(reopened);
+                        var successor = await readerEpisodes.GetCurrentAsync(deadline.Token);
+                        var historical = await new CloudCompositionService(reopened).GetEpisodeAsync(current.Episode!.Id, deadline.Token);
+                        Require(successor.Episode is null && successor.Generation == current.Generation + 1
+                            && historical.Episode.Aired && !historical.Episode.IsCurrent && historical.Episode.BroadcastDate == new DateOnly(2026, 11, 12)
+                            && historical.Episode.Theme == "Cloud browser programme" && historical.Topics.Select(t => t.Id).SequenceEqual(new[] { running.Id })
+                            && actual.Location.Folder == SystemFolder.Inbox && actual.Title == "Other presenter title"
+                            && (await reopened.ReadAsync(deadline.Token)).Keys("location:").Count() == 4, "air/rollover/history/removal preserve unique Topic identities");
+                        await using var content = await reader.OpenAttachmentAsync(actual.Id, actual.Attachments.Single().Id, deadline.Token);
+                        Require(string.Equals(Convert.ToHexString(await SHA256.HashDataAsync(content, deadline.Token)), editable.Attachments.Single().Sha256, StringComparison.OrdinalIgnoreCase),
+                            "physical original hash survives browser save and moves");
+                    }
+                    await File.WriteAllTextAsync(signal + "-done", "verified", deadline.Token);
+                }
+                await Task.Delay(50, deadline.Token);
+            }
+            await File.WriteAllTextAsync(Path.Combine(root, "browser.stdout.log"), await stdout);
+            await File.WriteAllTextAsync(Path.Combine(root, "browser.stderr.log"), await stderr);
+            Console.Write(await stdout); Console.Error.Write(await stderr);
+            Require(process.ExitCode == 0, "real Chromium qualification (see ignored evidence directory)");
+            Require((await keys.ExistsAsync()).Value && (await keys.DownloadContentAsync()).Value.Content.ToString().Contains("<key"), "Blob Data Protection key ring persisted");
+            Require(factory.Transport.Calls == 2 && embeddingTransport.DocumentCalls > 0 && embeddingTransport.SemanticQueryCalls > 0 && embeddingTransport.RejectedCalls > 0,
+                "actual Google and deterministic embedding HTTP backchannels exercised");
+            Console.WriteLine("PASS cloud console: real Chromium hydration, Storage editorial conflict/durability, semantic/text independence, episode order/air/moves and private attachment hashes; Production host, actual OAuth cookie and Blob keys. No MySQL, live identity or inference.");
+            Console.WriteLine("Evidence: " + root);
+        }
+        finally
+        {
+            if (process is not null)
+            {
+                if (!process.HasExited) { process.Kill(entireProcessTree: true); await process.WaitForExitAsync(); }
+                if (stdout is not null) await File.WriteAllTextAsync(Path.Combine(root, "browser.stdout.log"), await stdout);
+                if (stderr is not null) await File.WriteAllTextAsync(Path.Combine(root, "browser.stderr.log"), await stderr);
+                process.Dispose();
+            }
+            foreach (var pair in saved) Environment.SetEnvironmentVariable(pair.Key, pair.Value);
+            // The harness removes its entire isolated account. Keep only synthetic screenshots/results locally.
+            File.Delete(Path.Combine(root, "fixture.json"));
+        }
+    }
+
+    private static void Require(bool value, string label) { if (!value) throw new Exception("FAILED cloud console: " + label); }
+
+    private sealed class CloudConsoleFactory(AzureWorkspace workspace, BlobClient keys, CloudVectorServices vectors) : WebApplicationFactory<WebHostMarker>
+    {
+        public ControlledGoogleTransport Transport { get; } = new();
+        protected override void ConfigureWebHost(IWebHostBuilder builder)
+        {
+            builder.UseEnvironment(Environments.Production);
+            builder.UseContentRoot(Path.GetFullPath("src/RadioManager.Web"));
+            builder.ConfigureServices(services =>
+            {
+                services.RemoveAll<AzureWorkspace>(); services.AddSingleton(workspace);
+                services.RemoveAll<BlobClient>(); services.AddSingleton(keys);
+                services.RemoveAll<IVectorEmbedding>(); services.AddSingleton<IVectorEmbedding>(vectors.Embedding);
+                services.RemoveAll<VectorOptions>(); services.AddSingleton(vectors.Options);
+                services.PostConfigure<GoogleOptions>(GoogleDefaults.AuthenticationScheme, o => o.Backchannel = new HttpClient(Transport));
+                // StorageReadiness, all cloud application services, middleware and policies are unchanged.
+            });
+        }
+    }
+
+    private sealed class ControlledGoogleTransport : HttpMessageHandler
+    {
+        public int Calls { get; private set; }
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Calls++;
+            var body = request.RequestUri!.AbsoluteUri switch
+            {
+                "https://oauth2.googleapis.com/token" => "{\"access_token\":\"controlled-token\",\"token_type\":\"Bearer\",\"expires_in\":3600}",
+                "https://www.googleapis.com/oauth2/v3/userinfo" when request.Headers.Authorization?.Parameter == "controlled-token"
+                    => "{\"sub\":\"cloud-console-user\",\"email\":\"team@example.test\",\"email_verified\":true,\"name\":\"Cloud Presenter\"}",
+                _ => throw new InvalidOperationException("Unexpected provider request in offline OAuth test.")
+            };
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") });
+        }
+    }
+
+    private sealed class DeterministicEmbeddingTransport : HttpMessageHandler
+    {
+        public volatile bool Unavailable;
+        public int DocumentCalls, SemanticQueryCalls, RejectedCalls;
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Require(request.RequestUri?.AbsoluteUri == "https://embedding.example.test/embeddings"
+                && request.Headers.Authorization?.Parameter == "controlled-embedding-key", "explicit test embedding transport");
+            if (Unavailable) { Interlocked.Increment(ref RejectedCalls); return new(HttpStatusCode.ServiceUnavailable); }
+            using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
+            Require(json.RootElement.GetProperty("model").GetString() == "controlled-console", "pinned test embedding model");
+            var text = json.RootElement.GetProperty("input").GetString()!;
+            var semanticQuery = text == "semanticneedle";
+            if (semanticQuery) Interlocked.Increment(ref SemanticQueryCalls);
+            else if (text.StartsWith("Topic\n", StringComparison.Ordinal) || text.StartsWith("Episode\n", StringComparison.Ordinal)) Interlocked.Increment(ref DocumentCalls);
+            // A transparent fixture mapping tests retrieval plumbing, never claims real semantic-model quality.
+            float[] vector = semanticQuery || text.Contains("Title: Archive cloud item", StringComparison.Ordinal) ? [1, 0, 0] : [0, 1, 0];
+            return new(HttpStatusCode.OK) { RequestMessage = request, Content = new StringContent(JsonSerializer.Serialize(new
+            { model = "controlled-v1", data = new[] { new { index = 0, embedding = vector } } }), Encoding.UTF8, "application/json") };
+        }
+    }
+}

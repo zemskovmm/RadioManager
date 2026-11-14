@@ -8,6 +8,6 @@ Next ID: ENG-0004
 
 | Rule | Applicability | Applies when | Summary |
 | --- | --- | --- | --- |
-| ENG-0001 | Always | Every implementation task | C#/.NET, Blazor Server, Agent Framework, Aspire, Quartz/MySQL and shared backend |
-| ENG-0002 | Always | Every implementation task | MySQL authority, Qdrant, coordinated durable files and explicit persistence model |
+| ENG-0001 | Always | Every implementation task | C#/.NET, Blazor Server, Agent Framework, local Aspire and event-driven Azure cloud hosting |
+| ENG-0002 | Always | Every implementation task | Immutable Table records, leased Blob commit manifests, durable originals/work and rebuildable vectors |
 | ENG-0003 | Always | Every implementation task | Specialised agent workflow and deterministic services |

@@ -8,6 +8,11 @@ using MySqlConnector;
 using RadioManager.Backend;
 using RadioManager.Telegram;
 
+if (args.SequenceEqual(["--webhook"]))
+{
+    Console.WriteLine($"Telegram webhook/eligibility checks passed: {await WebhookTests.RunAsync()}");
+    return;
+}
 var adminString = Environment.GetEnvironmentVariable("RADIOMANAGER_TEST_MYSQL") ?? throw new Exception("Isolated test MySQL required.");
 var database = "rmtelegram_" + Guid.NewGuid().ToString("N");
 var root = Path.Combine(Path.GetTempPath(), database); Directory.CreateDirectory(root);
@@ -19,7 +24,7 @@ void Check(bool ok, string label) { if (!ok) throw new Exception(label); count++
 async Task Sql(string sql) { await using var c = new MySqlConnection(mysql); await c.OpenAsync(); await new MySqlCommand(sql, c).ExecuteNonQueryAsync(); }
 async Task<long> Number(string sql) { await using var c = new MySqlConnection(mysql); await c.OpenAsync(); return Convert.ToInt64(await new MySqlCommand(sql, c).ExecuteScalarAsync()); }
 JsonElement Batch(params JsonElement[] items) => JsonSerializer.SerializeToElement(items);
-JsonElement Message(long update, long message, string text = "/add_news story", long sender = 42, string extra = "", string? caption = null) => JsonDocument.Parse("{\"update_id\":" + update + ",\"message\":{\"message_id\":" + message + ",\"chat\":{\"id\":-100,\"type\":\"supergroup\",\"title\":\"Team\"},\"from\":{\"id\":" + sender + ",\"is_bot\":false,\"first_name\":\"Reader\",\"username\":\"approved_name\"}," + (caption is null ? "\"text\":" + JsonSerializer.Serialize(text) : "\"caption\":" + JsonSerializer.Serialize(caption)) + extra + "}}").RootElement.Clone();
+JsonElement Message(long update, long message, string text = "/add_news@test_bot story", long sender = 42, string extra = "", string? caption = null) => JsonDocument.Parse("{\"update_id\":" + update + ",\"message\":{\"message_id\":" + message + ",\"chat\":{\"id\":-100,\"type\":\"supergroup\",\"title\":\"Team\"},\"from\":{\"id\":" + sender + ",\"is_bot\":false,\"first_name\":\"Reader\",\"username\":\"approved_name\"}," + (caption is null ? "\"text\":" + JsonSerializer.Serialize(text) : "\"caption\":" + JsonSerializer.Serialize(caption)) + extra + "}}").RootElement.Clone();
 async Task<Topic> Find(long message)
 {
     await using var c = new MySqlConnection(mysql); await c.OpenAsync();
@@ -37,10 +42,48 @@ const string token = ControlledTelegram.Token;
 try
 {
     await SchemaMigrator.ApplyAsync(mysql); await SchemaMigrator.ApplyAsync(mysql);
+    // Keep protocol probes separate from the durable-delivery fixture's send identities and counts.
+    await using (var protocolServer = new ControlledTelegram())
+    using (var protocolApi = new TelegramApi(token, protocolServer.Origin))
+    {
+        using var transport = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false }) { Timeout = TimeSpan.FromSeconds(5) };
+        using var legacyBody = new StringContent(JsonSerializer.Serialize(new { chat_id = -100, text = "Legacy null markup", link_preview_options = new { is_disabled = true }, reply_markup = (object?)null }), Encoding.UTF8, "application/json");
+        using var rejected = await transport.PostAsync(new Uri(protocolServer.Origin, "./bot" + token + "/sendMessage"), legacyBody);
+        using var rejection = JsonDocument.Parse(await rejected.Content.ReadAsStringAsync());
+        Check(rejected.StatusCode == HttpStatusCode.BadRequest && rejection.RootElement.GetProperty("ok").ValueKind == JsonValueKind.False &&
+            rejection.RootElement.GetProperty("error_code").GetInt32() == 400 && rejection.RootElement.GetProperty("description").GetString() == "Bad Request: object expected as reply markup",
+            "sendMessage protocol rejects legacy JSON-null markup with the exact public API error");
+        var plain = await protocolApi.Send(-100, "Plain protocol message", default);
+        Check(plain is { State: "Sent", MessageId: > 0, ChatId: -100 }, $"sendMessage ordinary message is accepted (observed {plain.State}, {plain.Diagnostic ?? "no diagnostic"})");
+        var plainRequest = protocolServer.Sent.Single(s => s.GetProperty("text").GetString() == "Plain protocol message");
+        Check(!plainRequest.TryGetProperty("reply_markup", out _) && !plainRequest.TryGetProperty("parse_mode", out _) &&
+            plainRequest.GetProperty("chat_id").GetInt64() == -100 && plainRequest.GetProperty("link_preview_options").GetProperty("is_disabled").GetBoolean(),
+            "sendMessage ordinary message omits markup while preserving chat, plain text and disabled previews");
+        foreach (var clarification in new[] { false, true })
+        {
+            var text = clarification ? "Clarification protocol message" : "Review protocol message";
+            var callbackToken = new string('a', 32);
+            var sent = await protocolApi.Send(-100, text, default, callbackToken, clarification);
+            Check(sent is { State: "Sent", MessageId: > 0, ChatId: -100 }, $"sendMessage {(clarification ? "clarification" : "Review")} object markup is accepted");
+            var request = protocolServer.Sent.Single(s => s.GetProperty("text").GetString() == text);
+            Check(request.TryGetProperty("reply_markup", out var markup) && markup.ValueKind == JsonValueKind.Object &&
+                markup.GetProperty("inline_keyboard").GetArrayLength() == 1 && markup.GetProperty("inline_keyboard")[0].GetArrayLength() == 2 &&
+                markup.GetProperty("inline_keyboard")[0].EnumerateArray().Select(b => b.GetProperty("text").GetString()).SequenceEqual(clarification ? new[] { "Yes, save news", "No, discard" } : new[] { "Accept news", "Reject as duplicate" }) &&
+                markup.GetProperty("inline_keyboard")[0].EnumerateArray().Select(b => b.GetProperty("callback_data").GetString()).SequenceEqual(new[] { (clarification ? "cl:" : "rv:") + callbackToken + ":a", (clarification ? "cl:" : "rv:") + callbackToken + ":r" }),
+                $"sendMessage {(clarification ? "clarification" : "Review")} retains object-valued inline keyboard, labels and callback data");
+        }
+    }
     await using var server = new ControlledTelegram();
     using var api = new TelegramApi(token, server.Origin);
     var settings = new TelegramSettings(token, 123456, mysql, root, new Dictionary<long, string> { [42] = "editor-one" });
     var topics = new TopicService(mysql, new ManagedAttachmentStore(root));
+    count += await MentionTests.Run(mysql, root);
+    count += await WebhookTests.RunAsync();
+    if (Environment.GetEnvironmentVariable("RADIOMANAGER_TELEGRAM_MENTIONS_ONLY") == "1")
+    {
+        Console.WriteLine($"Telegram mention-gate tests: {count} checks passed.");
+        return;
+    }
     if (Environment.GetEnvironmentVariable("RADIOMANAGER_TELEGRAM_MEDIA_ONLY") == "1")
     {
         count += await MediaRoutingTests.Run(mysql, root, server, api);
@@ -99,7 +142,7 @@ try
             Check(await reader.ReadToEndAsync() == (file.Kind == AttachmentKind.OriginalImage ? "original-image" : "original-voice"), "managed original " + file.Kind + " bytes visible through shared backend");
         }
         Check(server.FileRequests.Order().SequenceEqual(new[] { "image", "voice" }), "one image rendition, remote name never selects local path");
-        await inbox.Persist(Batch(Message(6, 6), Message(7, 7, "/add_news separate reply", extra: ",\"reply_to_message\":{\"message_id\":5}"), Message(8, 5, extra: image, caption: original)), default);
+        await inbox.Persist(Batch(Message(6, 6), Message(7, 7, "/add_news@test_bot separate reply", extra: ",\"reply_to_message\":{\"message_id\":5}"), Message(8, 5, extra: image, caption: original)), default);
         await intake.Drain(inbox, default);
         Check(await Number("SELECT COUNT(*) FROM Topics") == 3 && Directory.GetFiles(root).Length == 2 && (await Find(5)).OriginalContent == created.OriginalContent, "adjacent/reply messages independent and repeated delivery retains exactly one original set");
         var parallel = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => intake.Handle(Message(9, 9, extra: image), default)));
@@ -132,7 +175,7 @@ try
         Check(await Number("SELECT COUNT(*) FROM TelegramUpdates WHERE UpdateId=16 AND Outcome IS NULL AND Attempts=0") == 1, "cancellation does not complete or count failure for pending submission");
     }
     // Exercise actual polling HTTP requests and transactional acceptance, then cancel long polling.
-    server.PollBatches.Enqueue(Batch(Message(17, 17, "/add_news polled story")));
+    server.PollBatches.Enqueue(Batch(Message(17, 17, "/add_news@test_bot polled story")));
     await Sql("CREATE TRIGGER poll_failure BEFORE INSERT ON TelegramUpdates FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='synthetic persistence failure'");
     using (var stop = new CancellationTokenSource())
     {
@@ -141,7 +184,7 @@ try
         await Task.Delay(300);
         Check(!server.Offsets.Contains(18) && await Number("SELECT COUNT(*) FROM TelegramUpdates WHERE UpdateId=17") == 0, "actual poll cannot acknowledge failed durable receipt");
         await Sql("DROP TRIGGER poll_failure");
-        server.PollBatches.Enqueue(Batch(Message(17, 17, "/add_news polled story")));
+        server.PollBatches.Enqueue(Batch(Message(17, 17, "/add_news@test_bot polled story")));
         await Wait(async () => await Number("SELECT COUNT(*) FROM Topics WHERE SourceUniqueId='telegram:-100:17'") == 1);
         // Observe the next confirming HTTP poll before cancellation; Topic commit alone precedes that request.
         await Wait(() => Task.FromResult(server.Offsets.Contains(18)));
@@ -376,6 +419,11 @@ sealed class ControlledTelegram : IAsyncDisposable
             {
                 using var doc = await JsonDocument.ParseAsync(context.Request.InputStream);
                 Sent.Add(doc.RootElement.Clone()); var id = Interlocked.Increment(ref sends);
+                if (doc.RootElement.TryGetProperty("reply_markup", out var markup) && markup.ValueKind != JsonValueKind.Object)
+                {
+                    context.Response.StatusCode = 400;
+                    await Write(new { ok = false, error_code = 400, description = "Bad Request: object expected as reply markup" }); return;
+                }
                 SendModes.TryDequeue(out var mode);
                 if (mode == "slow") await Task.Delay(5000, stop.Token);
                 if (mode == "uncertain") { await context.Response.OutputStream.WriteAsync(Encoding.UTF8.GetBytes("broken-response"), stop.Token); return; }

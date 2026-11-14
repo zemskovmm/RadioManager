@@ -31,7 +31,7 @@ public sealed record RadioQuery(string Operation, string? Text)
     public string ToJson() => JsonSerializer.Serialize(new { operation = Operation, text = Text });
 }
 
-public sealed class RadioQueryService(string connectionString, HybridSearchService? retrieval = null)
+public sealed class RadioQueryService(string connectionString, IHybridSearchService? retrieval = null) : IRadioQueryService
 {
     public const string Guidance = "I can search Radio Manager material, locate a topic by title or ID, count prepared Inbox/current-episode topics, or show separate Raw Input and AI Processing counts. Please specify one of these and include search words or a topic title/ID when needed.";
     public async Task<string> AnswerAsync(RadioQuery request, CancellationToken ct = default)

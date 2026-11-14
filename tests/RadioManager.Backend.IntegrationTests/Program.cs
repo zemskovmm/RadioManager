@@ -193,6 +193,7 @@ try
     await Child("--episode-current", root, durableCurrent.Episode.Id.ToString(), connectionString);
     await CompositionTests.Run(connectionString, root, Pass);
     await ProcessingTests.Run(connectionString, root, Pass);
+    await AzureNewsResearchTests.Run(Pass);
     await PreparationTests.Run(serviceString, root, Pass);
     await VoicePreparationTests.Run(serviceString, root, Pass);
     await ImagePreparationTests.Run(serviceString, root, Pass);

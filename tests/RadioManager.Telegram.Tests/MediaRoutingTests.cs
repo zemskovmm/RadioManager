@@ -17,9 +17,9 @@ internal static class MediaRoutingTests
         async Task<object?> Value(string query) { await using var c = new MySqlConnection(mysql); await c.OpenAsync(); return await new MySqlCommand(query, c).ExecuteScalarAsync(); }
         async Task Sql(string query) { await using var c = new MySqlConnection(mysql); await c.OpenAsync(); await new MySqlCommand(query, c).ExecuteNonQueryAsync(); }
         async Task<long> Number(string query) => Convert.ToInt64(await Value(query));
-        JsonElement Message(int id, string text = "", bool image = true, bool voice = false) => JsonSerializer.SerializeToElement(new
+        JsonElement Message(int id, string text = "", bool image = true, bool voice = false) => TelegramTestMessages.Tag(JsonSerializer.SerializeToElement(new
         { update_id = id, message = new { message_id = id, chat = new { id = -1700, type = "group" }, from = new { id = 42, is_bot = false }, caption = text,
-            photo = image ? new[] { new { file_id = "routingpng", width = 24, height = 24 } } : null, voice = voice ? new { file_id = "routingwav", mime_type = "audio/wav" } : null } }, new JsonSerializerOptions { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull });
+            photo = image ? new[] { new { file_id = "routingpng", width = 24, height = 24 } } : null, voice = voice ? new { file_id = "routingwav", mime_type = "audio/wav" } : null } }, new JsonSerializerOptions { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull }));
         JsonElement Callback(string token, long response, bool accept = true) => JsonSerializer.SerializeToElement(new { callback_query = new { id = Guid.NewGuid().ToString("N"), data = "cl:" + token + (accept ? ":a" : ":r"), from = new { id = 42, is_bot = false }, message = new { message_id = response, from = new { id = 123456, is_bot = true }, chat = new { id = -1700 } } } });
         async Task<JsonElement> Control(int id, bool accept = true) => Callback((string)(await Value($"SELECT Token FROM TelegramRouting WHERE ChatId=-1700 AND MessageId={id}"))!, await Number($"SELECT ResponseMessageId FROM TelegramRouting WHERE ChatId=-1700 AND MessageId={id}"), accept);
         using var bitmap = new SKBitmap(24, 24); bitmap.Erase(SKColors.White); using var pngImage = SKImage.FromBitmap(bitmap); using var png = pngImage.Encode(SKEncodedImageFormat.Png, 90);
@@ -34,14 +34,18 @@ internal static class MediaRoutingTests
         using var imageHandler = new ImageHandler(); using var imageHttp = new HttpClient(imageHandler);
         using var speechHandler = new SpeechHandler(); using var speechHttp = new HttpClient(speechHandler);
         using var media = new SubmissionMedia(new(new(new Uri("https://controlled.invalid/v1/"), "synthetic", "vision")), new(new Uri("https://controlled.invalid/audio/transcriptions"), "synthetic", "speech", "/opt/homebrew/bin/ffmpeg"), imageHttp, speechHttp);
-        TelegramIntake New(SubmissionMedia? capability = null) => new(settings, api, topics, null, () => users, classifier, interpreter, mediaUnderstanding: capability ?? media);
+        TelegramIntake New(SubmissionMedia? capability = null)
+        {
+            var result = new TelegramIntake(settings, api, topics, null, () => users, classifier, interpreter, mediaUnderstanding: capability ?? media);
+            result.Initialize(default).GetAwaiter().GetResult(); return result;
+        }
         var intake = New(); await intake.Initialize(default);
         async Task NoTopic(int id) => Check(await Number($"SELECT COUNT(*) FROM Topics WHERE SourceUniqueId='telegram:-1700:{id}'") == 0, "no editorial Topic for " + id);
         var first = await intake.Handle(Message(1700), default);
         Check(first.Topic is not null && classifier.Last.Contains("bridge may open Tuesday") && classifier.Last.Contains("DerivedUncertainties") && imageHandler.Calls == 1, "image-only meaning reaches classifier through actual decoder/Agent Framework");
         var topic = (await topics.GetAsync(first.Topic!.Value))!;
         await using (var file = await topics.OpenAttachmentAsync(topic.Id, topic.Attachments.Single().Id)) { using var bytes = new MemoryStream(); await file.CopyToAsync(bytes); Check(bytes.ToArray().SequenceEqual(server.MediaFiles["routingpng"]), "accepted image physically retained exactly"); }
-        Check(topic.OriginalContent == "" && topic.Location.Folder == SystemFolder.RawInput, "derived interpretation never replaces original or independently fenced preparation");
+        Check(topic.OriginalContent == " @test_bot" && topic.Location.Folder == SystemFolder.RawInput, "derived interpretation never replaces original or independently fenced preparation");
         Check(await Number("SELECT COUNT(*) FROM TelegramRoutingMedia WHERE MessageId=1700 AND Originals IS NULL AND Interpretation IS NOT NULL") == 1, "accepted bytes cleaned while source-bound interpretation remains");
         var before = imageHandler.Calls; await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => New().Handle(Message(1700, "changed replay"), default)));
         Check(imageHandler.Calls == before && await Number("SELECT COUNT(*) FROM Topics WHERE SourceUniqueId='telegram:-1700:1700'") == 1, "duplicate/concurrent replay uses committed route and source");
@@ -56,7 +60,7 @@ internal static class MediaRoutingTests
         var confirmed = await intake.Handle(await Control(1702), default);
         Check(confirmed.Topic is not null && server.FileRequests.Count == requests && imageHandler.Calls == before, "confirmation reuses staged physical originals without download or interpretation");
         topic = (await topics.GetAsync(confirmed.Topic!.Value))!;
-        Check(topic.OriginalContent == "Caption with context" && topic.Attachments.Count == 2 && topic.Attachments.Any(a => a.Sha256 == Convert.ToHexString(SHA256.HashData(png.ToArray()))), "confirmation preserves exact source caption and preclassification bytes");
+        Check(topic.OriginalContent == "Caption with context @test_bot" && topic.Attachments.Count == 2 && topic.Attachments.Any(a => a.Sha256 == Convert.ToHexString(SHA256.HashData(png.ToArray()))), "confirmation preserves exact source caption and preclassification bytes");
         await intake.Handle(Message(1703), default); await NoTopic(1703);
         before = imageHandler.Calls;
         Check((await intake.Handle(await Control(1703, false), default)).Topic is null && await Number("SELECT COUNT(*) FROM TelegramRoutingMedia WHERE MessageId=1703 AND Originals IS NULL") == 1, "invalid media clarifies and decline removes staged bytes");

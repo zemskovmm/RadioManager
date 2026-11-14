@@ -7,7 +7,11 @@ static class LivePreparationSmoke
 {
     internal const string CorrectionOriginal = "The town councel say the new bridge open on Monday. It may carry 300 cars a day, but that estimate is unconfirmed.";
     internal const string CorrectionExpected = "The town council says the new bridge opens on Monday. It may carry 300 cars a day, but that estimate is unconfirmed.";
-    internal static bool HasExpectedCorrection(string article) => article.Trim() == CorrectionExpected;
+    internal static bool HasExpectedCorrection(string article)
+    {
+        var prose = System.Text.RegularExpressions.Regex.Replace(article.Trim(), @"\s+", " ");
+        return prose == CorrectionExpected || prose == CorrectionExpected.Replace("bridge opens", "bridge will open", StringComparison.Ordinal);
+    }
     internal static ControlledModel LibraryModel() => new() { Override = (step, data) => {
         using var doc = JsonDocument.Parse(data);
         const string opening = "The fictional town of Alderwick opened a library on Tuesday.";

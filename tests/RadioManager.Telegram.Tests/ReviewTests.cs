@@ -63,12 +63,12 @@ internal static class ReviewTests
         try
         {
             var first = await Create();
-            var report = server.Sent.Single(s => s.GetProperty("reply_markup").ValueKind == JsonValueKind.Object &&
-                s.GetProperty("reply_markup").GetProperty("inline_keyboard")[0][0].GetProperty("callback_data").GetString() == "rv:" + first.Action.Token + ":a");
+            var report = server.Sent.Single(s => s.TryGetProperty("reply_markup", out var markup) && markup.ValueKind == JsonValueKind.Object &&
+                markup.GetProperty("inline_keyboard")[0][0].GetProperty("callback_data").GetString() == "rv:" + first.Action.Token + ":a");
             var buttons = report.GetProperty("reply_markup").GetProperty("inline_keyboard").EnumerateArray().SelectMany(r => r.EnumerateArray()).ToArray();
             Check(buttons.Select(b => b.GetProperty("text").GetString()).SequenceEqual(new[] { "Accept news", "Reject as duplicate" }) &&
                 buttons.All(b => Encoding.UTF8.GetByteCount(b.GetProperty("callback_data").GetString()!) <= 64), "Review report has exactly the two approved controls within Telegram data bounds");
-            Check(server.Sent.Where(s => !s.GetProperty("text").GetString()!.EndsWith("Final location: Review")).All(s => s.GetProperty("reply_markup").ValueKind == JsonValueKind.Null),
+            Check(server.Sent.Where(s => !s.GetProperty("text").GetString()!.EndsWith("Final location: Review")).All(s => !s.TryGetProperty("reply_markup", out _)),
                 "non-Review completion reports have no controls");
             var accepted = await intake.Handle(Callback(first.Action), default);
             Check(accepted.Outcome == "review-accepted", "actual callback path accepts Review news through shared backend");

@@ -64,7 +64,7 @@ static class HeadlineTests
         {
             var result = await PreparationTests.Service(cs, root, http).PrepareAsync(attempt);
             var persisted = (await topics.GetAsync(correction.Id))!;
-            Check(result.PublishedTopic is not null && LivePreparationSmoke.HasExpectedCorrection(persisted.FinalContent)
+            Check(result.PublishedTopic is not null && LivePreparationSmoke.HasExpectedCorrection(persisted.FinalContent.Replace("Unconfirmed lead: ", "", StringComparison.Ordinal))
                 && !LivePreparationSmoke.HasExpectedCorrection(LivePreparationSmoke.CorrectionOriginal)
                 && persisted.OriginalContent == LivePreparationSmoke.CorrectionOriginal && persisted.Title == "Bridge opening"
                 && !handler.Calls.ContainsKey("Headline") && handler.Calls["Fidelity"] == 1, "actual correction smoke requires expected clean prose, retains original and human title");
@@ -108,8 +108,9 @@ static class HeadlineTests
             var result = await PreparationTests.Service(cs, root, http).PrepareAsync(attempt);
             var saved = (await topics.GetAsync(topic.Id))!;
             Check(saved.OriginalContent == original && (accepted
-                ? result.PublishedTopic is not null && saved.Title == title && saved.Location.Folder == SystemFolder.Inbox && handler.Calls["Fidelity"] == 1
-                : result.Error == ProcessingError.InvalidResult && saved.Title is null && saved.FinalContent == "" && saved.Location.Folder == SystemFolder.ParsingErrors), title + ": " + corruption);
+                ? result.PublishedTopic is not null && saved.Title == "Unconfirmed: " + title && saved.Location.Folder == SystemFolder.Inbox && handler.Calls["Fidelity"] == 1
+                : result.Error is null && result.PublishedTopic is not null && saved.Title == "Unconfirmed lead"
+                    && saved.FinalContent.StartsWith("Unconfirmed submitted note:") && saved.Location.Folder == SystemFolder.Inbox), title + ": " + corruption);
             if (semanticDisagreement) Check(handler.Calls["Fidelity"] == 1, "independent review reached");
             if (!accepted)
             {

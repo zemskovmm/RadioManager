@@ -37,7 +37,7 @@ internal static class HybridQueryTests
         async Task<object?> Value(string text) { await using var c = new MySqlConnection(cs); await c.OpenAsync(); return await new MySqlCommand(text,c).ExecuteScalarAsync(); }
         async Task<long> Number(string text) => Convert.ToInt64(await Value(text));
         async Task<string> Answer(long id) => (string)(await Value($"SELECT AnswerText FROM TelegramQueries WHERE MessageId={id}"))!;
-        JsonElement Message(long id, string text = "Find related material") => JsonSerializer.SerializeToElement(new { update_id=id, message=new { message_id=id, chat=new { id=-880, type="group" }, from=new { id=42,is_bot=false }, text } });
+        JsonElement Message(long id, string text = "Find related material") => TelegramTestMessages.Tag(JsonSerializer.SerializeToElement(new { update_id=id, message=new { message_id=id, chat=new { id=-880, type="group" }, from=new { id=42,is_bot=false }, text } }));
         async Task Sweep()
         {
             var start = (await maintenance.GetStatusAsync())?.LastCompletedUtc; var remaining = start is null ? 1 : 2;
@@ -59,7 +59,11 @@ internal static class HybridQueryTests
             var topics=new TopicService(cs,new ManagedAttachmentStore(root));var compose=new CompositionService(cs);var episodes=new EpisodeService(cs);
             var model=new QueryTests.FixedInterpreter{Output=new("search","synonymquery")};
             var retrieval=new HybridSearchService(cs,options,embedding,store);var backend=new RadioQueryService(cs,retrieval);
-            TelegramIntake New(HybridSearchService? search=null)=>new(settings,api,topics,null,()=>users,new Classifier(),model,search??retrieval);
+            TelegramIntake New(HybridSearchService? search=null)
+            {
+                var result=new TelegramIntake(settings,api,topics,null,()=>users,new Classifier(),model,search??retrieval);
+                result.Initialize(default).GetAwaiter().GetResult();return result;
+            }
             var intake=New();await intake.Initialize(default);
             var item=(await topics.CreateAsync(new("Library opens its doors", "Library opening", "", "Agency"))).Topic;
             item=await compose.MoveToFolderAsync(item.Id,item.Revision,SystemFolder.Inbox);

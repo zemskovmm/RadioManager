@@ -11,7 +11,7 @@ public sealed record HybridSearchDiagnostics(string SemanticAvailability, bool S
 public sealed record HybridSearchResults(IReadOnlyList<HybridSearchHit> Hits, HybridSearchDiagnostics Diagnostics);
 
 // Retrieval evidence only. No editorial writes, duplicate decisions, retries or consumer coupling.
-public sealed class HybridSearchService
+public sealed class HybridSearchService : IHybridSearchService
 {
     private readonly string connectionString;
     private readonly VectorOptions? options;

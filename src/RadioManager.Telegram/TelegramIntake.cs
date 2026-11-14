@@ -88,6 +88,7 @@ internal sealed class TelegramIntake(TelegramSettings settings, TelegramApi api,
             !message.TryGetProperty("from", out var sender) || !sender.TryGetProperty("id", out var senderId) || !senderId.TryGetInt64(out var identity) ||
             !sender.TryGetProperty("is_bot", out var isBot) || isBot.ValueKind != JsonValueKind.False || !(currentUsers?.Invoke() ?? settings.Approved).TryGetValue(identity, out var user)) return ("unauthorized-or-unsupported", null, null);
         var chat = message.GetProperty("chat");
+        if (!confirmed && IgnoreGroupMessage(message)) return ("ignored-group-message", user, null);
         var chatId = chat.GetProperty("id").GetInt64(); var messageId = message.GetProperty("message_id").GetInt64();
         if (messageId <= 0) return ("unsupported-update", user, null);
         var text = Text(message, "text") ?? Text(message, "caption") ?? "";
@@ -156,11 +157,14 @@ internal sealed class TelegramIntake(TelegramSettings settings, TelegramApi api,
         if (string.IsNullOrWhiteSpace(id) || id.Length > 512) throw new TelegramFailure("attachment-id-rejected", permanent: true);
         return new(name, media, kind, new MemoryStream(await api.Download(id, stop), writable: false));
     }
-    private static int Priority(string json)
+    // Telegram entity offsets/lengths and .NET strings both use UTF-16 code units.
+    private bool IgnoreGroupMessage(JsonElement message)
+        => TelegramMessageEligibility.IgnoreGroupMessage(message, settings.BotId, username!);
+    private int Priority(string json)
     {
         using var doc = JsonDocument.Parse(json); var update = doc.RootElement;
         if (update.TryGetProperty("callback_query", out _)) return 0;
-        if (update.TryGetProperty("message", out var message) && (Text(message, "text") ?? Text(message, "caption") ?? "").StartsWith("/add_news", StringComparison.Ordinal)) return 0;
+        if (update.TryGetProperty("message", out var message) && (IgnoreGroupMessage(message) || (Text(message, "text") ?? Text(message, "caption") ?? "").StartsWith("/add_news", StringComparison.Ordinal))) return 0;
         return 1;
     }
     private static string? Text(JsonElement element, string field) => element.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;

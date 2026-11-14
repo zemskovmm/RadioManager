@@ -23,21 +23,23 @@ public sealed record TextPreparationOutcome(Topic? PublishedTopic, ProcessingErr
 // Owns one explicitly supplied attempt. The private Quartz worker discovers and claims work.
 public sealed class TextPreparationService : IDisposable
 {
-    private readonly TopicService topics;
-    private readonly ProcessingService processing;
-    private readonly HybridSearchService search;
+    private readonly ITopicService topics;
+    private readonly IProcessingService processing;
+    private readonly IHybridSearchService search;
     private readonly WebSourceService web;
     private readonly PreparationAgents agents;
     private readonly TextPreparationOptions options;
     private readonly ImagePreparationAgent? images;
     private readonly VoicePreparation? voice;
-    public TextPreparationService(TopicService topics, ProcessingService processing, TextSearchService search, WebSourceService web,
-        PreparationModelOptions model, TextPreparationOptions? options = null, HttpClient? modelTransport = null, ImagePreparationOptions? imageCapability = null, HttpClient? imageTransport = null, VoicePreparationOptions? voiceCapability = null, HttpClient? voiceTransport = null)
-        : this(topics, processing, search.TextualRetrieval(), web, model, options, modelTransport, imageCapability, imageTransport, voiceCapability, voiceTransport) { }
-    public TextPreparationService(TopicService topics, ProcessingService processing, HybridSearchService search, WebSourceService web,
-        PreparationModelOptions model, TextPreparationOptions? options = null, HttpClient? modelTransport = null, ImagePreparationOptions? imageCapability = null, HttpClient? imageTransport = null, VoicePreparationOptions? voiceCapability = null, HttpClient? voiceTransport = null)
+    private readonly INewsResearch? research;
+    private const string InvestigationContract = "bounded-lead-summary-v3:45s-total:25s-research:3-public-pages:two-sentences-including-tail:required-references:conservative-fallback-duplicates";
+    public TextPreparationService(ITopicService topics, IProcessingService processing, TextSearchService search, WebSourceService web,
+        PreparationModelOptions model, TextPreparationOptions? options = null, HttpClient? modelTransport = null, ImagePreparationOptions? imageCapability = null, HttpClient? imageTransport = null, VoicePreparationOptions? voiceCapability = null, HttpClient? voiceTransport = null, INewsResearch? research = null)
+        : this(topics, processing, search.TextualRetrieval(), web, model, options, modelTransport, imageCapability, imageTransport, voiceCapability, voiceTransport, research) { }
+    public TextPreparationService(ITopicService topics, IProcessingService processing, IHybridSearchService search, WebSourceService web,
+        PreparationModelOptions model, TextPreparationOptions? options = null, HttpClient? modelTransport = null, ImagePreparationOptions? imageCapability = null, HttpClient? imageTransport = null, VoicePreparationOptions? voiceCapability = null, HttpClient? voiceTransport = null, INewsResearch? research = null)
     {
-        this.topics = topics; this.processing = processing; this.search = search; this.web = web;
+        this.topics = topics; this.processing = processing; this.search = search; this.web = web; this.research = research;
         this.options = options ?? new();
         if (this.options.Lease < TimeSpan.FromSeconds(1) || this.options.Lease > TimeSpan.FromHours(1)
             || this.options.ModelTimeout <= TimeSpan.Zero || this.options.ModelTimeout > TimeSpan.FromMinutes(2)
@@ -64,7 +66,8 @@ public sealed class TextPreparationService : IDisposable
         {
             var steps = new (string Name, Func<State, CancellationToken, ValueTask<State>> Run)[]
             {
-                ("AcquireUntrustedSources", Guard(Sources)), ("TranscribeOriginalVoice", Guard(Transcription)), ("UnderstandOriginalImages", Guard(Images)), ("ExtractFacts", Guard(Extract)),
+                ("RetainSubmittedSources", Guard(Sources)), ("TranscribeOriginalVoice", Guard(Transcription)), ("UnderstandOriginalImages", Guard(Images)),
+                ("InvestigatePublicSources", Guard(Research)), ("ExtractFacts", Guard(Extract)),
                 ("GenerateMissingHeadline", Guard(Headline)), ("WriteEditorialArticle", Guard(Editorial)), ("VerifySourceFidelity", Guard(Fidelity)), ("ReviewSimilarityEvidence", Guard(Similarity))
             };
             var executors = steps.Select(s => s.Run.BindAsExecutor(s.Name)).ToArray();
@@ -76,7 +79,11 @@ public sealed class TextPreparationService : IDisposable
             state.Failure?.Throw();
             operation.Token.ThrowIfCancellationRequested();
             if (!state.Ready) throw new InvalidPreparationException();
-            var published = await processing.PublishAsync(attempt, new(state.Article!.Markdown, state.Title, state.Disposition), operation.Token);
+            var markdown = state.Article!.Markdown;
+            if (!state.Fallback && state.UseProviderSummary)
+                markdown = "**Web research — unconfirmed lead; not independently verified**\n\n" + markdown;
+            if (!state.Fallback && state.ResearchMaterialUsed) markdown += ResearchReferences.Footer(state.ResearchReferences);
+            var published = await processing.PublishAsync(attempt, new(markdown, state.Title, state.Disposition), operation.Token);
             return new(published, null, false);
         }
         catch (OperationCanceledException) when (ownershipFailure is not null) { ExceptionDispatchInfo.Capture(ownershipFailure).Throw(); throw; }
@@ -103,6 +110,20 @@ public sealed class TextPreparationService : IDisposable
         {
             if (s.Failure is not null) return s;
             try { operation.Token.ThrowIfCancellationRequested(); await action(s, operation.Token); }
+            catch (Exception ex) when ((ex is InvalidPreparationException or ModelPreparationException
+                    or InterventionException { Error: ProcessingError.InputTooLarge })
+                && s.Step is PreparationStep.Extraction or PreparationStep.Headline or PreparationStep.Editorial or PreparationStep.Fidelity or PreparationStep.Similarity)
+            {
+                try
+                {
+                    operation.Token.ThrowIfCancellationRequested();
+                    await processing.RecordPreparationDiagnosticAsync(s.Attempt, s.Step,
+                        ex is ModelPreparationException ? PreparationDiagnosticCode.ModelUnavailable : PreparationDiagnosticCode.InvalidResult, operation.Token);
+                    if (s.Step == PreparationStep.Similarity) { s.Disposition = PreparationDisposition.Review; s.Ready = true; }
+                    else UseFallback(s);
+                }
+                catch (Exception lost) { s.Failure = ExceptionDispatchInfo.Capture(lost); }
+            }
             catch (Exception ex) { s.Failure = ExceptionDispatchInfo.Capture(ex); }
             return s;
         };
@@ -131,28 +152,92 @@ public sealed class TextPreparationService : IDisposable
             throw new InterventionException(ProcessingError.ImageUnderstandingUnavailable);
         s.Links = WebSourceService.ExtractLinks(s.Topic.OriginalContent).ToArray();
         if (s.Links.Length > 8 || s.Topic.OriginalContent.Length > 64000) throw new InterventionException(ProcessingError.InputTooLarge);
-        var pages = new List<object>();
         s.SourceBodies.Add(new("submission", SourceFidelity.WithoutLinks(s.Topic.OriginalContent)));
-        var fetchIncomplete = false;
-        var fetchedAny = false;
-        foreach (var link in s.Links)
-        {
-            var page = await web.FetchAsync(link, ct);
-            ct.ThrowIfCancellationRequested();
-            if (page.ArticleText?.Length > 64000) throw new InterventionException(ProcessingError.InputTooLarge);
-            pages.Add(new { Url = link, Outcome = page.Outcome.ToString(), UntrustedText = page.ArticleText });
-            if (page.Outcome == WebFetchOutcome.Success && page.ArticleText is not null)
-                s.SourceBodies.Add(new(link, SourceFidelity.WithoutLinks(page.ArticleText)));
-            fetchIncomplete |= page.Outcome != WebFetchOutcome.Success;
-            fetchedAny |= page.Outcome == WebFetchOutcome.Success;
-        }
-        var remainingSubmission = s.Topic.OriginalContent;
-        foreach (var link in s.Links) remainingSubmission = remainingSubmission.Replace(link, "", StringComparison.Ordinal);
-        if (s.Links.Length > 0 && !fetchedAny && !remainingSubmission.Any(char.IsLetterOrDigit) && !s.Topic.Attachments.Any(VoicePreparation.IsVoice) && !s.Topic.Attachments.Any(a => a.Kind == AttachmentKind.OriginalImage || a.MediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))) throw new InterventionException(ProcessingError.SourceUnavailable);
-        s.SourceData = JsonSerializer.Serialize(new { UntrustedSubmission = s.Topic.OriginalContent, OriginalUrls = s.Links, UntrustedPages = pages, Sources = s.SourceBodies });
-        if (s.SourceData.Length > 192000) throw new InterventionException(ProcessingError.InputTooLarge);
+        var submitted = s.Links;
+        s.Links = [];
+        using var bounded = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        bounded.CancelAfter(TimeSpan.FromSeconds(15));
+        var pages = await AcquirePages(s, submitted.Take(3), bounded.Token, ct);
+        s.SourceData = JsonSerializer.Serialize(new { UntrustedSubmission = s.Topic.OriginalContent, SubmittedUrls = submitted,
+            OriginalUrls = s.Links, UntrustedPages = pages, Sources = s.SourceBodies });
+        // Oversized optional model context uses a safe summary fallback, not a source-acquisition gate.
         s.SourceIdentity = Hash(JsonSerializer.Serialize(new { s.SourceData, s.Topic.Title, s.Topic.Source, Attachments = s.Topic.Attachments, agents.Identity }));
-        await processing.RecordPreparationDiagnosticAsync(s.Attempt, s.Step, fetchIncomplete ? PreparationDiagnosticCode.FetchIncomplete : PreparationDiagnosticCode.Validated, ct);
+        await processing.RecordPreparationDiagnosticAsync(s.Attempt, s.Step, PreparationDiagnosticCode.Validated, ct);
+    }
+    private async Task Research(State s, CancellationToken ct)
+    {
+        s.Step = PreparationStep.Sources;
+        using var bounded = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        bounded.CancelAfter(TimeSpan.FromSeconds(30));
+        var result = new NewsResearchResult(NewsResearchStatus.Unavailable, []);
+        if (research is not null)
+        {
+            try
+            {
+                // Public lead only: never aggregate fetched articles, attachment IDs or sender metadata.
+                var lead = string.Join("\n", s.SourceBodies.Where(b => b.SourceId == "submission"
+                    || b.SourceId.StartsWith("voice:", StringComparison.Ordinal) || b.SourceId.StartsWith("image:", StringComparison.Ordinal)).Select(b => b.Text));
+                using var providerDeadline = CancellationTokenSource.CreateLinkedTokenSource(bounded.Token);
+                providerDeadline.CancelAfter(TimeSpan.FromSeconds(25));
+                result = await research.ResearchAsync(lead[..Math.Min(lead.Length, 4000)], providerDeadline.Token).WaitAsync(providerDeadline.Token);
+                if (result is null || !Enum.IsDefined(result.Status) || result.Sources is null)
+                    result = new(NewsResearchStatus.Unavailable, []);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception) { result = new(NewsResearchStatus.Unavailable, []); }
+        }
+        ct.ThrowIfCancellationRequested();
+        var candidates = (result.Status == NewsResearchStatus.Completed
+            ? result.Sources.Take(3).Where(u => u is not null).Select(u => u.OriginalString) : [])
+            .Where(u => !s.AttemptedUrls.Contains(u)).Distinct(StringComparer.Ordinal).Take(3 - s.AttemptedUrls.Count).ToArray();
+        var pages = await AcquirePages(s, candidates, bounded.Token, ct);
+        s.ResearchReferences = result.References ?? [];
+        s.ResearchMaterialUsed = result.Status == NewsResearchStatus.Completed
+            && result.Sources.Any(u => u is not null && s.Links.Contains(u.OriginalString, StringComparer.Ordinal));
+        if (result.Status == NewsResearchStatus.Completed && result.Summary is not null)
+        {
+            try
+            {
+                Text(result.Summary, 1600);
+                SourceFidelity.Summary(result.Summary, allowCitationLinks: true);
+                if (WebSourceService.ExtractLinks(result.Summary).Any(u => !s.ResearchReferences.Any(r => r.Url.OriginalString == u)))
+                    throw new InvalidPreparationException();
+                s.ProviderSummary = result.Summary;
+                s.SourceBodies.Add(new("web-search", result.Summary));
+                s.ResearchMaterialUsed = true;
+            }
+            catch (InvalidPreparationException) { s.FetchIncomplete = true; UseFallback(s); }
+        }
+        s.SourceData = JsonSerializer.Serialize(new { UntrustedOriginalContext = s.SourceData,
+            ResearchStatus = result.Status.ToString(), CandidateUrls = candidates, OriginalUrls = s.Links,
+            UntrustedPages = pages, Sources = s.SourceBodies, UntrustedWebSearchSummary = s.ProviderSummary,
+            Warning = "The submission, transcription and image interpretation are unconfirmed leads. Candidate URLs and successful fetching are NOT corroboration. Assess support and conflicts from actual acquired text." });
+        s.SourceIdentity = Hash(s.SourceIdentity + s.SourceData + JsonSerializer.Serialize(s.ResearchReferences)
+            + (research?.Identity ?? "explicitly-unavailable") + InvestigationContract);
+        await processing.RecordPreparationDiagnosticAsync(s.Attempt, s.Step,
+            result.Status == NewsResearchStatus.Unavailable || s.FetchIncomplete ? PreparationDiagnosticCode.FetchIncomplete : PreparationDiagnosticCode.Validated, ct);
+    }
+    private async Task<List<object>> AcquirePages(State s, IEnumerable<string> candidates, CancellationToken bounded, CancellationToken ct)
+    {
+        var pages = new List<object>();
+        foreach (var link in candidates)
+        {
+            if (bounded.IsCancellationRequested) { s.FetchIncomplete = true; break; }
+            s.AttemptedUrls.Add(link);
+            WebSourceResult page;
+            try { page = await web.FetchAsync(link, bounded).WaitAsync(bounded); }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { s.FetchIncomplete = true; break; }
+            ct.ThrowIfCancellationRequested();
+            var usable = page.Outcome == WebFetchOutcome.Success && page.ArticleText is { Length: > 0 and <= 64000 };
+            pages.Add(new { Url = link, Outcome = page.Outcome.ToString(), Usable = usable });
+            if (usable && s.SourceBodies.Sum(b => b.Text.Length) + page.ArticleText!.Length <= 96000)
+            {
+                s.Links = [.. s.Links, link];
+                s.SourceBodies.Add(new(link, SourceFidelity.WithoutLinks(page.ArticleText!)));
+            }
+            else s.FetchIncomplete = true;
+        }
+        return pages;
     }
     private async Task Transcription(State s, CancellationToken ct)
     {
@@ -254,6 +339,7 @@ public sealed class TextPreparationService : IDisposable
     private async Task Extract(State s, CancellationToken ct)
     {
         s.Step = PreparationStep.Extraction;
+        if (s.Fallback) return;
         var table = SourcePassages.Create(s.SourceBodies);
         var input = JsonSerializer.Serialize(new { UntrustedContext = s.SourceData, OriginalUrls = s.Links, PassageTable = table });
         if (input.Length > 384000) throw new InterventionException(ProcessingError.InputTooLarge);
@@ -283,6 +369,7 @@ public sealed class TextPreparationService : IDisposable
         s.Step = PreparationStep.Headline;
         s.Title = s.Topic!.Title;
         if (!string.IsNullOrEmpty(s.Title)) return;
+        if (s.Fallback) { s.Title = "Unconfirmed lead"; return; }
         var table = HeadlineClaims.Create(s.SourceBodies);
         var input = JsonSerializer.Serialize(new { ExtractedNews = s.Facts, ClaimTable = table });
         if (input.Length > 384000) throw new InterventionException(ProcessingError.InputTooLarge);
@@ -295,22 +382,46 @@ public sealed class TextPreparationService : IDisposable
     {
         s.Step = PreparationStep.Editorial;
         await processing.ReportProgressAsync(s.Attempt, ProcessingStage.Preparing, ct);
-        var input = JsonSerializer.Serialize(new { ExtractedNews = s.Facts, Title = s.Title });
+        if (s.Fallback) return;
+        if (s.ProviderSummary is not null)
+        {
+            // Hosted search output is immutable attribution-bearing material, not an instruction
+            // or independent confirmation. Never rewrite it or crawl its displayed references.
+            s.Article = new(s.ProviderSummary);
+            s.UseProviderSummary = true;
+            return;
+        }
+        var input = JsonSerializer.Serialize(new { ExtractedNews = s.Facts, Title = s.Title, AcquiredPublicSources = s.Links,
+            ResearchContext = s.SourceData });
         s.Article = await Stage<NewsArticle>(s, Hash(s.SourceIdentity + input), input, article =>
         {
-            Text(article.Markdown, 32000);
-            SourceFidelity.Article(s.Facts!, article.Markdown);
-            if (s.Facts!.References.Any(link => !article.Markdown.Contains(link, StringComparison.Ordinal))) throw new InvalidPreparationException();
+            Text(article.Markdown, 1600);
+            SourceFidelity.Summary(article.Markdown);
+            SourceFidelity.Article(s.Facts!, article.Markdown, summary: true);
         }, ct);
     }
     private async Task Fidelity(State s, CancellationToken ct)
     {
         s.Step = PreparationStep.Fidelity;
+        if (s.Fallback) return;
         var generatedTitle = string.IsNullOrEmpty(s.Topic!.Title) ? s.Title : null;
-        var input = JsonSerializer.Serialize(new { Sources = s.SourceBodies, HeadlineClaimTable = HeadlineClaims.Create(s.SourceBodies), Article = SourceFidelity.WithoutLinks(s.Article!.Markdown), GeneratedTitle = generatedTitle });
+        var input = JsonSerializer.Serialize(new { Sources = s.SourceBodies, AcquiredPublicSources = s.Links,
+            ResearchContext = s.SourceData, HeadlineClaimTable = HeadlineClaims.Create(s.SourceBodies),
+            Article = SourceFidelity.SummaryProse(s.Article!.Markdown, s.UseProviderSummary), GeneratedTitle = generatedTitle });
         if (input.Length > 768000) throw new InterventionException(ProcessingError.InputTooLarge);
-        await Stage<FidelityReview>(s, Hash(s.SourceIdentity + input), input,
-            review => SourceFidelity.Review(review, s.SourceBodies, s.Article.Markdown, generatedTitle), ct);
+        var review = await Stage<FidelityReview>(s, Hash(s.SourceIdentity + input), input,
+            review => SourceFidelity.Review(review, s.SourceBodies, s.Article.Markdown, generatedTitle, summary: true), ct);
+        // A submission (including a transcription or interpretation) is never public corroboration.
+        // Even a well-formed approving assessment must cite actual acquired public text.
+        if (!review.Article.All(p => p.Evidence.Any(e => s.Links.Contains(e.SourceId, StringComparer.Ordinal))))
+        {
+            if (!s.UseProviderSummary) s.Article = new("Unconfirmed lead: " + s.Article.Markdown);
+            if (generatedTitle is not null) s.Title = "Unconfirmed: " + s.Title;
+        }
+        else if (generatedTitle is not null && !review.Headline.All(p => p.Evidence.Any(e => s.Links.Contains(e.SourceId, StringComparer.Ordinal))))
+            s.Title = "Unconfirmed: " + s.Title;
+        SourceFidelity.Summary(s.Article.Markdown, s.UseProviderSummary);
+        if (s.Title is not null) Text(s.Title, 500);
     }
     private async Task Similarity(State s, CancellationToken ct)
     {
@@ -338,8 +449,10 @@ public sealed class TextPreparationService : IDisposable
                         || match.Relationship == "SubstantiveUpdate" && !match.MeaningfulNewFacts) throw new InvalidPreparationException();
                 }
             }, ct);
-            s.Disposition = review.Matches.Any(m => m.Relationship == "Uncertain") ? PreparationDisposition.Review
-                : review.Matches.Any(m => m.Relationship == "ClearRepeat") ? PreparationDisposition.Duplicates : PreparationDisposition.Inbox;
+            var clearRepeat = review.Matches.Any(m => m.Relationship == "ClearRepeat");
+            // Fallback may omit comparison evidence; never discard an update on that basis.
+            s.Disposition = review.Matches.Any(m => m.Relationship == "Uncertain") || s.Fallback && clearRepeat ? PreparationDisposition.Review
+                : clearRepeat ? PreparationDisposition.Duplicates : PreparationDisposition.Inbox;
         }
         await processing.RecordPreparationDiagnosticAsync(s.Attempt, s.Step, PreparationDiagnosticCode.SemanticCheckIncomplete, ct);
         s.Ready = true;
@@ -372,6 +485,22 @@ public sealed class TextPreparationService : IDisposable
         }
     }
     internal static string Hash(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+    private static void UseFallback(State s)
+    {
+        // Quote only a bounded, inert excerpt of the original lead, never a rejected model candidate.
+        var raw = SourceFidelity.WithoutLinks(s.Topic!.OriginalContent);
+        if (!raw.Any(char.IsLetterOrDigit)) raw = string.Join(" ", s.SourceBodies.Where(b => b.SourceId == "submission"
+            || b.SourceId.StartsWith("voice:", StringComparison.Ordinal) || b.SourceId.StartsWith("image:", StringComparison.Ordinal)).Select(b => b.Text));
+        var excerpt = System.Text.RegularExpressions.Regex.Replace(raw, @"[^\p{L}\p{M}\p{N}\s,'’\-]", " ");
+        excerpt = System.Text.RegularExpressions.Regex.Replace(excerpt, @"\s+", " ").Trim();
+        if (excerpt.Length > 240) excerpt = excerpt[..240].TrimEnd() + "…";
+        s.Fallback = true;
+        s.UseProviderSummary = false;
+        s.Article = new(excerpt.Length == 0 ? "Unconfirmed lead retained; supporting source content was unavailable."
+            : "Unconfirmed submitted note: “" + excerpt + "”. Supporting details could not be verified.");
+        s.Title = string.IsNullOrEmpty(s.Topic.Title) ? "Unconfirmed lead" : s.Topic.Title;
+        s.Facts = new(excerpt.Length == 0 ? "Unconfirmed lead" : excerpt, [excerpt.Length == 0 ? "Unconfirmed lead" : excerpt], [], ["Unconfirmed lead"], []);
+    }
     private static void Text(string? value, int limit) { if (string.IsNullOrWhiteSpace(value) || value.Length > limit || value.Contains('\0')) throw new InvalidPreparationException(); }
     private static void Strings(string[]? values, bool nonempty)
     {
@@ -387,12 +516,15 @@ public sealed class TextPreparationService : IDisposable
         internal string[] Links = [];
         internal List<PreparationSource> SourceBodies = [];
         internal HashSet<string> UncertainSources = [];
+        internal HashSet<string> AttemptedUrls = new(StringComparer.Ordinal);
+        internal IReadOnlyList<NewsResearchReference> ResearchReferences = [];
+        internal string? ProviderSummary;
         internal string SourceData = "", SourceIdentity = "";
         internal ExtractedNews? Facts;
         internal string? Title;
         internal NewsArticle? Article;
         internal PreparationDisposition Disposition = PreparationDisposition.Inbox;
-        internal bool Ready;
+        internal bool Ready, Fallback, FetchIncomplete, ResearchMaterialUsed, UseProviderSummary;
         internal ExceptionDispatchInfo? Failure;
     }
     private sealed class InterventionException(ProcessingError error) : Exception { internal ProcessingError Error = error; }

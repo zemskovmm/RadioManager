@@ -8,7 +8,7 @@ public sealed record PreparationDiagnostic(PreparationStep Step, PreparationDiag
 
 public sealed partial class ProcessingService
 {
-    internal async Task<string?> ReadIntermediateAsync(ProcessingAttempt attempt, PreparationStep step, string dependencyHash, CancellationToken ct = default)
+    public async Task<string?> ReadIntermediateAsync(ProcessingAttempt attempt, PreparationStep step, string dependencyHash, CancellationToken ct = default)
     {
         ValidateStep(step);
         string? result = null;
@@ -20,7 +20,7 @@ public sealed partial class ProcessingService
         }, ct);
         return result;
     }
-    internal Task SaveIntermediateAsync(ProcessingAttempt attempt, PreparationStep step, string dependencyHash, string validatedJson, CancellationToken ct = default)
+    public Task SaveIntermediateAsync(ProcessingAttempt attempt, PreparationStep step, string dependencyHash, string validatedJson, CancellationToken ct = default)
     {
         ValidateStep(step);
         if (dependencyHash.Length != 64 || !dependencyHash.All(Uri.IsHexDigit) || validatedJson.Length is 0 or > 131072) throw new ArgumentException("Invalid intermediate envelope.");
@@ -28,7 +28,7 @@ public sealed partial class ProcessingService
             "INSERT INTO PreparationStages (TopicId,Stage,DependencyHash,ResultJson,AttemptId,UpdatedAt) VALUES (@id,@stage,@hash,@json,@token,UTC_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE DependencyHash=@hash,ResultJson=@json,AttemptId=@token,UpdatedAt=UTC_TIMESTAMP(6)", ct,
             ("id", attempt.TopicId.ToString()), ("stage", step.ToString()), ("hash", dependencyHash), ("json", validatedJson), ("token", attempt.AttemptId.ToString())), ct);
     }
-    internal Task RecordPreparationDiagnosticAsync(ProcessingAttempt attempt, PreparationStep step, PreparationDiagnosticCode code, CancellationToken ct = default)
+    public Task RecordPreparationDiagnosticAsync(ProcessingAttempt attempt, PreparationStep step, PreparationDiagnosticCode code, CancellationToken ct = default)
     {
         ValidateStep(step);
         if (!Enum.IsDefined(code)) throw new ArgumentOutOfRangeException(nameof(code));
@@ -36,7 +36,7 @@ public sealed partial class ProcessingService
             "INSERT INTO PreparationDiagnostics (TopicId,AttemptId,Stage,Code,SemanticCoverageComplete,UpdatedAt) VALUES (@id,@token,@stage,@code,FALSE,UTC_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE Code=@code,UpdatedAt=UTC_TIMESTAMP(6)", ct,
             ("id", attempt.TopicId.ToString()), ("token", attempt.AttemptId.ToString()), ("stage", step.ToString()), ("code", code.ToString())), ct);
     }
-    internal Task RecordRetrievalDiagnosticAsync(ProcessingAttempt attempt, HybridSearchDiagnostics diagnostic, CancellationToken ct = default)
+    public Task RecordRetrievalDiagnosticAsync(ProcessingAttempt attempt, HybridSearchDiagnostics diagnostic, CancellationToken ct = default)
     {
         if (diagnostic.SemanticCoverageComplete || diagnostic.SemanticAvailability is not ("NotConfigured" or "QueryTooLong" or "EmptyQuery" or "IndexNotReady"
                 or "GenerationChanged" or "AvailableCoverageUnproven" or "AvailableWithRejectedEvidence" or "TimedOut" or "UnavailableOrIncompatible") || diagnostic.RejectedPoints is < 0 or > 100)

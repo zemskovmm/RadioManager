@@ -61,7 +61,7 @@ static class ImagePreparationTests
         using (var th = new ControlledModel()) using (var textHttp = new HttpClient(th)) using (var service = Service(textHttp, imageHttp))
         {
             var generated = await service.PrepareAsync(await Claim(untitled));
-            Check(generated.PublishedTopic?.Title == "The bridge may open Tuesday." && th.Calls["Headline"] == 1 && th.Calls["Fidelity"] == 1, "empty image title generated with uncertainty/fidelity");
+            Check(generated.PublishedTopic?.Title == "Unconfirmed: The bridge may open Tuesday." && th.Calls["Headline"] == 1 && th.Calls["Fidelity"] == 1, "empty image title generated with uncertainty/fidelity");
         }
         pass("image-only/caption preparation through real AF/MySQL/managed files, actual PNG format, uncertainty, ownership and original/human title preservation");
 
@@ -161,32 +161,26 @@ static class ImagePreparationTests
         var reusable = await New();
         using (var ih = new ImageModel()) using (var imageHttp = new HttpClient(ih))
         {
-            using (var th = new ControlledModel { BeforeResponse = (step, _, _) => step == "Editorial" ? Task.FromException(new HttpRequestException()) : Task.CompletedTask })
-            using (var textHttp = new HttpClient(th)) using (var service = Service(textHttp, imageHttp, policy: new() { MaximumModelAttempts = 1, RetryDelay = TimeSpan.Zero }))
-                Check((await service.PrepareAsync(await Claim(reusable))).Error == ProcessingError.ModelUnavailable, "retain derived image before later failure");
+            var retainedAttempt = await RetainBeforeEditorial(reusable, imageHttp);
             using var fresh = new ControlledModel(); using var freshText = new HttpClient(fresh);
             using var recovered = Service(freshText, imageHttp);
-            Check((await recovered.PrepareAsync(await Claim(reusable))).PublishedTopic is not null && ih.Calls == 1 && !fresh.Calls.ContainsKey("Extraction"), "fresh service validates and reuses persisted image+dependent extraction");
+            Check((await recovered.PrepareAsync(retainedAttempt)).PublishedTopic is not null && ih.Calls == 1 && !fresh.Calls.ContainsKey("Extraction"), "fresh service validates and reuses persisted image+dependent extraction");
         }
         var poisoned = await New();
         using (var ih = new ImageModel()) using (var imageHttp = new HttpClient(ih))
         {
-            using (var th = new ControlledModel { BeforeResponse = (step, _, _) => step == "Editorial" ? Task.FromException(new HttpRequestException()) : Task.CompletedTask })
-            using (var textHttp = new HttpClient(th)) using (var service = Service(textHttp, imageHttp, policy: new() { MaximumModelAttempts = 1, RetryDelay = TimeSpan.Zero }))
-                await service.PrepareAsync(await Claim(poisoned));
+            var retainedAttempt = await RetainBeforeEditorial(poisoned, imageHttp);
             var retained = (string)(await Scalar("SELECT ResultJson FROM PreparationStages WHERE TopicId=@id AND Stage='Images'", poisoned.Id))!;
             await Exec("UPDATE PreparationStages SET ResultJson=@json WHERE TopicId=@id AND Stage='Images'", poisoned.Id, retained.Replace("image-evidence-v3-expressed-uncertainty", "unknown-contract", StringComparison.Ordinal));
             using var fresh = new ControlledModel(); using var freshText = new HttpClient(fresh); using var recovered = Service(freshText, imageHttp);
-            Check((await recovered.PrepareAsync(await Claim(poisoned))).Error == ProcessingError.InvalidResult && ih.Calls == 1 && fresh.Calls.Count == 0, "cached provenance revalidated before reuse");
+            Check((await recovered.PrepareAsync(retainedAttempt)).Error == ProcessingError.InvalidResult && ih.Calls == 1 && fresh.Calls.Count == 0, "cached provenance revalidated before reuse");
         }
-        // Each dependency modification starts from persisted image/extraction with a later-stage failure.
+        // Cancel after durable image/extraction. Model outages now publish a safe lead rather than suspending it.
         foreach (var change in new[] { "configuration", "contract", "derived", "media" })
         {
             var topic = await New();
             using var ih = new ImageModel(); using var imageHttp = new HttpClient(ih);
-            using (var th = new ControlledModel { BeforeResponse = (step, _, _) => step == "Editorial" ? Task.FromException(new HttpRequestException()) : Task.CompletedTask })
-            using (var textHttp = new HttpClient(th)) using (var service = Service(textHttp, imageHttp, policy: new() { MaximumModelAttempts = 1, RetryDelay = TimeSpan.Zero }))
-                await service.PrepareAsync(await Claim(topic));
+            var retainedAttempt = await RetainBeforeEditorial(topic, imageHttp);
             var oldHash = (string)(await Scalar("SELECT DependencyHash FROM PreparationStages WHERE TopicId=@id AND Stage='Extraction'", topic.Id))!;
             if (change == "contract")
             {
@@ -210,7 +204,7 @@ static class ImagePreparationTests
             }
             using var fresh = new ControlledModel(); using var freshText = new HttpClient(fresh);
             using var recovered = Service(freshText, imageHttp, deployment: change == "configuration" ? "explicit-other-image-deployment" : "controlled-model");
-            var result = await recovered.PrepareAsync(await Claim(topic));
+            var result = await recovered.PrepareAsync(retainedAttempt);
             Check(result.PublishedTopic is not null && fresh.Calls.ContainsKey("Extraction"), "changed dependency recomputes extraction " + change);
             // Contract regeneration can legitimately produce identical content, yet its recomputation is observed.
             var newHash = (string)(await Scalar("SELECT DependencyHash FROM PreparationStages WHERE TopicId=@id AND Stage='Extraction'", topic.Id))!;
@@ -262,13 +256,15 @@ static class ImagePreparationTests
                 Relation = "Unsupported", Reason = "The source image gives no benefit or purpose; the candidate adds an unsupported claim." }).ToArray() });
         } })
         using (var textHttp = new HttpClient(th)) using (var service = Service(textHttp, imageHttp))
-            Check((await service.PrepareAsync(await Claim(unsupported))).Error == ProcessingError.InvalidResult && th.Calls.GetValueOrDefault("Fidelity") == 1, "image route invented benefit reaches independent rejection");
+            Check((await service.PrepareAsync(await Claim(unsupported))).PublishedTopic is { Location.Folder: SystemFolder.Inbox } saved
+                && saved.FinalContent.Contains("Unconfirmed") && !saved.FinalContent.Contains("benefits") && th.Calls.GetValueOrDefault("Fidelity") == 1, "image route invented benefit is replaced after independent rejection");
         var fidelity = await New();
         using (var ih = new ImageModel()) using (var imageHttp = new HttpClient(ih))
         using (var th = new ControlledModel { Override = (step, input) => step == "Fidelity" ? RejectFidelity(input) : null })
         using (var textHttp = new HttpClient(th)) using (var service = Service(textHttp, imageHttp))
-            Check((await service.PrepareAsync(await Claim(fidelity))).Error == ProcessingError.InvalidResult && th.Calls["Fidelity"] == 1, "mandatory fidelity can reject image-derived article");
-        pass("image evidence retains editorial invention rejection and mandatory candidate-dependent fidelity gate");
+            Check((await service.PrepareAsync(await Claim(fidelity))).PublishedTopic is { Location.Folder: SystemFolder.Inbox } saved
+                && saved.FinalContent.Contains("Unconfirmed") && th.Calls["Fidelity"] == 1, "advisory fidelity replaces rejected image candidate while retaining lead");
+        pass("image evidence retains independent candidate-dependent invention rejection without discarding a usable lead");
 
         TextPreparationService Service(HttpClient text, HttpClient image, TextPreparationOptions? policy = null, WebSourceService? web = null, string deployment = "controlled-model") =>
             new(topics, processing, new TextSearchService(cs), web ?? new WebSourceService(), PreparationTests.Model, policy, text,
@@ -276,6 +272,18 @@ static class ImagePreparationTests
         async Task<Topic> New(string caption = "", byte[][]? images = null) => (await topics.CreateAsync(new(caption, "Human title", "", "sender",
             Attachments: (images ?? [png]).Select(bytes => new IncomingAttachment("untrusted.exe", "application/octet-stream", AttachmentKind.OriginalImage, new MemoryStream(bytes))).ToArray()))).Topic;
         async Task<ProcessingAttempt> Claim(Topic t) => (await processing.TryClaimAsync(t.Id, TimeSpan.FromSeconds(30))) ?? throw new InvalidOperationException("Cannot claim image fixture");
+        async Task<ProcessingAttempt> RetainBeforeEditorial(Topic topic, HttpClient imageHttp)
+        {
+            using var cancel = new CancellationTokenSource();
+            using var th = new ControlledModel { BeforeResponse = (step, _, ct) => {
+                if (step != "Editorial") return Task.CompletedTask;
+                cancel.Cancel(); return Task.Delay(Timeout.Infinite, ct);
+            } };
+            using var textHttp = new HttpClient(th); using var service = Service(textHttp, imageHttp);
+            var retainedAttempt = await Claim(topic);
+            await Throws<OperationCanceledException>(() => service.PrepareAsync(retainedAttempt, cancel.Token));
+            return retainedAttempt;
+        }
         async Task Invalid(byte[][] images, ProcessingError error) => await InvalidTopic(await New(images: images), error);
         async Task InvalidTopic(Topic topic, ProcessingError error)
         {

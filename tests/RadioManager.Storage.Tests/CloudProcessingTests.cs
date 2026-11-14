@@ -1,0 +1,258 @@
+using System.Text;
+using Azure.Core.Pipeline;
+using Azure.Data.Tables;
+using Azure.Storage.Blobs;
+using RadioManager.Backend;
+using RadioManager.Storage;
+
+public static class CloudProcessingTests
+{
+    // The caller supplies an isolated, actual Azure Storage/Azurite workspace, never an in-memory substitute.
+    public static async Task RunAsync(AzureWorkspace workspace, Action<bool, string> check)
+    {
+        var processing = new CloudProcessingService(workspace);
+        var composition = new CloudCompositionService(workspace);
+        var lease = TimeSpan.FromMinutes(2);
+        var hash = new string('A', 64);
+        var otherHash = new string('B', 64);
+        var blobId = Guid.NewGuid();
+        var voice = Encoding.UTF8.GetBytes("exact original voice bytes");
+        var stored = await workspace.UploadAttachmentAsync(blobId, new MemoryStream(voice));
+        var attachment = new AttachmentInfo(blobId, "original.ogg", "audio/ogg", AttachmentKind.OriginalVoice, stored.ByteLength, stored.Sha256);
+        var original = await New("Human title", [attachment]);
+        var claims = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => new CloudProcessingService(workspace).TryClaimAsync(original.Id, lease)));
+        check(claims.Count(x => x is not null) == 1, "cloud processing: exclusive cross-instance claim");
+        var first = claims.OfType<ProcessingAttempt>().Single();
+        var acquired = await Read(original.Id);
+        check(acquired.Id == original.Id && acquired.Location.Folder == SystemFolder.AiProcessing && acquired.Revision == original.Revision + 1,
+            "cloud processing: atomic claim preserves identity and advances revision");
+        await processing.ReportProgressAsync(first, ProcessingStage.Extracting);
+        await processing.RenewAsync(first, TimeSpan.FromMinutes(3));
+        var progress = (await processing.GetDiagnosticsAsync(original.Id))!;
+        check(progress is { AttemptNumber: 1, Stage: ProcessingStage.Extracting, FailureCount: 0 } && progress.AttemptId == first.AttemptId && progress.LeaseUntilUtc > progress.UpdatedAtUtc,
+            "cloud processing: durable progress and renewal");
+        await processing.SaveIntermediateAsync(first, PreparationStep.Extraction, hash, "{\"fact\":\"validated\"}");
+        check(await processing.ReadIntermediateAsync(first, PreparationStep.Extraction, hash) == "{\"fact\":\"validated\"}" && await processing.ReadIntermediateAsync(first, PreparationStep.Extraction, otherHash) is null,
+            "cloud preparation: dependency-bound intermediate cache");
+        await processing.RecordPreparationDiagnosticAsync(first, PreparationStep.Extraction, PreparationDiagnosticCode.Validated);
+        var retrieval = new HybridSearchDiagnostics("NotConfigured", false, true, false, 2);
+        await processing.RecordRetrievalDiagnosticAsync(first, retrieval with { Coverage = "must-not-be-persisted-provider-text" });
+        await processing.RecordPreparationDiagnosticAsync(first, PreparationStep.Similarity, PreparationDiagnosticCode.Reused);
+        var diagnostics = await processing.GetPreparationDiagnosticsAsync(first);
+        check(diagnostics.Count == 2 && diagnostics.Any(x => x.Step == PreparationStep.Extraction && x.Code == PreparationDiagnosticCode.Validated)
+            && diagnostics.Any(x => x.Step == PreparationStep.Similarity && x.Retrieval == retrieval && !x.SemanticCoverageComplete),
+            "cloud preparation: bounded per-attempt diagnostics retain retrieval detail");
+        check((await processing.GetLatestPreparationDiagnosticsAsync(original.Id)).SequenceEqual(diagnostics), "cloud preparation: latest attempt diagnostic projection");
+        var published = await processing.PublishAsync(first, new("Prepared article.", "AI replacement", PreparationDisposition.Review));
+        check(published.Title == original.Title && published.OriginalContent == original.OriginalContent && published.Source == original.Source
+            && published.SourceUniqueId == original.SourceUniqueId && published.Attachments.SequenceEqual(original.Attachments)
+            && published.FinalContent == "Prepared article." && published.Location.Folder == SystemFolder.Review,
+            "cloud processing: publication preserves original content, manual title, provenance and attachments");
+        await using (var stream = await workspace.OpenAttachmentAsync(blobId))
+        using (var reader = new StreamReader(stream)) check(await reader.ReadToEndAsync() == Encoding.UTF8.GetString(voice), "cloud processing: physical original bytes survive publication");
+        var snapshot = await workspace.ReadAsync();
+        var completion = await snapshot.GetAsync<CloudCompletionRecord>(CloudRecords.CompletionKey(first.AttemptId));
+        check(completion is not null && completion.AttemptId == first.AttemptId && completion.TopicId == published.Id
+            && completion.Title == published.Title && completion.SourceUniqueId == published.SourceUniqueId && completion.FinalFolder == SystemFolder.Review
+            && completion.TopicRevision == published.Revision && completion.ReviewToken is { Length: 32 },
+            "cloud processing: atomic completion snapshots published revision and opaque Review token");
+        var delivery = await snapshot.GetAsync<CloudWorkSignal>("signal:delivery:" + first.AttemptId.ToString("D"));
+        check(delivery?.Id == first.AttemptId.ToString("D") && delivery.Kind == "delivery", "cloud processing: durable completion notification accompanies publication");
+        check((await processing.GetDiagnosticsAsync(original.Id)) is { Stage: ProcessingStage.Completed, AttemptId: null, LeaseUntilUtc: null, RetryAtUtc: null },
+            "cloud processing: successful completion relinquishes ownership");
+        await Fenced(first);
+        var regenerated = await processing.RegenerateAsync(published.Id, published.Revision);
+        check(regenerated.FinalContent == "" && regenerated.Title == original.Title && regenerated.OriginalContent == original.OriginalContent,
+            "cloud processing: explicit regeneration clears only prepared content");
+        var second = (await processing.TryClaimAsync(original.Id, lease))!;
+        await Fenced(first);
+        check(await processing.ReadIntermediateAsync(second, PreparationStep.Extraction, hash) == "{\"fact\":\"validated\"}", "cloud preparation: validated dependencies survive attempt replacement");
+        await processing.RecordPreparationDiagnosticAsync(second, PreparationStep.Editorial, PreparationDiagnosticCode.Reused);
+        check((await processing.GetLatestPreparationDiagnosticsAsync(original.Id)).Single().Step == PreparationStep.Editorial
+            && (await processing.GetPreparationDiagnosticsAsync(first)).Count == 2, "cloud preparation: latest diagnostics do not mix attempts or erase history");
+        var stopped = await processing.StopAsync(original.Id, regenerated.Revision);
+        check(stopped.Location.Folder == SystemFolder.RawInput && stopped.FinalContent == "", "cloud processing: stop returns same topic to Raw Input");
+        await Fenced(second);
+        check(!(await processing.DiscoverEligibleAsync(100)).Contains(original.Id)
+            && await processing.TryClaimAsync(original.Id, lease) is null
+            && await (await workspace.ReadAsync()).GetAsync<CloudWorkSignal>("signal:prepare:" + original.Id.ToString("D")) is null,
+            "cloud processing: Stop AI holds even a previously discovered claim until explicit reentry");
+        await composition.MoveToFolderAsync(original.Id, stopped.Revision, SystemFolder.AiProcessing);
+        var reentered = (await processing.TryClaimAsync(original.Id, lease))!;
+        check(reentered.AttemptId != second.AttemptId, "cloud processing: reentry never revives cancelled attempt");
+        await Fenced(second);
+        var moved = await composition.MoveToFolderAsync(original.Id, (await Read(original.Id)).Revision, SystemFolder.Inbox);
+        await Fenced(reentered);
+        check(moved.Location.Folder == SystemFolder.Inbox, "cloud processing: manual movement cancels ownership");
+        var immutableCompletion = await (await workspace.ReadAsync()).GetAsync<CloudCompletionRecord>(CloudRecords.CompletionKey(first.AttemptId));
+        check(immutableCompletion == completion, "cloud processing: completion snapshot survives subsequent topic movement and regeneration");
+
+        foreach (var disposition in Enum.GetValues<PreparationDisposition>())
+        {
+            var topic = await New(disposition == PreparationDisposition.Inbox ? "" : null);
+            var attempt = (await processing.TryClaimAsync(topic.Id, lease))!;
+            var result = await processing.PublishAsync(attempt, new("A news summary.", "Generated title", disposition));
+            var outbox = await (await workspace.ReadAsync()).GetAsync<CloudCompletionRecord>(CloudRecords.CompletionKey(attempt.AttemptId));
+            check(result.Title == "Generated title" && result.Location.Folder?.ToString() == disposition.ToString(), "cloud processing: empty title and explicit disposition " + disposition);
+            check(outbox?.TopicRevision == result.Revision && (outbox.ReviewToken is not null) == (disposition == PreparationDisposition.Review),
+                "cloud processing: Review context exists only for Review " + disposition);
+        }
+        var whitespaceTitle = await New(" ");
+        var whitespaceAttempt = (await processing.TryClaimAsync(whitespaceTitle.Id, lease))!;
+        check((await processing.PublishAsync(whitespaceAttempt, new("News.", "Replacement", PreparationDisposition.Inbox))).Title == " ",
+            "cloud processing: nonempty whitespace manual title is preserved");
+        var preparedRaw = await New(null, final: "Already prepared.");
+        check(await processing.TryClaimAsync(preparedRaw.Id, lease) is null, "cloud processing: prepared Raw Input is not implicitly regenerated");
+
+        var retryTopic = await New();
+        var failedAttempt = (await processing.TryClaimAsync(retryTopic.Id, lease))!;
+        await processing.RecordFailureAsync(failedAttempt, ProcessingError.ModelUnavailable, false, TimeSpan.FromSeconds(5));
+        var retry = (await processing.GetDiagnosticsAsync(retryTopic.Id))!;
+        check(retry is { Stage: ProcessingStage.Retrying, AttemptId: null, LeaseUntilUtc: null, FailureCount: 1, Error: ProcessingError.ModelUnavailable }
+            && retry.RetryAtUtc is not null && (await Read(retryTopic.Id)).Location.Folder == SystemFolder.AiProcessing,
+            "cloud processing: recoverable failure retains location and durable retry time");
+        var retrySignal = await (await workspace.ReadAsync()).GetAsync<CloudWorkSignal>("signal:prepare:" + retryTopic.Id.ToString("D"));
+        check(retrySignal?.DueAtUtc == retry.RetryAtUtc && await processing.TryClaimAsync(retryTopic.Id, lease) is null,
+            "cloud processing: future retry notification cannot cause premature claim");
+        check(!(await processing.DiscoverEligibleAsync(100)).Contains(retryTopic.Id), "cloud processing: discovery excludes future retry");
+        await Fenced(failedAttempt);
+        await Due(retry.RetryAtUtc!.Value);
+        check((await processing.DiscoverEligibleAsync(100)).Contains(retryTopic.Id), "cloud processing: due retry is recoverable without queue delivery");
+        var retryAttempt = await ClaimWhenDue(retryTopic.Id);
+        check(retryAttempt.AttemptId != failedAttempt.AttemptId && (await processing.GetDiagnosticsAsync(retryTopic.Id))!.AttemptNumber == 2,
+            "cloud processing: restart recovery issues fresh ownership");
+        await processing.RecordFailureAsync(retryAttempt, ProcessingError.InvalidResult, true, TimeSpan.Zero);
+        var terminal = await Read(retryTopic.Id);
+        var terminalDiagnostic = (await processing.GetDiagnosticsAsync(retryTopic.Id))!;
+        var terminalCompletion = await (await workspace.ReadAsync()).GetAsync<CloudCompletionRecord>(CloudRecords.CompletionKey(retryAttempt.AttemptId));
+        check(terminal.Location.Folder == SystemFolder.ParsingErrors && terminalDiagnostic is { Stage: ProcessingStage.Failed, FailureCount: 2, AttemptId: null, RetryAtUtc: null }
+            && terminalCompletion?.FinalFolder == SystemFolder.ParsingErrors && terminalCompletion.TopicRevision == terminal.Revision && terminalCompletion.ReviewToken is null,
+            "cloud processing: terminal failure atomically records diagnostics and completion");
+        await Fenced(retryAttempt);
+        check((await processing.RetryAsync(terminal.Id, terminal.Revision)).Location.Folder == SystemFolder.RawInput, "cloud processing: explicit terminal retry returns to Raw Input");
+
+        var expiredTopic = await New();
+        var expired = (await processing.TryClaimAsync(expiredTopic.Id, TimeSpan.FromMilliseconds(1)))!;
+        await Due((await processing.GetDiagnosticsAsync(expiredTopic.Id))!.LeaseUntilUtc!.Value);
+        await Fenced(expired);
+        check((await processing.DiscoverEligibleAsync(100)).Contains(expiredTopic.Id), "cloud processing: discovery recovers abandoned lease");
+        var recovered = await ClaimWhenDue(expiredTopic.Id);
+        check(recovered.AttemptId != expired.AttemptId && (await processing.GetDiagnosticsAsync(expiredTopic.Id))!.AttemptNumber == 2,
+            "cloud processing: expired lease cannot be revived by restart");
+        await Fenced(expired);
+        await processing.PublishAsync(recovered, new("Recovered news.", null, PreparationDisposition.Inbox));
+
+        // Delay the real final HEAD request, not the worker's clock or a production bypass.
+        // This proves the SERVER rejects writes that passed ownership validation before their lease expired.
+        var connection = Environment.GetEnvironmentVariable("RADIOMANAGER_TEST_STORAGE")
+            ?? throw new InvalidOperationException("Use the isolated test-storage-local.py fixture.");
+        using (var delay = new DelayCommit())
+        using (var http = new HttpClient(delay))
+        {
+            var options = new BlobClientOptions { Transport = new HttpClientTransport(http) };
+            options.Retry.MaxRetries = 0;
+            var delayedWorkspace = AzureWorkspace.FromConnectionString(connection, workspace.Name, "radiomanagertests", options);
+            var delayedProcessing = new CloudProcessingService(delayedWorkspace);
+            foreach (var operation in new[] { "stage", "publication", "renewal", "cache-read" })
+            {
+                var topic = await New();
+                var attempt = (await processing.TryClaimAsync(topic.Id, lease))!;
+                await processing.SaveIntermediateAsync(attempt, PreparationStep.Extraction, hash, "{\"retained\":true}");
+                await processing.RenewAsync(attempt, TimeSpan.FromSeconds(18));
+                var beforeWork = await processing.GetDiagnosticsAsync(topic.Id);
+                var beforeCommit = await workspace.ReadAsync();
+                var beforeTopic = await Read(topic.Id);
+                delay.Armed = true;
+                await Throws<ProcessingOwnershipException>(() => operation switch
+                {
+                    "stage" => delayedProcessing.SaveIntermediateAsync(attempt, PreparationStep.Extraction, hash, "{\"mustNotPublish\":true}"),
+                    "publication" => delayedProcessing.PublishAsync(attempt, new("Must not publish.", "Wrong title", PreparationDisposition.Review)),
+                    "renewal" => delayedProcessing.RenewAsync(attempt, lease),
+                    _ => delayedProcessing.ReadIntermediateAsync(attempt, PreparationStep.Extraction, hash)
+                });
+                var afterCommit = await workspace.ReadAsync();
+                var afterTopic = await Read(topic.Id);
+                check(!delay.Armed && afterCommit.Generation == beforeCommit.Generation && await processing.GetDiagnosticsAsync(topic.Id) == beforeWork,
+                    "cloud processing: server fences delayed " + operation + " commit, including receipt and renewed lease");
+                check(afterTopic.Revision == beforeTopic.Revision && afterTopic.FinalContent == "" && afterTopic.Location.Folder == SystemFolder.AiProcessing
+                    && await afterCommit.GetAsync<CloudCompletionRecord>(CloudRecords.CompletionKey(attempt.AttemptId)) is null
+                    && await afterCommit.GetAsync<CloudWorkSignal>("signal:delivery:" + attempt.AttemptId.ToString("D")) is null,
+                    "cloud processing: expired " + operation + " leaves topic and completion outbox unpublished");
+                var successor = await ClaimWhenDue(topic.Id);
+                check(await processing.ReadIntermediateAsync(successor, PreparationStep.Extraction, hash) == "{\"retained\":true}",
+                    "cloud preparation: delayed " + operation + " cannot replace committed intermediate");
+                await processing.PublishAsync(successor, new("Recovered after delayed commit.", null, PreparationDisposition.Inbox));
+            }
+        }
+
+        await Throws<ArgumentOutOfRangeException>(() => processing.TryClaimAsync(Guid.NewGuid(), TimeSpan.Zero));
+        await Throws<ArgumentOutOfRangeException>(() => processing.TryClaimAsync(Guid.NewGuid(), TimeSpan.FromHours(1).Add(TimeSpan.FromMilliseconds(1))));
+        await Throws<ArgumentOutOfRangeException>(() => processing.ReportProgressAsync(recovered, ProcessingStage.Completed));
+        await Throws<ArgumentOutOfRangeException>(() => processing.RecordFailureAsync(recovered, (ProcessingError)999, true, TimeSpan.Zero));
+        await Throws<ArgumentException>(() => processing.SaveIntermediateAsync(recovered, PreparationStep.Extraction, "bad", "{}"));
+        await Throws<ArgumentException>(() => processing.RecordRetrievalDiagnosticAsync(recovered, new("raw-provider-text", false, false, false, 0)));
+        await Throws<ArgumentException>(() => processing.PublishAsync(recovered, new(" ", null, PreparationDisposition.Inbox)));
+        check(true, "cloud processing: closed vocabularies, lease bounds and intermediate envelope validation");
+
+        async Task<Topic> New(string? title = null, IReadOnlyList<AttachmentInfo>? attachments = null, string final = "")
+        {
+            var id = Guid.NewGuid();
+            var topic = new Topic(id, "Original lead\nhttps://example.org/news", title, final, "sender/channel", "cloud-processing:" + id.ToString("D"),
+                1, new(SystemFolder.RawInput, null, null), attachments ?? []);
+            return await workspace.MutateAsync((tx, _) => { CloudRecords.SetTopic(tx, topic); CloudRecords.Signal(tx, "prepare", id.ToString("D")); return Task.FromResult(topic); });
+        }
+        async Task<Topic> Read(Guid id) => await CloudRecords.TopicAsync(await workspace.ReadAsync(), id) ?? throw new InvalidOperationException("Missing test topic.");
+        async Task Due(DateTime deadline)
+        {
+            // Use Storage's clock rather than a guessed wall-clock sleep, including HTTP Date granularity.
+            while ((await workspace.ReadAsync()).UtcNowLowerBound <= deadline) await Task.Delay(100);
+        }
+        async Task<ProcessingAttempt> ClaimWhenDue(Guid id)
+        {
+            // Each response has its own conservative Date bound. A prior discovery may be
+            // eligible while the next freshly rounded response still safely refuses takeover.
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var restarted = new CloudProcessingService(workspace);
+            while (true)
+            {
+                if (await restarted.TryClaimAsync(id, lease, timeout.Token) is { } attempt) return attempt;
+                await Task.Delay(100, timeout.Token);
+            }
+        }
+        async Task Fenced(ProcessingAttempt attempt)
+        {
+            await Throws<ProcessingOwnershipException>(() => processing.PublishAsync(attempt, new("Stale write.", "Wrong title", PreparationDisposition.Duplicates)));
+            await Throws<ProcessingOwnershipException>(() => processing.RenewAsync(attempt, lease));
+            await Throws<ProcessingOwnershipException>(() => processing.ReportProgressAsync(attempt, ProcessingStage.Preparing));
+            await Throws<ProcessingOwnershipException>(() => processing.RecordFailureAsync(attempt, ProcessingError.UnexpectedFailure, false, TimeSpan.Zero));
+            await Throws<ProcessingOwnershipException>(() => processing.RecordFailureAsync(attempt, ProcessingError.UnexpectedFailure, true, TimeSpan.Zero));
+            await Throws<ProcessingOwnershipException>(() => processing.SaveIntermediateAsync(attempt, PreparationStep.Extraction, hash, "{}"));
+            await Throws<ProcessingOwnershipException>(() => processing.ReadIntermediateAsync(attempt, PreparationStep.Extraction, hash));
+            await Throws<ProcessingOwnershipException>(() => processing.RecordPreparationDiagnosticAsync(attempt, PreparationStep.Extraction, PreparationDiagnosticCode.Validated));
+            await Throws<ProcessingOwnershipException>(() => processing.RecordRetrievalDiagnosticAsync(attempt, retrieval));
+        }
+        async Task Throws<T>(Func<Task> action) where T : Exception
+        {
+            try { await action(); }
+            catch (T) { return; }
+            check(false, "cloud processing: expected " + typeof(T).Name);
+            throw new InvalidOperationException("Expected " + typeof(T).Name);
+        }
+    }
+
+    private sealed class DelayCommit : DelegatingHandler
+    {
+        public bool Armed { get; set; }
+        public DelayCommit() : base(new HttpClientHandler { AllowAutoRedirect = false }) { }
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            if (Armed && request.Method == HttpMethod.Put && request.RequestUri!.AbsolutePath.EndsWith("/head.json", StringComparison.Ordinal)
+                && request.RequestUri.Query == "" && request.Headers.Contains("x-ms-lease-id"))
+            {
+                Armed = false;
+                await Task.Delay(TimeSpan.FromSeconds(20), ct);
+            }
+            return await base.SendAsync(request, ct);
+        }
+    }
+}

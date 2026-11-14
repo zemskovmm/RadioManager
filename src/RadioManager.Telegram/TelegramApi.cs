@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace RadioManager.Telegram;
@@ -10,6 +11,8 @@ internal sealed class TelegramApi : IDisposable
 {
     internal const int FileLimit = 20 * 1024 * 1024;
     internal const int JsonLimit = 2 * 1024 * 1024;
+    // sendMessage accepts absent optional markup, not a JSON-null reply_markup.
+    private static readonly JsonSerializerOptions SendJsonOptions = new(JsonSerializerDefaults.Web) { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
     private readonly HttpClient client;
     private readonly string token;
     private readonly Uri origin;
@@ -53,7 +56,7 @@ internal sealed class TelegramApi : IDisposable
             { Content = JsonContent.Create(new { chat_id = chat, text, link_preview_options = new { is_disabled = true },
                 reply_markup = reviewToken is null ? null : new { inline_keyboard = new[] { new[] {
                     new { text = clarification ? "Yes, save news" : "Accept news", callback_data = (clarification ? "cl:" : "rv:") + reviewToken + ":a" },
-                    new { text = clarification ? "No, discard" : "Reject as duplicate", callback_data = (clarification ? "cl:" : "rv:") + reviewToken + ":r" } } } } }) };
+                    new { text = clarification ? "No, discard" : "Reject as duplicate", callback_data = (clarification ? "cl:" : "rv:") + reviewToken + ":r" } } } } }, options: SendJsonOptions) };
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
             using var doc = JsonDocument.Parse(await Read(response, JsonLimit, deadline.Token));
             var root = doc.RootElement;

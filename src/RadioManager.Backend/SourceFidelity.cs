@@ -45,21 +45,39 @@ internal static partial class SourceFidelity
         // Preliminary factual guard; actual entailment is assessed against source evidence later.
         Guard(selectedClaim, title, headline: true);
     }
-    internal static void Article(ExtractedNews news, string markdown)
+    internal static string SummaryProse(string markdown, bool allowCitationLinks = false)
     {
-        Guard(string.Join(" ", news.Facts), WithoutLinks(markdown), headline: false);
+        // Hosted search citations are immutable display metadata. Exclude their safe link
+        // syntax from prose assessment while preserving the complete original on publication.
+        var text = allowCitationLinks ? Regex.Replace(markdown, @"(?<!!)\[[^\[\]<>\r\n]*\]\(https?://[^\s()<>]+\)", "", RegexOptions.IgnoreCase) : markdown;
+        return WithoutLinks(text).Trim();
+    }
+    internal static void Summary(string markdown, bool allowCitationLinks = false)
+    {
+        var prose = SummaryProse(markdown, allowCitationLinks);
+        var endings = Regex.Matches(prose, @"[.!?]+[”’\""'*_~`)}]*(?:\s|$)");
+        var trailingStart = endings.Count == 0 ? 0 : endings[^1].Index + endings[^1].Length;
+        // Final prose need not end in punctuation; empty citation parentheses are not a sentence.
+        var sentences = endings.Count + (prose[trailingStart..].Any(char.IsLetterOrDigit) ? 1 : 0);
+        if (prose.Length is 0 or > 1200 || prose.IndexOfAny(['[', ']', '<', '>']) >= 0
+            || Regex.IsMatch(prose, @"^\s*(?:#|[-*]\s|\d+[.)]\s)", RegexOptions.Multiline)
+            || sentences > 2) Fail("bounded two-sentence summary");
+    }
+    internal static void Article(ExtractedNews news, string markdown, bool summary = false)
+    {
+        Guard(string.Join(" ", news.Facts), WithoutLinks(markdown), headline: false, summary);
         if (WebSourceService.ExtractLinks(markdown).Any(l => !news.References.Contains(l, StringComparer.Ordinal))) Fail();
     }
-    internal static void Review(FidelityReview review, IReadOnlyList<PreparationSource> sources, string article, string? title)
+    internal static void Review(FidelityReview review, IReadOnlyList<PreparationSource> sources, string article, string? title, bool summary = false)
     {
         if (review.Article is null || review.Headline is null || review.Article.Length is 0 or > 100
             || review.Headline.Length != (title is null ? 0 : 1)) Fail();
         var coverage = sources.ToDictionary(s => s.SourceId, _ => new List<string>());
         foreach (var passage in review.Article!) Validate(passage, "Equivalent", false);
         // Evidence must account for every acquired source, not merely support one convenient sentence.
-        foreach (var source in sources)
+        if (!summary) foreach (var source in sources)
             if (Prose(source.Text) != Prose(string.Join(" ", coverage[source.SourceId]))) Fail();
-        if (Prose(WithoutLinks(article)) != Prose(string.Join(" ", review.Article.Select(p => p.Text)))) Fail();
+        if (Prose(summary ? SummaryProse(article, allowCitationLinks: true) : WithoutLinks(article)) != Prose(string.Join(" ", review.Article.Select(p => p.Text)))) Fail();
         foreach (var passage in review.Headline!) Validate(passage, "Supported", true);
         if (title is not null && review.Headline[0].Text != title) Fail();
 
@@ -75,18 +93,18 @@ internal static partial class SourceFidelity
                 if (source is null || string.IsNullOrWhiteSpace(evidence!.Quote) || !(headline ? HeadlineClaims.Create(sources).Any(c => c.SourceId == evidence.SourceId && c.Text == evidence.Quote) : CompletePassage(source.Text, evidence.Quote))) Fail();
                 if (!headline) coverage[evidence.SourceId].Add(evidence.Quote);
             }
-            Guard(string.Join(" ", passage.Evidence.Select(e => e.Quote)), passage.Text, headline);
+            Guard(string.Join(" ", passage.Evidence.Select(e => e.Quote)), passage.Text, headline, summary);
         }
     }
     private static string Prose(string text) => Regex.Replace(text.Trim(), @"\s+", " ");
     // These checks establish specific invariants, never general semantic equivalence. The independent
     // reviewer must explain the remaining edits and can require intervention despite passing them.
-    private static void Guard(string source, string result, bool headline)
+    private static void Guard(string source, string result, bool headline, bool summary = false)
     {
         var from = Tokens(source); var to = Tokens(result);
         var numbers = from.Where(t => t.Any(char.IsDigit) || (headline && t == "%")).ToArray();
         var changed = to.Where(t => t.Any(char.IsDigit) || (headline && t == "%")).ToArray();
-        if (headline ? changed.Any(t => changed.Count(x => x == t) > numbers.Count(x => x == t)) : !numbers.SequenceEqual(changed)) Fail();
+        if (headline || summary ? changed.Any(t => changed.Count(x => x == t) > numbers.Count(x => x == t)) : !numbers.SequenceEqual(changed)) Fail();
         if (headline)
         {
             // If a number is retained its stated scale cannot silently change or disappear.
@@ -125,7 +143,7 @@ internal static partial class SourceFidelity
         var units = new HashSet<string> { "thousand", "million", "billion", "trillion", "%", "km", "m", "kg", "g", "mile", "hour", "minute", "second", "litre" };
         string[] Measures(string[] tokens) => Enumerable.Range(0, tokens.Length).Where(i => tokens[i].Any(char.IsDigit))
             .Select(i => tokens[i] + ":" + string.Join(":", tokens.Skip(i + 1).Select(Unit).TakeWhile(units.Contains))).ToArray();
-        if (!Measures(from).SequenceEqual(Measures(to))) Fail("article quantity scale or unit");
+        if (summary ? Measures(to).Except(Measures(from)).Any() : !Measures(from).SequenceEqual(Measures(to))) Fail("article quantity scale or unit");
         string ArticleCurrency(string token) => token switch {
             "$" or "dollar" or "dollars" => "dollar", "€" or "euro" or "euros" => "euro",
             "£" or "pound" or "pounds" => "pound", _ => token };
@@ -135,7 +153,8 @@ internal static partial class SourceFidelity
         // National qualifiers are relevant only with a currency; 'new library' is ordinary prose.
         string[] Specificity(string[] tokens) => tokens.Any(t => currencies.Contains(ArticleCurrency(t)))
             ? tokens.Where(t => specificity.Contains(t)).ToArray() : [];
-        if (!CurrencyUnits(from).SequenceEqual(CurrencyUnits(to)) || !Specificity(from).SequenceEqual(Specificity(to)))
+        if (summary ? CurrencyUnits(to).Except(CurrencyUnits(from)).Any() || Specificity(to).Except(Specificity(from)).Any()
+            : !CurrencyUnits(from).SequenceEqual(CurrencyUnits(to)) || !Specificity(from).SequenceEqual(Specificity(to)))
             Fail("article currency specificity");
     }
     [System.Diagnostics.CodeAnalysis.DoesNotReturn]

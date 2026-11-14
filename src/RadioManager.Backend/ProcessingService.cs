@@ -14,7 +14,7 @@ public sealed record PreparationResult(string FinalContent, string? GeneratedTit
 public sealed class ProcessingOwnershipException() : Exception("The processing attempt is expired, cancelled or no longer current.");
 
 // These primitives do not dispatch jobs or perform inference. The durable runner owns discovery and invocation.
-public sealed partial class ProcessingService(string connectionString)
+public sealed partial class ProcessingService(string connectionString) : IProcessingService
 {
     public Task<Topic> StopAsync(Guid id, long expectedRevision, CancellationToken ct = default)
         => new CompositionService(connectionString).Move(id, expectedRevision, SystemFolder.RawInput, null, null, null, false, ct, requiredSource: SystemFolder.AiProcessing);

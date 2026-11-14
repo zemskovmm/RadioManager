@@ -1,9 +1,11 @@
 **/bin/
 **/obj/
+**/__pycache__/
 .vs/
 .DS_Store
 .env
 .local/
+.AI/
 **/appsettings.Local.json
 TestResults/
 

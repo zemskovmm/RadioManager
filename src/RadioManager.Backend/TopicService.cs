@@ -3,7 +3,7 @@ using MySqlConnector;
 
 namespace RadioManager.Backend;
 
-public sealed class TopicService(string connectionString, ManagedAttachmentStore attachments)
+public sealed class TopicService(string connectionString, ManagedAttachmentStore attachments) : ITopicService
 {
     internal static readonly string[] FolderNames = ["Raw Input", "AI Processing", "Inbox", "Review", "Duplicates", "Parsing Errors"];
 

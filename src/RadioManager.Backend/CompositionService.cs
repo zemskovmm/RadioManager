@@ -9,7 +9,7 @@ public sealed class ProcessingEntryProhibitedException() : Exception("Clear Fina
 
 // All writers acquire the durable current-slot gate before any location/Topic row.
 // The gate also serializes historical composition, avoiding source/destination lock inversions.
-public sealed class CompositionService(string connectionString)
+public sealed class CompositionService(string connectionString) : ICompositionService
 {
     public async Task<EpisodeContents> GetEpisodeAsync(Guid id, CancellationToken cancellationToken = default)
     {

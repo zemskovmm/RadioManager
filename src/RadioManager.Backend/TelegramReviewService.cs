@@ -11,7 +11,7 @@ public sealed record TelegramReviewResult(string Outcome, Guid? TopicId = null, 
 
 // Telegram supplies transport identity; authorization and all editorial validation happen here,
 // under the same durable writer gate and revision contract used by Web edits/movements.
-public sealed class TelegramReviewService(string connectionString, long botId)
+public sealed class TelegramReviewService(string connectionString, long botId) : ITelegramReviewService
 {
     public async Task<TelegramReviewResult> DecideAsync(TelegramReviewAction action,
         Func<long, string?> currentUser, CancellationToken ct = default)

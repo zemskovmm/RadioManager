@@ -2,6 +2,8 @@
   <Folder Name="/src/">
     <Project Path="src/RadioManager.AppHost/RadioManager.AppHost.csproj" />
     <Project Path="src/RadioManager.Backend/RadioManager.Backend.csproj" />
+    <Project Path="src/RadioManager.Storage/RadioManager.Storage.csproj" />
+    <Project Path="src/RadioManager.Cloud/RadioManager.Cloud.csproj" />
     <Project Path="src/RadioManager.Telegram/RadioManager.Telegram.csproj" />
     <Project Path="src/RadioManager.Web/RadioManager.Web.csproj" />
     <Project Path="src/RadioManager.Worker/RadioManager.Worker.csproj" />
@@ -9,6 +11,7 @@
   <Folder Name="/tests/">
     <Project Path="tests/RadioManager.Backend.IntegrationTests/RadioManager.Backend.IntegrationTests.csproj" />
     <Project Path="tests/RadioManager.Backend.WebTests/RadioManager.Backend.WebTests.csproj" />
+    <Project Path="tests/RadioManager.Storage.Tests/RadioManager.Storage.Tests.csproj" />
     <Project Path="tests/RadioManager.Telegram.Tests/RadioManager.Telegram.Tests.csproj" />
     <Project Path="tests/RadioManager.Web.Tests/RadioManager.Web.Tests.csproj" />
   </Folder>

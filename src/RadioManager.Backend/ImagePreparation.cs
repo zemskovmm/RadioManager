@@ -35,7 +35,7 @@ internal sealed class ImageInputException(ProcessingError error) : Exception { i
 internal static class OriginalImages
 {
     internal const int MaximumImages = 4, MaximumBytes = 4 * 1024 * 1024, MaximumTotalBytes = 8 * 1024 * 1024;
-    internal static async Task<OpenedImage[]> Open(TopicService topics, Topic topic, CancellationToken ct)
+    internal static async Task<OpenedImage[]> Open(ITopicService topics, Topic topic, CancellationToken ct)
     {
         return await Open(topic.Attachments, (id, token) => topics.OpenAttachmentAsync(topic.Id, id, token), ct);
     }

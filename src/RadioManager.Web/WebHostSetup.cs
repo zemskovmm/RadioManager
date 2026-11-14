@@ -18,12 +18,20 @@ internal static class WebHostSetup
     {
         var builder = WebApplication.CreateBuilder(args);
         builder.Configuration.AddJsonFile("appsettings.Local.json", optional: true).AddEnvironmentVariables();
+        // Aspire also runs build output in Production; load its generated asset manifest.
+        builder.WebHost.UseStaticWebAssets();
         // Authentication handlers can emit provider errors. Routine host logs must not record callbacks, tokens or configuration.
         builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Critical);
         builder.Logging.AddFilter("Microsoft.AspNetCore.DataProtection", LogLevel.Critical);
         var settings = PrivateSettings.Read(builder.Configuration);
         builder.Services.AddSingleton(settings);
-        builder.Services.AddDataProtection().SetApplicationName("RadioManager.Web").PersistKeysToFileSystem(new DirectoryInfo(settings.Keys));
+        var protection = builder.Services.AddDataProtection().SetApplicationName("RadioManager.Web");
+        builder.Services.Configure<ForwardedHeadersOptions>(o => CloudHosting.ConfigureForwarding(o, settings.AzureContainerApps));
+        // Never let ASPNETCORE_FORWARDEDHEADERS_ENABLED install an unconstrained early middleware.
+        // The explicit ACA branch below owns raw-header validation and middleware ordering.
+        builder.Configuration["FORWARDEDHEADERS_ENABLED"] = "false";
+        if (settings.AzureStorage) CloudHosting.AddServices(builder, protection);
+        else protection.PersistKeysToFileSystem(new DirectoryInfo(settings.LocalStorage!.Keys));
         builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
             .AddCookie(o =>
             {
@@ -71,20 +79,31 @@ internal static class WebHostSetup
         builder.Services.AddCascadingAuthenticationState();
         builder.Services.AddScoped<AuthenticationStateProvider, CircuitAuthentication>();
         builder.Services.AddRazorComponents().AddInteractiveServerComponents(o => o.DetailedErrors = false);
-        var store = new ManagedAttachmentStore(settings.Attachments);
-        builder.Services.AddSingleton(store);
-        builder.Services.AddScoped(_ => new TopicService(settings.Connection, store));
-        builder.Services.AddScoped(_ => new EpisodeService(settings.Connection));
-        builder.Services.AddScoped(_ => new CompositionService(settings.Connection));
-        builder.Services.AddScoped(_ => new ProcessingService(settings.Connection));
-        var vectorServices = VectorServices.OptionalFromEnvironment();
-        if (vectorServices is not null) builder.Services.AddSingleton(vectorServices);
-        builder.Services.AddScoped(_ => vectorServices?.Retrieval(settings.Connection) ?? new HybridSearchService(settings.Connection));
+        if (settings.LocalStorage is { } local)
+        {
+            var store = new ManagedAttachmentStore(local.Attachments);
+            builder.Services.AddSingleton(store);
+            // Keep concrete local registrations for existing callers/tests; the UI and endpoints
+            // consume the same instances through contracts in both storage modes.
+            builder.Services.AddScoped(_ => new TopicService(local.Connection, store));
+            builder.Services.AddScoped<ITopicService>(sp => sp.GetRequiredService<TopicService>());
+            builder.Services.AddScoped(_ => new EpisodeService(local.Connection));
+            builder.Services.AddScoped<IEpisodeService>(sp => sp.GetRequiredService<EpisodeService>());
+            builder.Services.AddScoped(_ => new CompositionService(local.Connection));
+            builder.Services.AddScoped<ICompositionService>(sp => sp.GetRequiredService<CompositionService>());
+            builder.Services.AddScoped(_ => new ProcessingService(local.Connection));
+            builder.Services.AddScoped<IProcessingService>(sp => sp.GetRequiredService<ProcessingService>());
+            var vectorServices = VectorServices.OptionalFromEnvironment();
+            if (vectorServices is not null) builder.Services.AddSingleton(vectorServices);
+            builder.Services.AddScoped(_ => vectorServices?.Retrieval(local.Connection) ?? new HybridSearchService(local.Connection));
+            builder.Services.AddScoped<IHybridSearchService>(sp => sp.GetRequiredService<HybridSearchService>());
+        }
         builder.Services.AddHostedService<StorageReadiness>();
         var app = builder.Build();
+        if (settings.AzureContainerApps) CloudHosting.UseIngress(app);
         app.Use(async (context, next) =>
         {
-            // Deploy directly with TLS or a loopback TLS tunnel; arbitrary forwarded headers are deliberately not trusted.
+            // Direct TLS remains the strict default; only explicit ACA ingress can establish the scheme.
             if (!context.Request.IsHttps || !string.Equals(context.Request.Host.Value, settings.Origin.Authority, StringComparison.OrdinalIgnoreCase))
             { context.Response.StatusCode = StatusCodes.Status400BadRequest; return; }
             context.Response.Headers.CacheControl = "no-store";
@@ -105,7 +124,8 @@ internal static class WebHostSetup
             return Results.LocalRedirect("/auth/signed-out");
         }).RequireAuthorization(ApprovedPolicy);
         app.MapGet("/auth/signed-out", () => Results.Content("Signed out. <a href='/auth/sign-in'>Sign in with Google</a>", "text/html")).AllowAnonymous();
-        app.MapGet("/topics/{topicId:guid}/attachments/{attachmentId:guid}", async (Guid topicId, Guid attachmentId, bool? download, TopicService topics, HttpContext context) =>
+        if (settings.AzureStorage) CloudHosting.MapWebhook(app);
+        app.MapGet("/topics/{topicId:guid}/attachments/{attachmentId:guid}", async (Guid topicId, Guid attachmentId, bool? download, ITopicService topics, HttpContext context) =>
         {
             var topic = await topics.GetAsync(topicId, context.RequestAborted);
             var attachment = topic?.Attachments.SingleOrDefault(a => a.Id == attachmentId);

@@ -17,6 +17,22 @@ static class ArticleTests
             Original.Replace("but that estimate is not confirmed", "although that estimate has not been confirmed") })
             await Exercise(Original, article, true);
         await Exercise(LivePreparationSmoke.CorrectionOriginal, LivePreparationSmoke.CorrectionExpected, true);
+        foreach (var article in new[] {
+            LivePreparationSmoke.CorrectionExpected.Replace(". It may", ".\n\nIt may"),
+            LivePreparationSmoke.CorrectionExpected.Replace("bridge opens", "bridge will open").Replace(". It may", ".\n\nIt may") })
+        {
+            Check(LivePreparationSmoke.HasExpectedCorrection(article), "correction smoke accepts paragraph layout and equivalent future grammar");
+            await Exercise(LivePreparationSmoke.CorrectionOriginal, article, true);
+        }
+        foreach (var article in new[] {
+            LivePreparationSmoke.CorrectionOriginal,
+            LivePreparationSmoke.CorrectionExpected.Replace("300", "400"),
+            LivePreparationSmoke.CorrectionExpected.Replace("may carry", "will carry"),
+            LivePreparationSmoke.CorrectionExpected.Replace("unconfirmed", "confirmed"),
+            LivePreparationSmoke.CorrectionExpected.Replace("council says", "researchers prove"),
+            LivePreparationSmoke.CorrectionExpected + " It will reduce traffic." })
+            Check(!LivePreparationSmoke.HasExpectedCorrection(article), "correction smoke still rejects uncorrected prose or altered meaning");
+        pass("correction smoke accepts equivalent grammar and paragraph breaks without accepting source defects or changed facts");
         foreach (var (article, reason) in new[] {
             (Captured, "Added around broadens the numerical estimate; project cost is not an established source description. The reviewer cannot establish necessary equivalent wording."),
             (Original + " The library aims to improve access.", "The source gives no purpose or community benefit for the library."),
@@ -31,7 +47,7 @@ static class ArticleTests
             SourceFidelity.Article(news, article);
             await Exercise(Original, article, false, reason);
         }
-        pass("article MySQL independent review: natural attribution/currency/grammar publish; actual captured approximation/cost and purpose/uncertainty/negation/attribution/event changes reach review and remain unpublished");
+        pass("summary MySQL independent review: attribution/currency/grammar remain usable with uncertainty; captured approximation/cost and semantic changes are replaced, not published as reporting");
         foreach (var article in new[] {
             Original.Replace("2 million", "3 million"), Original.Replace("2 million", "2 billion"),
             Original.Replace("2 million", "2"), Original.Replace("dollars", "euros"),
@@ -52,6 +68,8 @@ static class ArticleTests
 
         async Task Exercise(string source, string article, bool accepted, string reason = "The controlled reviewer independently finds the spelling, grammar or notation change equivalent with source attribution, quantities and uncertainty preserved.", bool mechanical = false)
         {
+            // The former full-copy article fixtures now exercise the same wording within two sentences.
+            article = ControlledModel.CompactAll(article);
             var topics = new TopicService(cs, new ManagedAttachmentStore(root));
             var processing = new ProcessingService(cs);
             var item = (await topics.CreateAsync(new(source, "Human article title", "", "article regression"))).Topic;
@@ -68,8 +86,10 @@ static class ArticleTests
             var saved = (await topics.GetAsync(item.Id))!;
             Check(saved.Id == item.Id && saved.OriginalContent == source && saved.Title == "Human article title", "identity and originals");
             Check(mechanical ? !handler.Calls.ContainsKey("Fidelity") : handler.Calls.GetValueOrDefault("Fidelity") == 1, "review boundary");
-            Check(accepted ? outcome.PublishedTopic is not null && saved.FinalContent == article && saved.Location.Folder == SystemFolder.Inbox
-                : outcome.Error == ProcessingError.InvalidResult && outcome.PublishedTopic is null && saved.FinalContent == "" && saved.Location.Folder == SystemFolder.ParsingErrors, "publication boundary");
+            Check(outcome.Error is null && outcome.PublishedTopic is not null && saved.Location.Folder == SystemFolder.Inbox, "lead publication boundary");
+            Check(accepted ? saved.FinalContent == "Unconfirmed lead: " + article
+                : saved.FinalContent.StartsWith("Unconfirmed submitted note:"), "candidate vs safe replacement boundary");
+            SourceFidelity.Summary(saved.FinalContent);
             if (!accepted)
             {
                 await using var sql = new MySqlConnection(cs); await sql.OpenAsync();

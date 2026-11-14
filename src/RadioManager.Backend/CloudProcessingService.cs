@@ -1,0 +1,188 @@
+using RadioManager.Storage;
+
+namespace RadioManager.Backend;
+
+// Queue delivery is advisory. This service owns durable attempts, retry times and publication authority.
+public sealed partial class CloudProcessingService(AzureWorkspace workspace) : IProcessingService
+{
+    private sealed record DiscoveryCursor(string LastTopicId);
+
+    public Task<Topic> StopAsync(Guid id, long expectedRevision, CancellationToken ct = default)
+        => new CloudCompositionService(workspace).MoveAsync(id, expectedRevision, SystemFolder.RawInput, null, null, null, false, ct, requiredSource: SystemFolder.AiProcessing);
+    public Task<Topic> RetryAsync(Guid id, long expectedRevision, CancellationToken ct = default)
+        => new CloudCompositionService(workspace).MoveAsync(id, expectedRevision, SystemFolder.RawInput, null, null, null, false, ct, requiredSource: SystemFolder.ParsingErrors);
+    public Task<Topic> RegenerateAsync(Guid id, long expectedRevision, long? expectedSourceEpisodeRevision = null, CancellationToken ct = default)
+        => new CloudCompositionService(workspace).MoveAsync(id, expectedRevision, SystemFolder.AiProcessing, null, null, expectedSourceEpisodeRevision, false, ct, regenerate: true);
+
+    public Task<ProcessingAttempt?> TryClaimAsync(Guid id, TimeSpan lease, CancellationToken ct = default)
+    {
+        ValidateDuration(lease, TimeSpan.FromHours(1));
+        return workspace.MutateAsync<ProcessingAttempt?>(async (tx, token) =>
+        {
+            var topic = await CloudRecords.TopicAsync(tx, id, token) ?? throw new KeyNotFoundException("Topic not found.");
+            if (topic.Location.Folder is not (SystemFolder.RawInput or SystemFolder.AiProcessing) || topic.FinalContent.Length != 0) return null;
+            var previous = await tx.GetAsync<ProcessingDiagnostics>(CloudRecords.ProcessingKey(id), token);
+            if (topic.Location.Folder == SystemFolder.RawInput && previous?.Stage == ProcessingStage.Cancelled) return null;
+            var now = tx.UtcNow;
+            if (previous is not null && ((previous.AttemptId is not null && previous.LeaseUntilUtc > tx.UtcNowLowerBound) || previous.RetryAtUtc > tx.UtcNowLowerBound)) return null;
+            if (topic.Location.Folder == SystemFolder.RawInput)
+                await CloudCompositionService.ApplyMovementAsync(tx, topic, SystemFolder.AiProcessing, null, token);
+            var attempt = new ProcessingAttempt(id, Guid.NewGuid());
+            var deadline = now.Add(lease);
+            tx.Set(CloudRecords.ProcessingKey(id), new ProcessingDiagnostics(id, attempt.AttemptId, checked((previous?.AttemptNumber ?? 0) + 1),
+                deadline, null, previous?.FailureCount ?? 0, ProcessingStage.Acquired, previous?.Error, now));
+            // An abandoned worker must be recoverable even if its original notification was acknowledged.
+            CloudRecords.Signal(tx, "prepare", id.ToString("D"), deadline);
+            return attempt;
+        }, ct);
+    }
+
+    public Task RenewAsync(ProcessingAttempt attempt, TimeSpan lease, CancellationToken ct = default)
+    {
+        ValidateDuration(lease, TimeSpan.FromHours(1));
+        return Owned(attempt, (tx, _, work, _) =>
+        {
+            var now = tx.UtcNow;
+            var deadline = now.Add(lease);
+            tx.Set(CloudRecords.ProcessingKey(attempt.TopicId), work with { LeaseUntilUtc = deadline, UpdatedAtUtc = now });
+            CloudRecords.Signal(tx, "prepare", attempt.TopicId.ToString("D"), deadline);
+            return Task.FromResult(true);
+        }, ct);
+    }
+
+    public Task ReportProgressAsync(ProcessingAttempt attempt, ProcessingStage stage, CancellationToken ct = default)
+    {
+        if (stage is not (ProcessingStage.Extracting or ProcessingStage.Preparing or ProcessingStage.SimilarityReview)) throw new ArgumentOutOfRangeException(nameof(stage));
+        return Owned(attempt, (tx, _, work, _) =>
+        {
+            tx.Set(CloudRecords.ProcessingKey(attempt.TopicId), work with { Stage = stage, UpdatedAtUtc = tx.UtcNow });
+            return Task.FromResult(true);
+        }, ct);
+    }
+
+    public Task RecordFailureAsync(ProcessingAttempt attempt, ProcessingError error, bool terminal, TimeSpan retryDelay, CancellationToken ct = default)
+    {
+        if (!Enum.IsDefined(error)) throw new ArgumentOutOfRangeException(nameof(error));
+        if (!terminal) ValidateDuration(retryDelay, TimeSpan.FromDays(7), allowZero: true);
+        return Owned(attempt, (tx, topic, work, _) =>
+        {
+            var now = tx.UtcNow;
+            DateTime? retryAt = terminal ? null : now.Add(retryDelay);
+            if (terminal)
+            {
+                var failed = topic with { Revision = checked(topic.Revision + 1), Location = new(SystemFolder.ParsingErrors, null, null) };
+                CloudRecords.SetTopic(tx, failed);
+                CaptureCompletion(tx, attempt, failed, now);
+                tx.Delete(PrepareSignalKey(attempt.TopicId));
+            }
+            else CloudRecords.Signal(tx, "prepare", attempt.TopicId.ToString("D"), retryAt);
+            tx.Set(CloudRecords.ProcessingKey(attempt.TopicId), work with
+            {
+                AttemptId = null, LeaseUntilUtc = null, RetryAtUtc = retryAt, FailureCount = checked(work.FailureCount + 1),
+                Stage = terminal ? ProcessingStage.Failed : ProcessingStage.Retrying, Error = error, UpdatedAtUtc = now
+            });
+            return Task.FromResult(true);
+        }, ct);
+    }
+
+    public Task<Topic> PublishAsync(ProcessingAttempt attempt, PreparationResult result, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        ArgumentNullException.ThrowIfNull(result.FinalContent);
+        if (string.IsNullOrWhiteSpace(result.FinalContent)) throw new ArgumentException("A successful preparation requires article content.", nameof(result));
+        if (!Enum.IsDefined(result.Disposition)) throw new ArgumentOutOfRangeException(nameof(result));
+        return Owned(attempt, (tx, topic, work, _) =>
+        {
+            var folder = result.Disposition switch
+            {
+                PreparationDisposition.Inbox => SystemFolder.Inbox,
+                PreparationDisposition.Review => SystemFolder.Review,
+                _ => SystemFolder.Duplicates
+            };
+            // Do not call the manual-movement helper: publication completes this attempt instead of cancelling it.
+            var published = topic with
+            {
+                Title = string.IsNullOrEmpty(topic.Title) ? result.GeneratedTitle : topic.Title,
+                FinalContent = result.FinalContent, Revision = checked(topic.Revision + 1), Location = new(folder, null, null)
+            };
+            CloudRecords.SetTopic(tx, published);
+            var now = tx.UtcNow;
+            tx.Set(CloudRecords.ProcessingKey(attempt.TopicId), work with
+            {
+                AttemptId = null, LeaseUntilUtc = null, RetryAtUtc = null, Stage = ProcessingStage.Completed, UpdatedAtUtc = now
+            });
+            CaptureCompletion(tx, attempt, published, now);
+            tx.Delete(PrepareSignalKey(attempt.TopicId));
+            return Task.FromResult(published);
+        }, ct);
+    }
+
+    public async Task<ProcessingDiagnostics?> GetDiagnosticsAsync(Guid id, CancellationToken ct = default)
+        => await (await workspace.ReadAsync(ct)).GetAsync<ProcessingDiagnostics>(CloudRecords.ProcessingKey(id), ct);
+
+    // A durable circular cursor prevents a bounded reconciliation batch from starving higher UUIDs.
+    // Discovery grants no ownership; every returned ID still passes the serialized claim predicate.
+    public Task<IReadOnlyList<Guid>> DiscoverEligibleAsync(int limit, CancellationToken ct = default)
+    {
+        if (limit is < 1 or > 100) throw new ArgumentOutOfRangeException(nameof(limit));
+        return workspace.MutateAsync<IReadOnlyList<Guid>>(async (tx, token) =>
+        {
+            var cursor = await tx.GetAsync<DiscoveryCursor>("processing-discovery", token);
+            var last = cursor?.LastTopicId ?? "";
+            var locations = await tx.ListAsync<CloudLocationRecord>("location:", token);
+            var ordered = locations.Where(x => x.Folder is SystemFolder.RawInput or SystemFolder.AiProcessing)
+                .OrderBy(x => string.CompareOrdinal(x.TopicId.ToString("D"), last) > 0 ? 0 : 1)
+                .ThenBy(x => x.TopicId.ToString("D"), StringComparer.Ordinal);
+            var ids = new List<Guid>();
+            foreach (var location in ordered)
+            {
+                var topic = await tx.GetAsync<CloudTopicRecord>(CloudRecords.TopicKey(location.TopicId), token)
+                    ?? throw new InvalidDataException("Committed topic is missing.");
+                if (topic.FinalContent.Length != 0) continue;
+                var work = await tx.GetAsync<ProcessingDiagnostics>(CloudRecords.ProcessingKey(topic.Id), token);
+                if (location.Folder == SystemFolder.RawInput && work?.Stage == ProcessingStage.Cancelled) continue;
+                var now = tx.UtcNowLowerBound;
+                if (work is not null && ((work.AttemptId is not null && work.LeaseUntilUtc > now) || work.RetryAtUtc > now)) continue;
+                ids.Add(topic.Id);
+                if (ids.Count == limit) break;
+            }
+            if (ids.Count > 0) tx.Set("processing-discovery", new DiscoveryCursor(ids[^1].ToString("D")));
+            return ids;
+        }, ct);
+    }
+
+    private static void CaptureCompletion(WorkspaceTransaction tx, ProcessingAttempt attempt, Topic topic, DateTime now)
+    {
+        var folder = topic.Location.Folder ?? throw new InvalidDataException("A processing completion requires a system folder.");
+        tx.Set(CloudRecords.CompletionKey(attempt.AttemptId), new CloudCompletionRecord(attempt.AttemptId, topic.Id,
+            topic.SourceUniqueId, topic.Title, folder, now, folder == SystemFolder.Review ? Guid.NewGuid().ToString("N") : null, topic.Revision));
+        CloudRecords.Signal(tx, "delivery", attempt.AttemptId.ToString("D"));
+    }
+
+    private async Task<T> Owned<T>(ProcessingAttempt attempt, Func<WorkspaceTransaction, Topic, ProcessingDiagnostics, CancellationToken, Task<T>> action, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(attempt);
+        try
+        {
+            return await workspace.MutateAsync(async (tx, token) =>
+            {
+                var topic = await CloudRecords.TopicAsync(tx, attempt.TopicId, token) ?? throw new KeyNotFoundException("Topic not found.");
+                var work = await tx.GetAsync<ProcessingDiagnostics>(CloudRecords.ProcessingKey(attempt.TopicId), token);
+                if (topic.Location.Folder != SystemFolder.AiProcessing || work is null || work.AttemptId != attempt.AttemptId || work.LeaseUntilUtc is not DateTime deadline)
+                    throw new ProcessingOwnershipException();
+                // Fence the original deadline BEFORE any mutation, including renewal and receipt-producing cache reads.
+                // A finite server-side HEAD lease, never a renewed lease or a final client clock check, fences publication.
+                await tx.FenceAsync(deadline, token);
+                return await action(tx, topic, work, token);
+            }, ct);
+        }
+        catch (WorkspaceLeaseExpiredException) { throw new ProcessingOwnershipException(); }
+    }
+
+    private static string PrepareSignalKey(Guid id) => "signal:prepare:" + id.ToString("D");
+    private static void ValidateDuration(TimeSpan value, TimeSpan maximum, bool allowZero = false)
+    {
+        if (value < TimeSpan.Zero || (!allowZero && value < TimeSpan.FromMilliseconds(1)) || value > maximum)
+            throw new ArgumentOutOfRangeException(nameof(value));
+    }
+}

@@ -4,4 +4,5 @@
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile><TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup><PackageReference Include="Microsoft.Agents.AI.OpenAI" Version="1.28.0" /><PackageReference Include="Microsoft.Agents.AI.Workflows" Version="1.28.0" /><PackageReference Include="AngleSharp" Version="1.10.0" /><PackageReference Include="MySqlConnector" Version="2.6.2" /><PackageReference Include="SkiaSharp" Version="3.119.1" /><PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="3.119.1" /><EmbeddedResource Include="Migrations/*.sql" /></ItemGroup>
+  <ItemGroup><ProjectReference Include="../RadioManager.Storage/RadioManager.Storage.csproj" /></ItemGroup>
 </Project>

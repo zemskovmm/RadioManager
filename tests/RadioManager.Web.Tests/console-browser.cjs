@@ -9,6 +9,42 @@ function check(value,label) { if(!value) throw new Error(label); checks++; }
  try {
  const context=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1512,height:982}});
  const page=await context.newPage();page.setDefaultTimeout(10000);
+ const evidence=path.resolve(process.env.RADIOMANAGER_UI_EVIDENCE || '.AI/artifacts/presenter-ui-redesign/browser');
+ fs.mkdirSync(evidence,{recursive:true});
+ const layouts=[];
+ async function openActions() {
+  const menu=page.locator('.topic-actions');
+  if(await menu.evaluate(e=>e.tagName==='DETAILS'&&!e.open)) await menu.locator('summary').click();
+ }
+ async function topicAction(name) { await openActions(); await page.getByRole('button',{name,exact:true}).click(); }
+ async function moveTo(destination,name='Move') { await openActions(); await page.locator('#move-destination').selectOption(destination); await page.getByRole('button',{name,exact:true}).click(); }
+ async function captureLayout(width,height,name) {
+  await page.setViewportSize({width,height});
+  await page.waitForFunction(({width,height})=>innerWidth===width&&innerHeight===height,{width,height});
+  await page.evaluate(()=>document.fonts.ready);
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  const result=await page.evaluate(()=>{
+   const box=e=>{const r=e.getBoundingClientRect();return{x:r.x,y:r.y,width:r.width,height:r.height,right:r.right,bottom:r.bottom};};
+   const zones=Object.fromEntries(['navigation','feed','editor','context'].map(c=>[c,box(document.querySelector('.'+c))]));
+   const overflow=[...document.querySelectorAll('button,input,select,textarea,summary,a,audio,img')].filter(e=>{
+    if(!e.checkVisibility())return false;
+    const r=e.getBoundingClientRect();return r.width>0&&(r.x < -1 || r.right > innerWidth+1);
+   }).map(e=>({element:e.tagName,id:e.id,box:box(e)}));
+   return{width:innerWidth,height:innerHeight,documentWidth:document.documentElement.scrollWidth,zones,overflow,
+    heading:box(document.querySelector('.editor-heading')),note:box(document.querySelector('#final-content')||document.querySelector('.preview')),
+    search:box(document.querySelector('#search-query'))};
+  });
+  layouts.push(result);
+  await page.screenshot({path:path.join(evidence,name+'.png'),fullPage:true});
+  fs.writeFileSync(path.join(evidence,'layout-results.json'),JSON.stringify(layouts,null,2));
+  check(result.documentWidth<=width+1&&result.overflow.length===0,'no horizontal clipping at '+width+'×'+height+': '+JSON.stringify(result.overflow));
+  if(width>=1280) {
+   const z=result.zones;
+   check(z.navigation.x<z.feed.x&&z.feed.right<=z.editor.x+1&&z.editor.right<=z.context.x+1&&z.editor.width>z.feed.width&&z.editor.width>z.context.width,'four nonoverlapping desktop zones with editor priority at '+width);
+   check(result.note.y-result.heading.bottom<150,'secondary controls do not displace the presenter text at '+width);
+  }
+  check(result.search.height>=30,'search is a properly sized control at '+width);
+ }
  const errors=[];page.on('pageerror',e=>errors.push(e.message));
  const anonymous=await context.request.get(f.origin+`/topics/${f.topic}/attachments/${f.image}`,{maxRedirects:0});
  check(anonymous.status()===302,'anonymous attachment blocked');
@@ -21,6 +57,17 @@ function check(value,label) { if(!value) throw new Error(label); checks++; }
  // Wait for the interactive circuit: an actual state-changing event must produce its expected view.
  async function location(name) {await page.getByRole('button',{name,exact:true}).click(); await page.waitForFunction(t=>document.querySelector('.location-header h1')?.textContent===t,name); await page.waitForFunction(()=>document.querySelector('.feed')?.getAttribute('aria-busy')==='false');}
  check(await page.getByText('This week’s programme',{exact:true}).count()===1,'persisted current contents');
+ check(await page.locator('.topbar .profile').getByText('Team Presenter').count()===1 && await page.locator('.topbar .profile').getByRole('button',{name:'Sign out'}).count()===1,'profile and sign-out in upper area');
+ check(await page.locator('.navigation .settings').getByText('Settings',{exact:true}).count()===1,'labelled settings in navigation');
+ check(await page.locator('.navigation .nav-row svg').count()>=6,'navigation uses consistent outline icons');
+ const placement=await page.evaluate(()=>{const nav=document.querySelector('.navigation').getBoundingClientRect(), settings=document.querySelector('.settings').getBoundingClientRect();return {bottom:nav.bottom-settings.bottom};});
+ check(placement.bottom<40,'settings at navigation bottom');
+ const toggle=page.locator('.settings').getByRole('button',{name:'Hide context'});
+ check(await toggle.getAttribute('aria-expanded')==='true','context initially expanded'); await toggle.click(); await page.waitForSelector('.columns.context-hidden');
+ check(await page.locator('.context').count()===0 && await page.locator('.settings').getByRole('button',{name:'Show context'}).getAttribute('aria-expanded')==='false','settings collapses context');
+ await page.locator('.settings').getByRole('button',{name:'Show context'}).click(); await page.waitForSelector('.context');
+ check(await page.locator('.context').count()===1 && await page.locator('.settings').getByRole('button',{name:'Hide context'}).getAttribute('aria-expanded')==='true','settings restores context');
+
  async function search(q) { await page.locator('#search-query').fill(q); await page.locator('.search-form').evaluate(e=>e.requestSubmit()); await page.waitForFunction(q=>document.querySelector('.search-results strong')?.textContent==='Search: '+q && document.querySelector('.search-results')?.getAttribute('aria-busy')==='false',q); }
  if (f.hybrid) {
   const dir=path.dirname(fixturePath);
@@ -84,10 +131,19 @@ function check(value,label) { if(!value) throw new Error(label); checks++; }
  await location('AI Processing');await page.locator('.topic-card').click();await page.locator('#topic-title').waitFor();
  check(await page.locator('#topic-title').isDisabled() && await page.locator('#final-content').isDisabled(),'processing fields read-only');
  check(await page.getByRole('button',{name:'Insert into text'}).first().isDisabled(),'source insertion disabled during processing');
- check(await page.getByText('Acquired · attempt 1',{exact:true}).count()===1,'real processing diagnostics');
+ check(await page.locator('.preparation-facts').getByText('Acquired',{exact:true}).count()===1 && await page.locator('.preparation-facts').getByText('Attempt 1',{exact:true}).count()===1,'real processing diagnostics');
  await page.getByText('Workflow diagnostics',{exact:true}).click();check(await page.getByText('Failures: 0',{exact:true}).count()===1,'expand actual details');
  await location('Inbox');await page.locator('.topic-card').click();await page.locator('#topic-title').waitFor();
  check(await page.locator('.original').evaluate(e=>e.open)===false,'original initially collapsed');
+ check(await page.locator('details.topic-actions').count()===1 && !await page.locator('details.topic-actions').evaluate(e=>e.open),'secondary topic actions are initially collapsed, not mixed into the editor');
+ await page.locator('.topic-actions summary').focus(); await page.keyboard.press('Enter');
+ check(await page.getByRole('button',{name:'Add to current episode',exact:true}).isVisible(),'secondary actions open from the keyboard');
+ await page.locator('.topic-actions summary').press('Enter');
+ check(!await page.locator('.topic-actions').evaluate(e=>e.open),'secondary actions close from the keyboard');
+ await page.locator('.settings').getByRole('button',{name:'Hide context'}).click();
+ await openActions(); check(await page.getByRole('button',{name:'Add to current episode',exact:true}).isVisible() && await page.locator('#move-destination').isVisible(),'all topic actions remain reachable when context is hidden');
+ await page.locator('.topic-actions summary').click();
+ await page.locator('.settings').getByRole('button',{name:'Show context'}).click();
  const oldFinal=await page.locator('#final-content').inputValue(); await page.getByRole('button',{name:'Insert into text'}).first().click();
  await page.waitForFunction(()=>document.querySelector('#final-content')?.value.includes('[Source link](')); check((await page.locator('#final-content').inputValue()).includes('[Source link](https://news.example/story)'),'link inserted in local draft');
  await page.getByRole('button',{name:'Discard changes'}).click(); await page.waitForFunction(v=>document.querySelector('#final-content')?.value===v,oldFinal); check(await page.locator('#final-content').inputValue()===oldFinal,'discard removes unsaved insertion');
@@ -117,11 +173,11 @@ function check(value,label) { if(!value) throw new Error(label); checks++; }
  await page.locator('audio').evaluate(a=>{a.muted=true;return a.play();});await page.waitForFunction(()=>document.querySelector('audio')?.currentTime>0);checks++;
  const boxes=await page.evaluate(()=>Object.fromEntries(['navigation','feed','editor','context'].map(c=>{const r=document.querySelector('.'+c).getBoundingClientRect();return[c,{x:r.x,width:r.width}]})));
  check(boxes.editor.width>boxes.feed.width && boxes.editor.width>boxes.context.width && boxes.navigation.x<boxes.feed.x && boxes.feed.x<boxes.editor.x && boxes.editor.x<boxes.context.x,'four desktop zones with central priority');
- await page.screenshot({path:f.screenshot,fullPage:true});
  await page.getByRole('button',{name:'Edit',exact:true}).click();
  await page.locator('#topic-title').fill('Edited programme headline');
  await page.locator('#final-content').fill('## Edited article\nA saved **fact**.');
  check(await page.getByRole('button',{name:'Raw Input',exact:true}).isDisabled(),'draft prevents navigation');
+ await openActions();
  check(await page.getByRole('button',{name:'Add to current episode'}).isDisabled(),'draft prevents topic actions');
  await page.getByRole('button',{name:'Refresh',exact:true}).isDisabled().then(v=>check(v,'draft prevents refresh'));
  await page.getByText('Original material · comparison and correction',{exact:true}).click();await page.locator('#original-content').fill('Corrected original https://news.example/story');
@@ -129,6 +185,24 @@ function check(value,label) { if(!value) throw new Error(label); checks++; }
  await page.getByRole('button',{name:'Refresh',exact:true}).click();await page.locator('.topic-card').click();await page.locator('#topic-title').waitFor();
  check(await page.locator('#topic-title').inputValue()==='Edited programme headline','saved title reloads from MySQL');
  check(await page.locator('#final-content').inputValue()==='## Edited article\nA saved **fact**.','saved final reloads');
+ if(await page.locator('.topic-actions').evaluate(e=>e.open)) await page.locator('.topic-actions summary').click();
+ await page.getByRole('button',{name:'Preview',exact:true}).click();
+ for(const [width,height,name] of [[1512,982,'desktop-wide'],[1280,800,'desktop-compact'],[1024,768,'small-desktop'],[768,1024,'tablet'],[390,844,'phone']]) await captureLayout(width,height,name);
+ await page.setViewportSize({width:1512,height:982});
+ await page.waitForFunction(()=>innerWidth===1512&&innerHeight===982);
+ await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ await page.screenshot({path:f.screenshot,fullPage:true});
+ await page.getByRole('button',{name:'Edit',exact:true}).click();
+ const preservedFinal=await page.locator('#final-content').inputValue();
+ await page.locator('#final-content').fill(Array.from({length:60},(_,i)=>`Paragraph ${i+1}: a long presenter note preserves editing controls and source context.`).join('\n\n'));
+ await page.locator('#final-content').evaluate(e=>e.scrollTop=e.scrollHeight);
+ await page.locator('.editor').evaluate(e=>e.scrollTop=e.scrollHeight);
+ const longNote=await page.evaluate(()=>{const note=document.querySelector('#final-content'),save=document.querySelector('.editor-heading .primary').getBoundingClientRect(),context=document.querySelector('.context').getBoundingClientRect();return{scrolled:note.scrollTop>0,saveVisible:save.top>=0&&save.bottom<=innerHeight,contextVisible:context.top>=0&&context.bottom<=innerHeight+1};});
+ check(longNote.scrolled&&longNote.saveVisible&&longNote.contextVisible,'long-note scrolling retains Save and context');
+ await page.getByRole('button',{name:'Discard changes',exact:true}).click();
+ await page.waitForFunction(value=>document.querySelector('#final-content')?.value===value,preservedFinal);
+ check(await page.locator('#final-content').inputValue()===preservedFinal,'layout checks preserve the saved note');
+ await page.locator('.editor').evaluate(e=>e.scrollTop=0);
  // Revision conflict driven by a different backend writer while browser retains the observed version.
  fs.writeFileSync(path.join(path.dirname(fixturePath),'concurrent-save'),'');
  for(let i=0;i<100&&!fs.existsSync(path.join(path.dirname(fixturePath),'concurrent-done'));i++) await new Promise(r=>setTimeout(r,100));
@@ -157,25 +231,25 @@ function check(value,label) { if(!value) throw new Error(label); checks++; }
  check(await page.locator('.episode-meta').innerText().then(t=>t.includes('empty')),'virtual successor renders without insertion');
  check(await page.locator('.episode-history .nav-row').count()===2,'every historical identity has a row');
  await location('Review'); await page.locator('.topic-card').click();
- await page.getByRole('button',{name:'Accept news'}).click(); await page.getByText('Action completed. The view has been refreshed.').waitFor();
+ await topicAction('Accept news'); await page.getByText('Action completed. The view has been refreshed.').waitFor();
  check((await page.locator('.topic-meta').innerText()).includes('Inbox'),'accept moves review topic to Inbox');
- await page.locator('#move-destination').selectOption('folder:Review'); await page.getByRole('button',{name:'Move',exact:true}).click(); await page.getByText('Action completed. The view has been refreshed.').waitFor();
- await page.getByRole('button',{name:'Reject as duplicate'}).click(); await page.waitForFunction(()=>document.querySelector('.location-header h1')?.textContent==='Duplicates');
+ await moveTo('folder:Review'); await page.getByText('Action completed. The view has been refreshed.').waitFor();
+ await topicAction('Reject as duplicate'); await page.waitForFunction(()=>document.querySelector('.location-header h1')?.textContent==='Duplicates');
  check((await page.locator('.topic-meta').innerText()).includes('Duplicates'),'reject moves review topic to Duplicates');
  // A stale current-slot action must not follow rollover to the successor.
  const movedId=await page.locator('.topic-card.selected').getAttribute('data-topic-id');
  fs.writeFileSync(path.join(path.dirname(fixturePath),'action-rollover'),'');
  for(let i=0;i<100&&!fs.existsSync(path.join(path.dirname(fixturePath),'action-rollover-done'));i++) await new Promise(r=>setTimeout(r,100));
- await page.locator('#move-destination').selectOption('current'); await page.getByRole('button',{name:'Move',exact:true}).click();
+ await moveTo('current');
  await page.getByText(/topic or episode changed elsewhere/).waitFor(); checks++;
  await page.getByRole('button',{name:'Refresh',exact:true}).click(); await page.locator(`.topic-card[data-topic-id="${movedId}"]`).click();
  fs.writeFileSync(path.join(path.dirname(fixturePath),'action-stale-id'),movedId); fs.writeFileSync(path.join(path.dirname(fixturePath),'action-stale'),'');
  for(let i=0;i<100&&!fs.existsSync(path.join(path.dirname(fixturePath),'action-stale-done'));i++) await new Promise(r=>setTimeout(r,100));
- await page.locator('#move-destination').selectOption('current'); await page.getByRole('button',{name:'Move',exact:true}).click(); await page.getByText(/topic or episode changed elsewhere/).waitFor(); checks++;
+ await moveTo('current'); await page.getByText(/topic or episode changed elsewhere/).waitFor(); checks++;
  await page.getByRole('button',{name:'Refresh',exact:true}).click(); await page.locator(`.topic-card[data-topic-id="${movedId}"]`).click();
- await page.locator('#move-destination').selectOption('current'); await page.getByRole('button',{name:'Move',exact:true}).click(); await page.waitForFunction(()=>document.querySelector('.location-header h1')?.textContent==='Current episode');
+ await moveTo('current'); await page.waitForFunction(()=>document.querySelector('.location-header h1')?.textContent==='Current episode');
  check(await page.locator(`.topic-card[data-topic-id="${movedId}"]`).count()===1,'current movement retains one identity');
- await page.locator('#move-destination').selectOption('episode:'+f.historical); await page.getByRole('button',{name:'Move',exact:true}).click(); await page.locator(`.topic-card[data-topic-id="${f.historyTopic}"]`).waitFor();
+ await moveTo('episode:'+f.historical); await page.locator(`.topic-card[data-topic-id="${f.historyTopic}"]`).waitFor();
  check(await page.locator(`.topic-card[data-topic-id="${movedId}"]`).count()===1,'historical movement retains one identity');
  const beforeOrder=await page.locator('.topic-card').evaluateAll(es=>es.map(e=>e.dataset.topicId));
  await page.getByRole('button',{name:'Move Concurrent action title up'}).click(); await page.getByText('Order saved.').waitFor();
@@ -184,15 +258,15 @@ function check(value,label) { if(!value) throw new Error(label); checks++; }
  check(beforeOrder.join(',')!==afterOrder.join(',') && afterOrder[0]===movedId,'historical ordering persists');
  await page.getByRole('button',{name:'Remove Concurrent action title to Inbox'}).click(); await page.getByText('Topic moved to Inbox.').waitFor();
  check(await page.locator(`.topic-card[data-topic-id="${movedId}"]`).count()===0,'historical removal persists');
- await page.locator(`.topic-card[data-topic-id="${f.historyTopic}"]`).click(); await page.getByRole('button',{name:'Regenerate: clear FinalContent and start AI'}).click(); await page.waitForFunction(()=>document.querySelector('.location-header h1')?.textContent==='AI Processing');
+ await page.locator(`.topic-card[data-topic-id="${f.historyTopic}"]`).click(); await topicAction('Regenerate: clear FinalContent and start AI'); await page.waitForFunction(()=>document.querySelector('.location-header h1')?.textContent==='AI Processing');
  check(await page.locator('#final-content').inputValue()==='' && await page.locator('#topic-title').inputValue()==='Historical programme item','regeneration clears final and preserves title');
  fs.writeFileSync(path.join(path.dirname(fixturePath),'claim-regenerated'),'');
  for(let i=0;i<100&&!fs.existsSync(path.join(path.dirname(fixturePath),'claim-regenerated-done'));i++) await new Promise(r=>setTimeout(r,100));
- await page.locator('#move-destination').selectOption('folder:Inbox'); await page.getByRole('button',{name:'Move and cancel AI'}).click(); await page.waitForFunction(()=>document.querySelector('.location-header h1')?.textContent==='Inbox');
+ await moveTo('folder:Inbox','Move and cancel AI'); await page.waitForFunction(()=>document.querySelector('.location-header h1')?.textContent==='Inbox');
  check(await page.locator('#topic-title').inputValue()==='Historical programme item','movement cancels active processing and preserves title');
- await location('Parsing Errors'); await page.locator('.topic-card').click(); await page.getByRole('button',{name:'Retry AI'}).click(); await page.getByText('Action completed. The view has been refreshed.').waitFor();
+ await location('Parsing Errors'); await page.locator('.topic-card').click(); await topicAction('Retry AI'); await page.getByText('Action completed. The view has been refreshed.').waitFor();
  check((await page.locator('.topic-meta').innerText()).includes('Raw Input'),'retry returns to Raw Input');
- await location('AI Processing'); await page.locator(`.topic-card[data-topic-id="${f.active}"]`).click(); await page.getByRole('button',{name:'Stop AI'}).click(); await page.getByText('Action completed. The view has been refreshed.').waitFor();
+ await location('AI Processing'); await page.locator(`.topic-card[data-topic-id="${f.active}"]`).click(); await topicAction('Stop AI'); await page.getByText('Action completed. The view has been refreshed.').waitFor();
  check((await page.locator('.topic-meta').innerText()).includes('Raw Input'),'stop returns to Raw Input');
  // Episode controls operate against the real database and preserve drafts.
  await location('Current episode');

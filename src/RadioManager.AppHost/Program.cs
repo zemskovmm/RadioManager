@@ -26,6 +26,8 @@ try
     var voiceEnabled = workerEnabled && Enabled("VOICE_ENABLED");
     var voiceSettings = new[] { "ENDPOINT", "KEY", "MODEL", "FFMPEG" }.ToDictionary(key => key, key => (voiceEnabled || telegramVoice) ? Need("VOICE_" + key) : null);
     // Capture optional settings before removing private inputs from inherited environment.
+    var workerSettings = new[] { "BATCH_SIZE", "CONCURRENCY", "DISPATCH_SECONDS" }
+        .ToDictionary(key => key, key => Environment.GetEnvironmentVariable("RM_HOST_" + key));
     var vectorSettings = new[] { "INDEX", "QDRANT", "OLLAMA", "MODEL", "DIGEST", "DIMENSIONS", "CHUNK_CHARACTERS", "OVERLAP_CHARACTERS", "MAXIMUM_MATERIAL_CHARACTERS", "BATCH_SIZE" }
         .ToDictionary(key => key, key => Environment.GetEnvironmentVariable("RM_HOST_VECTOR_" + key));
     var mysql = Need("MYSQL");
@@ -87,9 +89,8 @@ try
             .WithEnvironment("RADIOMANAGER_IMAGE_DEPLOYMENT", imageDeployment!);
         foreach (var setting in vectorSettings.Where(pair => !string.IsNullOrEmpty(pair.Value)))
             worker.WithEnvironment("RADIOMANAGER_VECTOR_" + setting.Key, setting.Value!);
-        foreach (var setting in new[] { "BATCH_SIZE", "CONCURRENCY", "DISPATCH_SECONDS" })
-            if (Environment.GetEnvironmentVariable("RM_HOST_" + setting) is { Length: > 0 } value)
-                worker.WithEnvironment("RADIOMANAGER_" + setting, value);
+        foreach (var setting in workerSettings.Where(pair => !string.IsNullOrEmpty(pair.Value)))
+            worker.WithEnvironment("RADIOMANAGER_" + setting.Key, setting.Value!);
     }
     if (vectorEnabled)
     {

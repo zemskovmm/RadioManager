@@ -40,7 +40,7 @@ internal sealed class VoicePreparation : IDisposable
         ownsHttp = transport is null;
     }
     internal static bool IsVoice(AttachmentInfo a) => a.Kind == AttachmentKind.OriginalVoice || a.MediaType.StartsWith("audio/", StringComparison.OrdinalIgnoreCase);
-    internal async Task<OpenedVoice[]> Open(TopicService topics, Topic topic, CancellationToken ct)
+    internal async Task<OpenedVoice[]> Open(ITopicService topics, Topic topic, CancellationToken ct)
     {
         return await Open(topic.Attachments, (id, token) => topics.OpenAttachmentAsync(topic.Id, id, token), ct);
     }

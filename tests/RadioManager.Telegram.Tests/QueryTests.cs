@@ -13,12 +13,14 @@ internal static class QueryTests
         internal int Calls;
         internal Action? Before;
         internal bool Fail, Hang;
+        internal TimeSpan Delay;
         internal string? Input;
         public async Task<RadioQuery> Interpret(string submission, CancellationToken ct)
         {
             Interlocked.Increment(ref Calls); Input = submission; Before?.Invoke();
             if (Fail) throw new Exception("PRIVATE_PROVIDER_ERROR");
             if (Hang) await Task.Delay(Timeout.Infinite,ct);
+            if (Delay > TimeSpan.Zero) await Task.Delay(Delay,ct);
             return Output;
         }
     }
@@ -27,12 +29,15 @@ internal static class QueryTests
     private sealed class ModelHandler : HttpMessageHandler
     {
         internal string Output = "{\"operation\":\"inbox_count\",\"text\":null}";
+        internal string FinishReason = "stop";
         internal List<string> Inputs = [];
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken ct)
         {
             var body = await request.Content!.ReadAsStringAsync(ct); Inputs.Add(body);
             if (body.Contains("\"tools\"")) throw new Exception("Query model received tools.");
-            return new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { id="controlled",@object="chat.completion",created=1,model="controlled",choices=new[]{new {index=0,message=new {role="assistant",content=Output},finish_reason="stop"}} }),Encoding.UTF8,"application/json") };
+            using var json=JsonDocument.Parse(body);
+            if(!json.RootElement.TryGetProperty("max_completion_tokens",out var budget)||budget.GetInt32()!=4096||json.RootElement.TryGetProperty("max_tokens",out _))throw new Exception("query interpreter requires a bounded reasoning-inclusive completion budget");
+            return new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { id="controlled",@object="chat.completion",created=1,model="controlled",choices=new[]{new {index=0,message=new {role="assistant",content=Output},finish_reason=FinishReason}} }),Encoding.UTF8,"application/json") };
         }
     }
     internal static async Task<int> Run(string parentMysql,string root,ControlledTelegram server,TelegramApi api)
@@ -46,7 +51,7 @@ internal static class QueryTests
         async Task Sql(string sql) { await using var c=new MySqlConnection(mysql);await c.OpenAsync();await new MySqlCommand(sql,c).ExecuteNonQueryAsync(); }
         async Task<object?> Value(string sql) { await using var c=new MySqlConnection(mysql);await c.OpenAsync();return await new MySqlCommand(sql,c).ExecuteScalarAsync(); }
         async Task<long> Number(string sql)=>Convert.ToInt64(await Value(sql));
-        JsonElement Message(long id,string text="How many prepared items?",long chat=-800)=>JsonSerializer.SerializeToElement(new {update_id=id,message=new {message_id=id,chat=new {id=chat,type="group"},from=new {id=42,is_bot=false},text}});
+        JsonElement Message(long id,string text="How many prepared items?",long chat=-800)=>TelegramTestMessages.Tag(JsonSerializer.SerializeToElement(new {update_id=id,message=new {message_id=id,chat=new {id=chat,type="group"},from=new {id=42,is_bot=false},text}}));
         try
         {
             await SchemaMigrator.ApplyAsync(mysql);await SchemaMigrator.ApplyAsync(mysql);
@@ -55,7 +60,11 @@ internal static class QueryTests
             var topics=new TopicService(mysql,new ManagedAttachmentStore(root));
             var compose=new CompositionService(mysql);var episodes=new EpisodeService(mysql);var backend=new RadioQueryService(mysql);
             var model=new FixedInterpreter{Output=new("inbox_count",null)};
-            TelegramIntake New()=>new(settings,api,topics,null,()=>users,new QueryClassifier(),model);
+            TelegramIntake New()
+            {
+                var result=new TelegramIntake(settings,api,topics,null,()=>users,new QueryClassifier(),model);
+                result.Initialize(default).GetAwaiter().GetResult();return result;
+            }
             var intake=New();await intake.Initialize(default);
             var answer=await backend.AnswerAsync(new("current_episode_count",null));
             Check(answer.Contains("topics: 0")&&answer.Contains("virtual and empty")&&await Number("SELECT COUNT(*) FROM Episodes")==0,"counting virtual current never creates an episode");
@@ -98,7 +107,7 @@ internal static class QueryTests
             model.Output=new("current_episode_count",null);await intake.Handle(Message(805),default);
             Check(((string)(await Value("SELECT AnswerText FROM TelegramQueries WHERE MessageId=805"))!).Contains("virtual and empty"),"query production path counts logical current");
             Check(await Number("SELECT COUNT(*) FROM Topics")==topicCount&&await Number("SELECT COUNT(*) FROM Episodes")==episodeCount&&(await topics.GetAsync(raw.Id))!.OriginalContent==exactBefore!.OriginalContent&&(await topics.GetAsync(raw.Id))!.Revision==exactBefore.Revision,"all query operations preserve topics, original content, revisions and episode count");
-            Check(server.Sent.Where(s=>s.GetProperty("chat_id").GetInt64()==-800).All(s=>s.GetProperty("reply_markup").ValueKind==JsonValueKind.Null&&!s.TryGetProperty("parse_mode",out _)),"answers remain plain text without controls or parsing");
+            Check(server.Sent.Where(s=>s.GetProperty("chat_id").GetInt64()==-800).All(s=>!s.TryGetProperty("reply_markup",out _)&&!s.TryGetProperty("parse_mode",out _)),"answers remain plain text without controls or parsing");
             model.Output=new("inbox_count",null);
             // Confirmed rejection is retryable, but the first durable answer must never change.
             server.SendModes.Enqueue("transient");
@@ -161,6 +170,10 @@ internal static class QueryTests
                 await intake.Drain(owner,default);
                 Check(await Number("SELECT COUNT(*) FROM Topics WHERE SourceUniqueId='telegram:-800:817'")==1,"query outage does not starve explicit intake");model.Fail=false;
             }
+            sentBefore=server.SendCalls;model.Delay=TimeSpan.FromSeconds(6);model.Output=new("inbox_count",null);
+            await intake.Handle(Message(1405,"How many prepared items?"),default);
+            Check(server.SendCalls==sentBefore+1,"bounded query inference may take longer than five seconds");
+            model.Delay=TimeSpan.Zero;
             foreach(var invalid in new[]{"[]","{}","{\"operation\":\"sql\",\"text\":null}","{\"operation\":\"search\",\"text\":null}","{\"operation\":\"search\",\"text\":\" \"}","{\"operation\":\"inbox_count\",\"text\":\"DROP TABLE\"}","{\"operation\":\"inbox_count\",\"text\":null,\"chat\":999}","{\"operation\":\"inbox_count\",\"operation\":\"search\",\"text\":null}","{\"operation\":\"INBOX_COUNT\",\"text\":null}",new string('x',2049),new RadioQuery("search",new string('x',257)).ToJson()})
             {try{RadioQuery.Parse(invalid);throw new Exception("bad schema accepted");}catch(ArgumentException){count++;}}
             var handler=new ModelHandler();using var transport=new HttpClient(handler);var real=new TelegramQueryInterpreter(new(new Uri("https://controlled.invalid/v1/"),"synthetic","controlled"),transport);
@@ -169,6 +182,9 @@ internal static class QueryTests
                 handler.Output=new RadioQuery(operation,text).ToJson();var result=await real.Interpret(JsonSerializer.Serialize(new{Text=phrase}),default);
                 Check(result.Operation==operation&&result.Text==text&&JsonDocument.Parse(JsonDocument.Parse(handler.Inputs[^1]).RootElement.GetProperty("messages").EnumerateArray().Last().GetProperty("content").GetString()!).RootElement.GetProperty("Text").GetString()==phrase,"controlled production adapter contract for "+operation);
             }
+            handler.Output="";handler.FinishReason="length";
+            try {await real.Interpret("{\"Text\":\"How many prepared items?\"}",default);throw new Exception("empty exhausted query accepted");}catch(TelegramFailure){Check(true,"reasoning-budget exhaustion cannot execute a query");}
+            handler.FinishReason="stop";
             handler.Output="{\"operation\":\"inbox_count\",\"text\":null,\"sql\":\"DELETE FROM Topics\"}";
             try {await real.Interpret("untrusted",default);throw new Exception("injection accepted");}catch(TelegramFailure){Check(true,"adapter rejects model-injected capabilities");}
             // Concurrent fresh duplicate updates have one interpretation, answer and confirmed dispatch.

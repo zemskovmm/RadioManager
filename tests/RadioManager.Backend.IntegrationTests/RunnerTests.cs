@@ -113,20 +113,39 @@ static class RunnerTests
             }
             pass("actual Quartz automatic pickup, persisted job/trigger executions, concurrent startup and non-destructive migration/restart");
 
-            var retry = await New();
+            var outageLead = await New();
             using (var failing = new ControlledModel { BeforeResponse = (_, _, _) => throw new HttpRequestException("secret provider details must never be persisted") })
             using (var badHttp = new HttpClient(failing))
             await using (var runner = Runner(cs, root, badHttp))
             {
                 await runner.StartAsync();
+                await Until(async () => (await topics.GetAsync(outageLead.Id))!.FinalContent.Length > 0);
+                var saved = (await topics.GetAsync(outageLead.Id))!;
+                // Shared source text yields real candidates; the same outage makes their
+                // assessment unusable, so the normal conservative destination is Review.
+                Check(saved.Location.Folder == SystemFolder.Review && failing.Calls.ContainsKey("Similarity")
+                    && saved.FinalContent.StartsWith("Unconfirmed submitted note:")
+                    && !saved.FinalContent.Contains("secret provider") && (await processing.GetDiagnosticsAsync(outageLead.Id))!.FailureCount == 0,
+                    "Quartz model outage keeps lead usable without a terminal retry loop or private diagnostics");
+            }
+            pass("Quartz model-outage fallback publishes a usable unconfirmed lead rather than retrying optional enrichment into Parsing Errors");
+
+            // Keep real due/backoff/exhaustion coverage for a technical storage failure that
+            // prevents safe completion, rather than the superseded optional-model gate.
+            var retry = await New();
+            await Sql(sql, "CREATE TRIGGER runner_retry_fail BEFORE INSERT ON PreparationStages FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='private retry detail'");
+            try
+            {
+                await using var runner = Runner(cs, root, http); await runner.StartAsync();
                 await Until(async () => (await processing.GetDiagnosticsAsync(retry.Id))?.FailureCount == 1);
                 var first = (await processing.GetDiagnosticsAsync(retry.Id))!;
                 Check(first.RetryAtUtc.HasValue && first.AttemptId is null && !(await processing.DiscoverEligibleAsync(100)).Contains(retry.Id), "future retry excluded");
                 await Task.Delay(300); Check((await processing.GetDiagnosticsAsync(retry.Id))!.AttemptNumber == 1, "no hot retry");
                 await Until(async () => (await topics.GetAsync(retry.Id))!.Location.Folder == SystemFolder.ParsingErrors);
-                Check((await processing.GetDiagnosticsAsync(retry.Id)) is { AttemptNumber: 2, FailureCount: 2, Error: ProcessingError.ModelUnavailable }, "due retry exhausts correctly");
+                Check((await processing.GetDiagnosticsAsync(retry.Id)) is { AttemptNumber: 2, FailureCount: 2, Error: ProcessingError.UnexpectedFailure }, "due technical retry exhausts correctly");
             }
-            pass("Quartz due-retry pickup, future exclusion, bounded backoff and exhausted model failure routing");
+            finally { await Sql(sql, "DROP TRIGGER IF EXISTS runner_retry_fail"); }
+            pass("Quartz due-retry pickup, future exclusion, bounded backoff and exhausted unsafe-storage failure routing");
 
             // Unexpected deterministic storage failure crosses the workflow boundary and takes an owned retry path.
             await Sql(sql, "CREATE TRIGGER runner_fail BEFORE INSERT ON PreparationStages FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='private detail'");

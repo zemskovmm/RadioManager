@@ -1,0 +1,75 @@
+using System.Security.Cryptography;
+using System.Text;
+using RadioManager.Storage;
+
+namespace RadioManager.Backend;
+
+public sealed class CloudTopicService(AzureWorkspace workspace) : ITopicService
+{
+    public Task<IntakeResult> CreateAsync(CreateTopic request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request.OriginalContent);
+        ArgumentNullException.ThrowIfNull(request.FinalContent);
+        ArgumentNullException.ThrowIfNull(request.Source);
+        var sourceId = string.IsNullOrEmpty(request.SourceUniqueId) ? null : request.SourceUniqueId;
+        if (sourceId?.Length > 512) throw new ArgumentException("Delivery identifier exceeds 512 characters.");
+        var inputs = request.Attachments?.ToArray() ?? [];
+        foreach (var input in inputs)
+        {
+            ArgumentNullException.ThrowIfNull(input.FileName); ArgumentNullException.ThrowIfNull(input.MediaType);
+            if (input.MediaType.Length > 255 || !Enum.IsDefined(input.Kind) || !input.Content.CanRead)
+                throw new ArgumentException("Invalid attachment metadata or unreadable stream.");
+        }
+        return workspace.MutateAsync(async (tx, ct) =>
+        {
+            // Deduplication runs under the same cross-process commit gate as publication,
+            // before any caller-owned stream is read. The callback is never replayed.
+            var sourceKey = sourceId is null ? null : "source:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sourceId)));
+            if (sourceKey is not null && await tx.GetAsync<CloudSourceRecord>(sourceKey, ct) is { } delivery)
+            {
+                if (!string.Equals(delivery.SourceUniqueId, sourceId, StringComparison.Ordinal)) throw new InvalidDataException("Delivery identifier hash collision.");
+                return new IntakeResult(await CloudRecords.TopicAsync(tx, delivery.TopicId, ct) ?? throw new InvalidDataException("Duplicate Topic disappeared."), false);
+            }
+            var id = Guid.NewGuid();
+            var files = new List<AttachmentInfo>(inputs.Length);
+            foreach (var input in inputs)
+            {
+                var attachmentId = Guid.NewGuid();
+                var stored = await workspace.UploadAttachmentAsync(attachmentId, input.Content, ct);
+                files.Add(new(attachmentId, input.FileName, input.MediaType, input.Kind, stored.ByteLength, stored.Sha256));
+            }
+            var topic = new Topic(id, request.OriginalContent, request.Title, request.FinalContent, request.Source, sourceId, 1,
+                new(SystemFolder.RawInput, null, null), files.OrderBy(x => x.Id.ToString("D"), StringComparer.Ordinal).ToArray());
+            CloudRecords.SetTopic(tx, topic);
+            if (sourceKey is not null) tx.Set(sourceKey, new CloudSourceRecord(sourceId!, id));
+            if (topic.FinalContent.Length == 0) CloudRecords.Signal(tx, "prepare", id.ToString("D"));
+            // Never remove uploaded immutable bytes after a failed/uncertain commit.
+            return new IntakeResult(topic, true);
+        }, cancellationToken);
+    }
+
+    public async Task<Topic?> GetAsync(Guid id, CancellationToken cancellationToken = default)
+        => await CloudRecords.TopicAsync(await workspace.ReadAsync(cancellationToken), id, cancellationToken);
+
+    public Task<Topic> SaveAsync(Guid id, EditTopic edit, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(edit.OriginalContent); ArgumentNullException.ThrowIfNull(edit.FinalContent);
+        return workspace.MutateAsync(async (tx, ct) =>
+        {
+            var topic = await CloudRecords.TopicAsync(tx, id, ct) ?? throw new KeyNotFoundException("Topic not found.");
+            if (topic.Location.Folder == SystemFolder.AiProcessing) throw new EditingProhibitedException();
+            if (topic.Revision != edit.ExpectedRevision) throw new EditorialConflictException();
+            var saved = topic with { OriginalContent = edit.OriginalContent, Title = edit.Title, FinalContent = edit.FinalContent, Revision = checked(topic.Revision + 1) };
+            CloudRecords.SetTopic(tx, saved);
+            // Saving is editorial only: no work signal, location change or duplicate reassessment.
+            return saved;
+        }, cancellationToken);
+    }
+
+    public async Task<Stream> OpenAttachmentAsync(Guid topicId, Guid attachmentId, CancellationToken cancellationToken = default)
+    {
+        var topic = await GetAsync(topicId, cancellationToken);
+        if (topic is null || !topic.Attachments.Any(x => x.Id == attachmentId)) throw new KeyNotFoundException("Attachment not found for Topic.");
+        return await workspace.OpenAttachmentAsync(attachmentId, cancellationToken);
+    }
+}
