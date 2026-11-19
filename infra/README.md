@@ -105,6 +105,26 @@ backup account (the default uses the same deterministic name), `backupCron`
 defaults to `0 3 * * *` UTC, and `backupTimeoutSeconds` defaults to 900 (60–3600).
 No retention/deletion policy is silently selected by either template.
 
+## First start: initialize the workspace
+
+After the first application deployment for a new workspace, run the guarded
+initializer before testing sign-in or enabling Telegram delivery. The ARM
+deployment creates resources, not the workspace's initial commit. Web startup
+is deliberately read-only: without that commit the container exits and HTTPS
+requests can time out while Azure retries it.
+
+```sh
+bash infra/initialize-workspace.sh "$RESOURCE_GROUP" "${NAME_PREFIX}-reconcile" "$STORAGE_ACCOUNT" "$WORKSPACE"
+```
+
+Use the primary account and workspace from the application deployment. The
+script checks both against the deployed reconcile job and changes the command
+for **one execution**, not its recurring schedule. Wait for `Workspace ready`,
+then request the public homepage and confirm it serves or redirects to sign-in.
+An existing valid workspace is checked, not replaced; nonempty storage without
+a committed head is refused. Investigate a failed execution rather than deleting
+workspace objects or weakening the web readiness check.
+
 ## Runtime and output contract
 
 | Component | Command | Compute bounds |

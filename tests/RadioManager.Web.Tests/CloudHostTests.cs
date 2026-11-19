@@ -98,7 +98,8 @@ internal static class CloudHostTests
                     Check((await Send(path, path.Contains("negotiate") ? HttpMethod.Post : null)).StatusCode is HttpStatusCode.Redirect or HttpStatusCode.Unauthorized, "anonymous private boundary " + path);
                 foreach (var proto in new string?[] { null, "", "http", "https,http", "https,https", "HTTPS", " https" })
                     Check((await Send("/auth/sign-in", proto: proto)).StatusCode == HttpStatusCode.BadRequest, "invalid/missing forwarded protocol rejected");
-                foreach (var peer in new[] { "203.0.113.1", "2001:db8::1", "100.64.1.1" })
+                Check((await Send("/auth/sign-in", peer: "::ffff:100.100.0.93")).Headers.Location?.Host == "accounts.google.com", "ACA overlay ingress reaches Google challenge");
+                foreach (var peer in new[] { "203.0.113.1", "2001:db8::1", "100.64.1.1", "100.100.1.1" })
                     Check((await Send("/auth/sign-in", peer: peer)).StatusCode == HttpStatusCode.BadRequest, "unknown proxy rejected");
                 Check((await Send("https://evil.example.test/auth/sign-in")).StatusCode == HttpStatusCode.BadRequest, "untrusted Host rejected");
                 Check((await Send(origin + ":8443/auth/sign-in")).StatusCode == HttpStatusCode.BadRequest, "unconfigured authority port rejected");

@@ -24,7 +24,10 @@ internal static class CloudHosting
     [
         System.Net.IPNetwork.Parse("10.0.0.0/8"), System.Net.IPNetwork.Parse("172.16.0.0/12"),
         System.Net.IPNetwork.Parse("192.168.0.0/16"), System.Net.IPNetwork.Parse("127.0.0.0/8"),
-        System.Net.IPNetwork.Parse("::1/128")
+        System.Net.IPNetwork.Parse("::1/128"),
+        // The ingress peers on the pilot's managed ACA overlay are in this subnet.
+        // Do not trust the whole shared-address (100.64.0.0/10) range.
+        System.Net.IPNetwork.Parse("100.100.0.0/24")
     ];
 
     internal static void AddServices(WebApplicationBuilder builder, IDataProtectionBuilder protection)
