@@ -362,7 +362,7 @@ public sealed class CloudTelegramMigration : ICloudMySqlOperationalConverter
         private CloudTelegramDelivery CompletionDelivery(CloudLegacyRow row, CloudTelegramOrigin origin, string state, string? diagnostic,
             DateTime? retry, long? message, long? chat)
         {
-            var folder = row.Required("FinalFolder"); Need(folder is "Inbox" or "Review" or "Duplicates" or "Parsing Errors", "unsupported-completion-folder");
+            var folder = row.Required("FinalFolder"); Need(TelegramNotifications.IsCompletionFolder(folder), "unsupported-completion-folder");
             var attempt = row.Id("AttemptId"); var token = reviewTokens.GetValueOrDefault(attempt);
             if (folder == "Review") Need(token is { Length: 32 } && token.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f'), "invalid-review-token");
             ValidateResponse(state, origin.ChatId, message, chat);

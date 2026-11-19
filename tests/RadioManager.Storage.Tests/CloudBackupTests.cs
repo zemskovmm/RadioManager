@@ -10,6 +10,7 @@ using Azure.Storage.Blobs;
 using MySqlConnector;
 using RadioManager.Backend;
 using RadioManager.Storage;
+using RadioManager.Worker;
 
 public static class CloudBackupTests
 {
@@ -81,7 +82,7 @@ public static class CloudBackupTests
         await Reject(() => CloudBackup.RestoreAsync(restored, backup));
         check((await restored.ReadAsync()).Generation == occupiedGeneration, "occupied restore target is rejected without changing its committed head");
 
-        foreach (var mode in new[] { "missing-bytes", "corrupt-manifest", "duplicate-path", "duplicate-key", "zip-slip", "tampered-bytes", "tampered-record", "invalid-domain", "unsupported-schema" })
+        foreach (var mode in new[] { "missing-bytes", "corrupt-manifest", "duplicate-path", "duplicate-key", "zip-slip", "tampered-bytes", "tampered-record", "invalid-domain", "invalid-completion-folder", "unsupported-schema" })
         {
             var target = await Empty(); backup.Position = 0; await using var damaged = WorkspaceArchive.PrivateTemporaryFile();
             await Damage(backup, damaged, mode); damaged.Position = 0;
@@ -139,18 +140,21 @@ public static class CloudBackupTests
         using var manifestText = new StreamReader(manifestEntry.Open());
         var manifest = JsonNode.Parse(await manifestText.ReadToEndAsync())!.AsObject();
         string? changedPath = null; byte[]? changedPayload = null;
-        if (mode == "invalid-domain")
+        if (mode is "invalid-domain" or "invalid-completion-folder")
         {
-            var row = manifest["Records"]!.AsArray().Single(x => x!["Key"]!.GetValue<string>().StartsWith("topic:", StringComparison.Ordinal))!;
+            var prefix = mode == "invalid-domain" ? "topic:" : "completion:";
+            var row = manifest["Records"]!.AsArray().Single(x => x!["Key"]!.GetValue<string>().StartsWith(prefix, StringComparison.Ordinal))!;
             changedPath = row["Path"]!.GetValue<string>();
             using var reader = new StreamReader(input.GetEntry(changedPath)!.Open());
-            var payload = JsonNode.Parse(await reader.ReadToEndAsync())!.AsObject(); payload["Revision"] = 0;
+            var payload = JsonNode.Parse(await reader.ReadToEndAsync())!.AsObject();
+            if (mode == "invalid-domain") payload["Revision"] = 0;
+            else payload["FinalFolder"] = (int)SystemFolder.RawInput;
             changedPayload = Encoding.UTF8.GetBytes(payload.ToJsonString());
             row["ByteLength"] = changedPayload.LongLength; row["Sha256"] = Convert.ToHexString(SHA256.HashData(changedPayload));
         }
         if (mode == "duplicate-key") manifest["Records"]![1]!["Key"] = manifest["Records"]![0]!["Key"]!.DeepClone();
         if (mode == "unsupported-schema") manifest["Format"] = 2;
-        var replaceManifest = mode is "corrupt-manifest" or "duplicate-key" or "unsupported-schema" or "invalid-domain";
+        var replaceManifest = changedPath is not null || mode is "corrupt-manifest" or "duplicate-key" or "unsupported-schema";
         byte[]? manifestBytes = replaceManifest ? Encoding.UTF8.GetBytes(manifest.ToJsonString() + (mode == "corrupt-manifest" ? " " : "")) : null;
         foreach (var entry in input.Entries)
         {
@@ -158,7 +162,7 @@ public static class CloudBackupTests
             await using var target = result.CreateEntry(entry.FullName, CompressionLevel.Fastest).Open();
             if (entry.FullName == "manifest.json" && manifestBytes is not null) await target.WriteAsync(manifestBytes);
             else if (entry.FullName == changedPath) await target.WriteAsync(changedPayload!);
-            else if (entry.FullName == "seal.json" && mode is "duplicate-key" or "unsupported-schema" or "invalid-domain")
+            else if (entry.FullName == "seal.json" && replaceManifest && mode != "corrupt-manifest")
             {
                 using var reader = new StreamReader(entry.Open()); var seal = JsonNode.Parse(await reader.ReadToEndAsync())!.AsObject();
                 seal["ManifestSha256"] = Convert.ToHexString(SHA256.HashData(manifestBytes!)); await target.WriteAsync(Encoding.UTF8.GetBytes(seal.ToJsonString()));
@@ -201,6 +205,48 @@ public static class CloudBackupTests
                 foreach (var (key, value) in values) command.Parameters.AddWithValue(key, value);
                 await command.ExecuteNonQueryAsync();
             }
+            async Task ObserveFiring(string scheduler)
+            {
+                await using var query = new MySqlCommand("SELECT TIMES_TRIGGERED FROM QRTZ_SIMPLE_TRIGGERS WHERE SCHED_NAME=@name", source);
+                query.Parameters.AddWithValue("name", scheduler);
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                while (Convert.ToInt64(await query.ExecuteScalarAsync(timeout.Token), CultureInfo.InvariantCulture) < 1)
+                    await Task.Delay(50, timeout.Token);
+            }
+            // Start the real writers against empty input and shut them down before inserting pending work.
+            using (var http = new HttpClient(new NoProvider()))
+            using (var preparation = new TextPreparationService(new TopicService(sourceConnection, new ManagedAttachmentStore(root)),
+                new ProcessingService(sourceConnection), new TextSearchService(sourceConnection), new WebSourceService(),
+                new(new Uri("https://fixture.invalid"), "fixture", "fixture"), modelTransport: http))
+            {
+                var options = new DispatchOptions { Interval = TimeSpan.FromSeconds(7) };
+                await using (var runner = new DurablePreparationRunner(sourceConnection,
+                    new PreparationDispatcher(new ProcessingService(sourceConnection), preparation, options, new()), options))
+                {
+                    await runner.StartAsync();
+                    await ObserveFiring(DurablePreparationRunner.SchedulerName);
+                }
+                var vector = new VectorOptions { IndexName = "rmv_migration_test", Model = "fixture", ModelDigest = new string('0', 64) };
+                var endpoint = new Uri("http://127.0.0.1");
+                await using var maintenance = new VectorIndexMaintenance(sourceConnection, vector,
+                    new OllamaVectorEmbedding(http, endpoint, vector), new QdrantVectorStore(http, endpoint, vector));
+                await using var vectorRunner = new DurableVectorRunner(sourceConnection, maintenance, vector.IndexName);
+                await vectorRunner.StartAsync();
+                await ObserveFiring(DurableVectorRunner.SchedulerName + "." + vector.IndexName);
+            }
+            await using (var stopped = await CloudMigration.PrepareAsync(sourceConnection, root))
+            {
+                check(stopped.Report.SourceRows["QRTZ_FIRED_TRIGGERS"] == 0 && stopped.Report.Gaps.Any(g => g.Table == "QRTZ_SCHEDULER_STATE" &&
+                    g.Rows == 2 && g.Condition.StartsWith("Active or ambiguous", StringComparison.Ordinal)),
+                    "Quartz leaves two heartbeat rows after shutdown; unresolved heartbeat evidence still blocks migration");
+            }
+            // Only the two fixture runners have ever owned these rows, and both have been disposed above.
+            // Reconcile that evidence in the fixture, never in the migration reader.
+            await Sql("DELETE FROM QRTZ_SCHEDULER_STATE WHERE SCHED_NAME IN ('RadioManager.Preparation.v1','RadioManager.Vector.v1.rmv_migration_test')");
+            var pending = Guid.NewGuid();
+            await Sql("INSERT INTO Topics VALUES (@topic,'pending original',NULL,'','isolated test',NULL,1)", ("topic", pending.ToString("D")));
+            await Sql("INSERT INTO TopicLocations VALUES (@topic,'AI Processing',NULL,NULL)", ("topic", pending.ToString("D")));
+            await Sql("INSERT INTO ProcessingWork (TopicId,AttemptNumber,RetryAt,FailureCount,Stage,ErrorCode,UpdatedAt) VALUES (@topic,3,'2026-02-03 04:05:06.123456',2,'Retrying','ModelUnavailable','2026-02-03 04:05:00.123456')", ("topic", pending.ToString("D")));
             await Sql("INSERT INTO Episodes VALUES (@id,'2026-02-01','',FALSE)", ("id", episode.ToString("D")));
             await Sql("INSERT INTO EpisodeRevisions VALUES (@id,43)", ("id", episode.ToString("D")));
             await Sql("UPDATE CurrentEpisode SET Generation=23,EpisodeId=@id WHERE Singleton=1", ("id", episode.ToString("D")));
@@ -213,7 +259,9 @@ public static class CloudBackupTests
             await Sql("INSERT INTO PreparationRetrievalDiagnostics VALUES (@topic,@attempt,'IndexNotReady',TRUE,FALSE,2)", ("topic", topic.ToString("D")), ("attempt", attempt.ToString("D")));
             await using (var plan = await CloudMigration.PrepareAsync(sourceConnection, root))
             {
-                check(plan.Report.CutoverAllowed && plan.Report.SourceRows["Topics"] == 1 && plan.Report.SourceRows["TopicAttachments"] == 1, "isolated MySQL snapshot produces exact source counts without operational gaps");
+                check(plan.Report.SourceRows["QRTZ_JOB_DETAILS"] == 2 && plan.Report.SourceRows["QRTZ_TRIGGERS"] == 2 && plan.Report.SourceRows["QRTZ_SIMPLE_TRIGGERS"] == 2 &&
+                    plan.Report.SourceRows["QRTZ_FIRED_TRIGGERS"] == 0 && plan.Report.SourceRows["QRTZ_SCHEDULER_STATE"] == 0, "real Quartz definitions remain after shutdown and fixture-only ownership reconciliation");
+                check(plan.Report.CutoverAllowed && plan.Report.SourceRows["Topics"] == 2 && plan.Report.SourceRows["TopicAttachments"] == 1, "known retained Quartz definitions do not block migration");
                 var target = await empty(); await plan.ImportIntoEmptyAsync(target); var snapshot = await target.ReadAsync();
                 var restored = await snapshot.GetAsync<CloudTopicRecord>(CloudRecords.TopicKey(topic));
                 check(restored?.Revision == 31 && restored.SourceUniqueId == "telegram:-123:4" && restored.OriginalContent.Length == 180_000 && restored.FinalContent.Length == 220_000 &&
@@ -223,7 +271,41 @@ public static class CloudBackupTests
                 check(Convert.ToHexString(await SHA256.HashDataAsync(physical)) == hash && snapshot.Keys("legacy-sql:").Count() == plan.Report.ArchivedRows &&
                     (await new CloudProcessingService(target).GetLatestPreparationDiagnosticsAsync(topic)).Single().Retrieval?.RejectedPoints == 2,
                     "MySQL physical original, every retained SQL row and runtime diagnostics survive actual Storage import");
+                foreach (var table in new[] { "QRTZ_JOB_DETAILS", "QRTZ_TRIGGERS", "QRTZ_SIMPLE_TRIGGERS" })
+                    check(snapshot.Keys("legacy-sql:" + table + ":").Count() == 2, "reconstructible definitions remain in SQL evidence: " + table);
+                var retryAt = new DateTime(2026, 2, 3, 4, 5, 6, DateTimeKind.Utc).AddTicks(1234560);
+                check(await snapshot.GetAsync<ProcessingDiagnostics>(CloudRecords.ProcessingKey(pending)) is
+                    { AttemptId: null, Stage: ProcessingStage.Retrying, AttemptNumber: 3, FailureCount: 2, Error: ProcessingError.ModelUnavailable } work && work.RetryAtUtc == retryAt &&
+                    await snapshot.GetAsync<CloudWorkSignal>("signal:prepare:" + pending.ToString("D")) is { Kind: "prepare" } signal && signal.Id == pending.ToString("D"),
+                    "unowned retry diagnostics and durable preparation wake survive without Quartz");
+                var processing = new CloudProcessingService(target);
+                var claimed = await processing.TryClaimAsync(pending, TimeSpan.FromMinutes(1));
+                check(claimed is not null && (await processing.GetDiagnosticsAsync(pending)) is { AttemptNumber: 4 } afterClaim && afterClaim.AttemptId == claimed.AttemptId,
+                    "imported retry can be claimed without reviving a legacy scheduler attempt");
             }
+            var safetyCases = new (string Table, string Reason, string Put, string Undo)[]
+            {
+                ("QRTZ_JOB_DETAILS", "Unrecognized Quartz", "UPDATE QRTZ_JOB_DETAILS SET JOB_DATA=X'7B2278223A317D' WHERE JOB_GROUP='preparation-v1'", "UPDATE QRTZ_JOB_DETAILS SET JOB_DATA=NULL WHERE JOB_GROUP='preparation-v1'"),
+                ("QRTZ_TRIGGERS", "Unrecognized Quartz", "UPDATE QRTZ_TRIGGERS SET TRIGGER_STATE='PAUSED' WHERE TRIGGER_GROUP='preparation-v1'", "UPDATE QRTZ_TRIGGERS SET TRIGGER_STATE='WAITING' WHERE TRIGGER_GROUP='preparation-v1'"),
+                ("QRTZ_SIMPLE_TRIGGERS", "Unrecognized Quartz", "UPDATE QRTZ_SIMPLE_TRIGGERS SET REPEAT_INTERVAL=7000 WHERE TRIGGER_GROUP='vector-v1'", "UPDATE QRTZ_SIMPLE_TRIGGERS SET REPEAT_INTERVAL=5000 WHERE TRIGGER_GROUP='vector-v1'"),
+                ("QRTZ_JOB_DETAILS", "Unrecognized Quartz", "INSERT INTO QRTZ_JOB_DETAILS SELECT 'Other.Scheduler',JOB_NAME,JOB_GROUP,DESCRIPTION,JOB_CLASS_NAME,IS_DURABLE,IS_NONCONCURRENT,IS_UPDATE_DATA,REQUESTS_RECOVERY,JOB_DATA FROM QRTZ_JOB_DETAILS WHERE JOB_GROUP='preparation-v1'", "DELETE FROM QRTZ_JOB_DETAILS WHERE SCHED_NAME='Other.Scheduler'"),
+                ("QRTZ_SCHEDULER_STATE", "Active or ambiguous", "INSERT INTO QRTZ_SCHEDULER_STATE (SCHED_NAME,INSTANCE_NAME,LAST_CHECKIN_TIME,CHECKIN_INTERVAL) VALUES ('RadioManager.Preparation.v1','test-owner',1,5000)", "DELETE FROM QRTZ_SCHEDULER_STATE"),
+                ("QRTZ_FIRED_TRIGGERS", "Active or ambiguous", "INSERT INTO QRTZ_FIRED_TRIGGERS (SCHED_NAME,ENTRY_ID,TRIGGER_NAME,TRIGGER_GROUP,INSTANCE_NAME,FIRED_TIME,SCHED_TIME,PRIORITY,STATE) VALUES ('RadioManager.Preparation.v1','test-entry','recurring','preparation-v1','test-owner',1,1,5,'EXECUTING')", "DELETE FROM QRTZ_FIRED_TRIGGERS"),
+                ("ProcessingWork", "Owned nonterminal", "UPDATE ProcessingWork SET AttemptId=UUID(),LeaseUntil='2026-02-03 04:05:06.123456' WHERE Stage='Retrying'", "UPDATE ProcessingWork SET AttemptId=NULL,LeaseUntil=NULL WHERE Stage='Retrying'")
+            };
+            foreach (var (table, reason, put, undo) in safetyCases)
+            {
+                await Sql(put);
+                await using var blocked = await CloudMigration.PrepareAsync(sourceConnection, root);
+                check(!blocked.Report.CutoverAllowed && blocked.Report.Gaps.Any(g => g.Table == table && g.Rows == 1 && g.Condition.StartsWith(reason, StringComparison.Ordinal)),
+                    "unknown or active source state still blocks cutover: " + table);
+                await Sql(undo);
+            }
+            await Sql("DELETE FROM QRTZ_SIMPLE_TRIGGERS WHERE TRIGGER_GROUP='vector-v1'");
+            await using (var incomplete = await CloudMigration.PrepareAsync(sourceConnection, root))
+                check(!incomplete.Report.CutoverAllowed && incomplete.Report.Gaps.Any(g => g.Table == "QRTZ_TRIGGERS" && g.Condition.StartsWith("Quartz dispatch definition set is incomplete", StringComparison.Ordinal)),
+                    "a known job and trigger without the matching simple definition still block cutover");
+            await Sql("INSERT INTO QRTZ_SIMPLE_TRIGGERS SELECT SCHED_NAME,TRIGGER_NAME,TRIGGER_GROUP,-1,5000,1 FROM QRTZ_TRIGGERS WHERE TRIGGER_GROUP='vector-v1'");
             await Sql("INSERT INTO TelegramUpdates (BotId,UpdateId,Payload,Attempts) VALUES (1,7,'{\"update_id\":7}',2)");
             await using (var blocked = await CloudMigration.PrepareAsync(sourceConnection, root))
             {
@@ -244,6 +326,11 @@ public static class CloudBackupTests
             await using var drop = new MySqlCommand("DROP DATABASE `" + name + "`", admin); await drop.ExecuteNonQueryAsync();
             Directory.Delete(root, recursive: true);
         }
+    }
+    private sealed class NoProvider : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => throw new InvalidOperationException("No external providers in the migration fixture.");
     }
     private sealed class FailStagedAttachment : DelegatingHandler
     {

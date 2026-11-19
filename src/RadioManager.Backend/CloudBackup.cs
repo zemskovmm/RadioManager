@@ -119,7 +119,8 @@ public static class CloudBackup
             else if (key.StartsWith("completion:", StringComparison.Ordinal))
             {
                 var row = Decode<CloudCompletionRecord>(bytes, "AttemptId", "TopicId", "SourceUniqueId", "Title", "FinalFolder", "CreatedAtUtc", "ReviewToken", "TopicRevision");
-                if (key != CloudRecords.CompletionKey(row.AttemptId) || row.AttemptId == Guid.Empty || row.TopicRevision < 1 || !Enum.IsDefined(row.FinalFolder) ||
+                if (key != CloudRecords.CompletionKey(row.AttemptId) || row.AttemptId == Guid.Empty || row.TopicRevision < 1 ||
+                    row.FinalFolder is not (SystemFolder.Inbox or SystemFolder.Review or SystemFolder.Duplicates or SystemFolder.ParsingErrors) ||
                     row.CreatedAtUtc.Kind != DateTimeKind.Utc || (row.ReviewToken is string token && !Guid.TryParseExact(token, "N", out _))) throw new InvalidDataException("Invalid completion recovery state.");
                 completions.Add(row);
             }

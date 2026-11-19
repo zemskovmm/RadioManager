@@ -45,6 +45,7 @@ public static class TelegramMigrationTests
             }
             var review = Guid.NewGuid(); var delivered = Guid.NewGuid(); var previouslyAccepted = Guid.NewGuid();
             var reviewAttempt = Guid.NewGuid(); var deliveredAttempt = Guid.NewGuid(); var previousAttempt = Guid.NewGuid();
+            var failed = Guid.NewGuid(); var historicalFailure = Guid.NewGuid();
             var reviewToken = Guid.NewGuid().ToString("N"); var previousToken = Guid.NewGuid().ToString("N");
             var clarificationToken = new string('z', 32); var recoveryToken = Guid.NewGuid().ToString("N");
             var declinedToken = Guid.NewGuid().ToString("N");
@@ -76,6 +77,22 @@ public static class TelegramMigrationTests
             await Topic(review, reviewAttempt, 10, "Review", reviewToken, 1, 5010);
             await Topic(delivered, deliveredAttempt, 11, "Inbox", null, 1, 5011);
             await Topic(previouslyAccepted, previousAttempt, 12, "Inbox", previousToken, 2, 5012);
+            async Task<Guid> FailPreparation(Guid id, long message)
+            {
+                var sourceId = "telegram:71:" + message;
+                await Sql("INSERT INTO Topics VALUES (@id,'Unparsed news',NULL,'','Editor / Telegram',@source,1)", ("id", id.ToString("D")), ("source", sourceId));
+                await Sql("INSERT INTO TopicLocations VALUES (@id,'Raw Input',NULL,NULL)", ("id", id.ToString("D")));
+                await Sql("INSERT INTO TelegramOrigins VALUES (@source,900,71,@message,71,'editor')", ("source", sourceId), ("message", message));
+                await Sql("INSERT INTO TelegramUpdates (BotId,UpdateId,Payload,Outcome,InternalUser,TopicId) VALUES (900,@update,@payload,'persisted','editor',@topic)",
+                    ("update", update), ("payload", Payload(update++, message, "/add_news Unparsed news")), ("topic", id.ToString("D")));
+                var processing = new ProcessingService(settings.ConnectionString);
+                var attempt = (await processing.TryClaimAsync(id, TimeSpan.FromMinutes(1)))!;
+                await processing.RecordFailureAsync(attempt, ProcessingError.ModelUnavailable, terminal: true, TimeSpan.Zero);
+                return attempt.AttemptId;
+            }
+            var failedAttempt = await FailPreparation(failed, 13);
+            await Sql("INSERT INTO TelegramCompletionDelivery (AttemptId,BotId,State,ResponseMessageId,ResponseChatId) VALUES (@attempt,900,'Sent',5013,71)",
+                ("attempt", failedAttempt.ToString("D")));
             var previousAction = new TelegramReviewAction(900, "old-review", 71, 900, 71, 5012, previousToken, true);
             var previousHash = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
             { previousAction.SenderId, User = "editor", previousAction.MessageBotId, previousAction.ChatId, previousAction.MessageId, previousAction.Token, previousAction.Accept })));
@@ -124,13 +141,21 @@ public static class TelegramMigrationTests
 
             var converter = new CloudTelegramMigration();
             await using var plan = await CloudMigration.PrepareAsync(settings.ConnectionString, root, converter);
-            check(plan.Report.CutoverAllowed && converter.Gaps.Count == 0, "actual legacy Telegram fixture has complete per-row runtime conversion receipts");
+            check(plan.Report.CutoverAllowed && converter.Gaps.Count == 0, "actual legacy Telegram fixture has complete per-row runtime conversion receipts" +
+                (plan.Report.CutoverAllowed ? "" : ": " + string.Join(", ", converter.Gaps.Select(g => g.Table + "/" + g.Code)) + "; " +
+                    string.Join(", ", plan.Report.Gaps.Select(g => g.Table + "/" + g.Condition))));
             var target = await Empty(); await plan.ImportIntoEmptyAsync(target);
             var snapshot = await target.ReadAsync();
             var sentKey = CloudTelegramRecords.DeliveryKey(900, deliveredAttempt.ToString("D"));
             check((await snapshot.GetAsync<CloudTelegramDelivery>(sentKey)) is { State: "Sent", ResponseMessageId: 5011, ResponseChatId: 71 } &&
                 await snapshot.GetAsync<CloudWorkSignal>("signal:telegram:" + sentKey) is null,
                 "old Sent completion preserves bound response IDs and has no resend wake");
+            var failedKey = CloudTelegramRecords.DeliveryKey(900, failedAttempt.ToString("D"));
+            check(await snapshot.GetAsync<CloudCompletionRecord>(CloudRecords.CompletionKey(failedAttempt)) is { FinalFolder: SystemFolder.ParsingErrors } &&
+                await snapshot.GetAsync<CloudTelegramDelivery>(failedKey) is { State: "Sent", ResponseMessageId: 5013, ResponseChatId: 71,
+                    Text: "Untitled news\nFinal location: Parsing Errors", Token: null } &&
+                await snapshot.GetAsync<CloudWorkSignal>("signal:telegram:" + failedKey) is null,
+                "actual ParsingErrors completion imports with friendly text and preserves Sent without a resend");
             var uncertainKey = DeliveryKey(32, "query");
             check((await snapshot.GetAsync<CloudTelegramDelivery>(uncertainKey)) is { State: "Uncertain", Diagnostic: "remote-outcome-unknown" } &&
                 await snapshot.GetAsync<CloudWorkSignal>("signal:telegram:" + uncertainKey) is null,
@@ -200,6 +225,31 @@ public static class TelegramMigrationTests
                 topics.Count(t => t.SourceUniqueId == "telegram:71:21") == 1 && !topics.Any(t => t.SourceUniqueId == "telegram:71:23") &&
                 transport.Downloads == 0 && transport.Sends == 0 && models.Calls == 0,
                 "old cl buttons, completed/pending receipt replay and staged originals remain faithful without redownload, AI or resends");
+
+            var historicalAttempt = await FailPreparation(historicalFailure, 14);
+            await Sql("UPDATE ProcessingCompletions SET FinalFolder='Parsing Errors' WHERE AttemptId=@attempt", ("attempt", historicalAttempt.ToString("D")));
+            await using (var historical = await CloudMigration.PrepareAsync(settings.ConnectionString, root, new CloudTelegramMigration()))
+            {
+                check(historical.Report.CutoverAllowed, "historical Parsing Errors completion passes the migration gate");
+                var restored = await Empty(); await historical.ImportIntoEmptyAsync(restored);
+                var records = await restored.ReadAsync(); var key = CloudTelegramRecords.DeliveryKey(900, historicalAttempt.ToString("D"));
+                check(await records.GetAsync<CloudCompletionRecord>(CloudRecords.CompletionKey(historicalAttempt)) is { FinalFolder: SystemFolder.ParsingErrors } &&
+                    await records.GetAsync<CloudTelegramDelivery>(key) is { State: "Pending", Text: "Untitled news\nFinal location: Parsing Errors", Token: null } &&
+                    await records.GetAsync<CloudWorkSignal>("signal:telegram:" + key) is not null,
+                    "historical Parsing Errors without a delivery row reconstructs a typed completion and durable pending notification");
+            }
+            foreach (var invalidFolder in new[] { "RawInput", "Mystery", "parsingerrors", "Parsing Errors ", "5" })
+            {
+                await Sql("UPDATE ProcessingCompletions SET FinalFolder=@folder WHERE AttemptId=@attempt", ("folder", invalidFolder), ("attempt", historicalAttempt.ToString("D")));
+                try
+                {
+                    await using var rejected = await CloudMigration.PrepareAsync(settings.ConnectionString, root, new CloudTelegramMigration());
+                    throw new Exception("Invalid completion folder was not rejected at the source reader.");
+                }
+                catch (InvalidDataException error) when (error.Message == "Unknown source completion folder.")
+                { check(true, "unsupported completion folder is refused: '" + invalidFolder + "'"); }
+            }
+            await Sql("UPDATE ProcessingCompletions SET FinalFolder='Parsing Errors' WHERE AttemptId=@attempt", ("attempt", historicalAttempt.ToString("D")));
 
             async Task Gap(string table, string code)
             {

@@ -196,19 +196,21 @@ public static class CloudMigration
         var required = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         foreach (var (table, count) in snapshot.Counts)
         {
+            var requiresMapping = !Core.Contains(table) && !Technical.Contains(table) && !CloudQuartzDefinitions.IsDefinitionTable(table);
             await foreach (var row in snapshot.RowsAsync(table, ct))
             {
                 await sink.ArchiveAsync(row, ct);
-                if (!Core.Contains(table) && !Technical.Contains(table))
+                if (requiresMapping)
                 {
                     sink.RequireMapping(row);
                     if (!required.TryGetValue(table, out var rows)) required.Add(table, rows = []);
                     rows.Add(row.ArchiveKey);
                 }
             }
-            if (!Core.Contains(table) && !Technical.Contains(table) && count > 0 && operationalConverter is null)
+            if (requiresMapping && count > 0 && operationalConverter is null)
                 gaps.Add(new(table, count, "Every retained operational row requires a schema-specific runtime conversion; opaque archival is insufficient."));
         }
+        await CloudQuartzDefinitions.CheckAsync(snapshot, gaps, ct);
         await ConvertCore(snapshot, sink, sourceAttachments, gaps, ct);
         if (operationalConverter is not null)
         {
@@ -406,7 +408,7 @@ public static class CloudMigration
         var completed = new HashSet<Guid>();
         await foreach (var row in source.RowsAsync("ProcessingCompletions", ct))
         {
-            var attempt = row.Id("AttemptId"); completed.Add(attempt); var topic = row.Id("TopicId"); var folder = Parse<SystemFolder>(row.Required("FinalFolder"));
+            var attempt = row.Id("AttemptId"); completed.Add(attempt); var topic = row.Id("TopicId"); var folder = CompletionFolder(row.Required("FinalFolder"));
             if (!topicRevisions.TryGetValue(topic, out var revision)) throw new InvalidDataException("Completion Topic is missing.");
             contexts.TryGetValue(attempt, out var context);
             if (folder == SystemFolder.Review && context.Token is null) throw new InvalidDataException("Review completion context is missing.");
@@ -446,6 +448,14 @@ public static class CloudMigration
     private static T Parse<T>(string text) where T : struct, Enum
         => Enum.TryParse<T>(text, out var value) && Enum.IsDefined(value) && value.ToString() == text ? value : throw new InvalidDataException("Unknown source enumeration value.");
     private static bool Boolean(string text) => text switch { "True" or "1" => true, "False" or "0" => false, _ => throw new InvalidDataException("Invalid source boolean.") };
+    private static SystemFolder CompletionFolder(string text) => text switch
+    {
+        nameof(SystemFolder.Inbox) => SystemFolder.Inbox,
+        nameof(SystemFolder.Review) => SystemFolder.Review,
+        nameof(SystemFolder.Duplicates) => SystemFolder.Duplicates,
+        nameof(SystemFolder.ParsingErrors) or "Parsing Errors" => SystemFolder.ParsingErrors,
+        _ => throw new InvalidDataException("Unknown source completion folder.")
+    };
     private static SystemFolder Folder(string text) => text switch
     {
         "Raw Input" => SystemFolder.RawInput, "AI Processing" => SystemFolder.AiProcessing, "Inbox" => SystemFolder.Inbox,
