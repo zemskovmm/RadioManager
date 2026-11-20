@@ -219,7 +219,7 @@ var workerEnvironment = concat(storageEnvironment, modelEnvironment, embeddingEn
   { name: 'RADIOMANAGER_BATCH_SIZE', value: '1' }
   { name: 'RADIOMANAGER_CONCURRENCY', value: '1' }
   { name: 'RADIOMANAGER_JOB_TIMEOUT_SECONDS', value: string(workerTimeoutSeconds) }
-  { name: 'RADIOMANAGER_RESEARCH_ENABLED', value: string(researchEnabled) }
+  { name: 'RADIOMANAGER_RESEARCH_ENABLED', value: researchEnabled ? 'true' : 'false' }
 ])
 var workerSecrets = concat([
   { name: 'ghcr-read-token', value: registryReadToken }
