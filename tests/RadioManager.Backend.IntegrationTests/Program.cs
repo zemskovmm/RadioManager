@@ -95,9 +95,24 @@ try
     // Simulate interruption after DDL and before the version record.
     await Execute(sql, "DELETE FROM SchemaVersions");
     await SchemaMigrator.ApplyAsync(connectionString);
-    Check(Convert.ToInt32(await Scalar(sql, "SELECT COUNT(*) FROM SchemaVersions")) == 13, "repeatable migration"); Pass("versioned repeatable schema");
+    Check(Convert.ToInt32(await Scalar(sql, "SELECT COUNT(*) FROM SchemaVersions")) == 14, "repeatable migration"); Pass("versioned repeatable schema");
     // A small bounded pool also guards against opening a second connection while retaining the first.
     var serviceString = new MySqlConnectionStringBuilder(connectionString) { MaximumPoolSize = 4 }.ConnectionString;
+    Check((string?)await Scalar(sql, "SELECT Theme FROM Episodes WHERE Id='00000000-0000-0000-0000-000000000001'") == "legacy",
+        "migration preserves existing editorial data");
+    ITeamAccessStore OpenAccess(TeamAccess seed) => new SqlTeamAccessStore(serviceString, seed);
+    await TeamAccessStoreTests.RunAsync(OpenAccess, (passed, message) => { Check(passed, message); Pass(message); });
+    await SchemaMigrator.ApplyAsync(connectionString);
+    Check(!(await OpenAccess(TeamAccessStoreTests.Bootstrap).ReadAsync()).Approves("second@example.test"), "migration rerun preserves configured revocation");
+    Pass("migration rerun preserves configured revocation");
+    try
+    {
+        await using var transfer = await CloudMigration.PrepareAsync(serviceString, root);
+        throw new Exception("Editorial migration accepted SQL team access state.");
+    }
+    catch (InvalidOperationException ex) when (ex.Message.StartsWith("Team access must be reconciled separately", StringComparison.Ordinal))
+    { Pass("editorial migration refuses to transfer or drop configured access decisions"); }
+    if (Environment.GetEnvironmentVariable("RADIOMANAGER_TEAM_ACCESS_ONLY") == "1") return;
     if (Environment.GetEnvironmentVariable("RADIOMANAGER_FIDELITY_ONLY") == "1")
     { await FidelityTests.Run(serviceString, root, Pass); return; }
     if (Environment.GetEnvironmentVariable("RADIOMANAGER_VOICE_ONLY") == "1")

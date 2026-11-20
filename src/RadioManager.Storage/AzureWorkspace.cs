@@ -34,6 +34,9 @@ public sealed partial class AzureWorkspace
     public QueueClient Queue { get; }
     public string Name => workspace;
 
+    // Editorial archives must never overwrite access grants or revocations.
+    public BlobClient GetTeamAccessBlob() => records.GetBlobClient("_security/" + workspace + "/team-access.json");
+
     private AzureWorkspace(TableClient table, BlobContainerClient records, BlobContainerClient attachments, QueueClient queue, string workspace = "main")
     {
         if (!Regex.IsMatch(workspace, "^[a-z0-9][a-z0-9-]{0,31}$", RegexOptions.CultureInvariant)) throw new ArgumentException("Invalid workspace name.");

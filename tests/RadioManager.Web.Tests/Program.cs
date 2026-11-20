@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using RadioManager.Backend;
 using RadioManager.Web;
 
 if (args.Contains("--console")) { await ConsoleTests.Run(); return; }
@@ -23,7 +24,7 @@ var config = new Dictionary<string, string?>
     ["Google__ClientId"] = "simulated-client", ["Google__ClientSecret"] = "simulated-secret",
     ["Google__ApprovedEmails__0"] = "team@example.test", ["RadioManager__MySql"] = "Server=localhost;Database=not-used;User ID=test",
     ["RadioManager__Attachments"] = root, ["RadioManager__DataProtectionKeys"] = root,
-    ["RadioManager__PublicOrigin"] = "https://localhost"
+    ["RadioManager__PublicOrigin"] = "https://localhost", ["RADIOMANAGER_TELEGRAM_USERS"] = null
 };
 var saved = config.Keys.ToDictionary(k => k, Environment.GetEnvironmentVariable);
 foreach (var pair in config) Environment.SetEnvironmentVariable(pair.Key, pair.Value);
@@ -46,7 +47,14 @@ try
         try { PrivateSettings.Read(valid); throw new Exception("unsafe origin accepted"); } catch (InvalidOperationException) { assertions++; }
     }
     valid["RadioManager:PublicOrigin"] = "https://localhost";
-    await using var factory = new HostFactory();
+    Check(PrivateSettings.ReadTelegramSeed(null, optional: true).Count == 0, "web-only local mode permits a missing Telegram seed");
+    foreach (var malformed in new[] { null, "{}", "[]", "{\"42\":\"bad name\"}", "{\"42\":\"one\",\"42\":\"two\"}" })
+    {
+        try { PrivateSettings.ReadTelegramSeed(malformed, optional: false); throw new Exception("invalid cloud Telegram seed accepted"); }
+        catch (InvalidOperationException) { assertions++; }
+    }
+    var teamAccess = new ControlledTeamAccess();
+    await using var factory = new HostFactory(teamAccess);
     var transport = factory.Transport;
     var cookies = new CookieContainer();
     using var client = factory.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false, HandleCookies = false });
@@ -68,7 +76,7 @@ try
         return await Send("/signin-google?code=controlled-code&state=" + Uri.EscapeDataString(state));
     }
     const string approved = "{\"sub\":\"google-123\",\"email\":\"team@example.test\",\"email_verified\":true,\"name\":\"Team Presenter\"}";
-    foreach (var path in new[] { "/", "/_blazor/negotiate?negotiateVersion=1", "/_blazor", "/console.css", "/_framework/blazor.web.js" })
+    foreach (var path in new[] { "/", "/settings/team-access", "/_blazor/negotiate?negotiateVersion=1", "/_blazor", "/console.css", "/_framework/blazor.web.js" })
     {
         var response = await Send(path, path.Contains("negotiate") ? HttpMethod.Post : null);
         Check(response.StatusCode is HttpStatusCode.Redirect or HttpStatusCode.Unauthorized, "anonymous application/circuit blocked: " + path);
@@ -103,6 +111,7 @@ try
     var html = await page.Content.ReadAsStringAsync();
     Check(page.StatusCode == HttpStatusCode.OK && html.Contains("team@example.test") && html.Contains("Team Presenter") && html.Contains("blazor.web.js"), "approved actual cookie renders server profile and Blazor");
     Check(!html.Contains("simulated-secret") && !html.Contains("access_token"), "no client credentials/tokens");
+    Check(html.Contains("href=\"/settings/team-access\""), "Team access is linked from the signed-in console");
     Check((await Send("/_framework/blazor.web.js")).StatusCode == HttpStatusCode.OK, "Blazor browser script is served");
     foreach (var (path, mediaType) in new[] { ("/console.css", "text/css"), ("/_framework/blazor.web.js", "text/javascript") })
     {
@@ -124,7 +133,13 @@ try
     }
     var negotiate = await Send("/_blazor/negotiate?negotiateVersion=1", HttpMethod.Post);
     Check(negotiate.StatusCode == HttpStatusCode.OK && (await negotiate.Content.ReadAsStringAsync()).Contains("connectionToken"), "approved interactive negotiation");
-    await using (var restartedHost = new HostFactory())
+    teamAccess.Unavailable = true;
+    Check((await Send("/settings/team-access")).StatusCode == HttpStatusCode.Redirect, "a valid cookie cannot list members during a store outage");
+    Check((await Send("/settings/team-access", HttpMethod.Post, new FormUrlEncodedContent([]))).StatusCode == HttpStatusCode.Redirect,
+        "a valid cookie cannot reach a write during a store outage");
+    Check((await Login(approved)).Headers.Location?.OriginalString == "/auth/denied", "verified seed member cannot sign in during a store outage");
+    teamAccess.Unavailable = false;
+    await using (var restartedHost = new HostFactory(teamAccess))
     using (var restartedClient = restartedHost.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false, HandleCookies = false }))
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, "/");
@@ -154,14 +169,14 @@ try
     Check((await Login(approved, "/?tab=profile")).Headers.Location?.OriginalString == "/?tab=profile", "local callback destination retained");
     Check(transport.Calls > 0, "controlled backchannel exercised");
     Check(!typeof(WebHostSetup).Assembly.GetTypes().Any(t => t.Name.Contains("TestAuth")), "production assembly contains no test authentication");
-    Console.WriteLine($"PASS: {assertions} secured-host checks; real Google handler and cookies with controlled token/user-info HTTP transport. No Google, database or live credentials used; storage readiness replaced only in test composition.");
+    Console.WriteLine($"PASS: {assertions} secured-host checks; real Google handler and cookies with controlled token/user-info HTTP transport. No Google, database or live credentials used; readiness and the access store replaced only in this fixture.");
 }
 finally
 {
     foreach (var pair in saved) Environment.SetEnvironmentVariable(pair.Key, pair.Value);
     Directory.Delete(root, true);
 }
-sealed class HostFactory : WebApplicationFactory<WebHostMarker>
+sealed class HostFactory(ITeamAccessStore? teamAccess = null) : WebApplicationFactory<WebHostMarker>
 {
     public GoogleTransport Transport { get; } = new();
     protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -171,25 +186,50 @@ sealed class HostFactory : WebApplicationFactory<WebHostMarker>
         builder.ConfigureServices(services =>
         {
             // Test binary only. Production never consults an environment flag or exposes a bypass.
-            var readiness = services.Single(d => d.ServiceType == typeof(IHostedService) && d.ImplementationType == typeof(StorageReadiness));
-            services.Remove(readiness);
+            if (teamAccess is not null)
+            {
+                var readiness = services.Single(d => d.ServiceType == typeof(IHostedService) && d.ImplementationType == typeof(StorageReadiness));
+                services.Remove(readiness);
+                services.Replace(ServiceDescriptor.Singleton(teamAccess));
+            }
             services.PostConfigure<GoogleOptions>(GoogleDefaults.AuthenticationScheme, o => o.Backchannel = new HttpClient(Transport));
         });
     }
 }
+sealed class ControlledTeamAccess : ITeamAccessStore
+{
+    public bool Unavailable { get; set; }
+    public Task<TeamAccess> ReadAsync(CancellationToken ct = default) => Unavailable
+        ? Task.FromException<TeamAccess>(new IOException("Controlled access-store outage"))
+        : Task.FromResult(new TeamAccess(["team@example.test"], []));
+
+    public Task ChangeAsync(string actorEmail, string channel, string identifier, string? internalName, bool grant, CancellationToken ct = default)
+        => throw new InvalidOperationException("The auth-only fixture must not reach an access-store write.");
+}
 sealed class GoogleTransport : HttpMessageHandler
 {
     public string Identity { get; set; } = "{}";
+    public Dictionary<string, string> IdentitiesByCode { get; } = new(StringComparer.Ordinal);
     public int Calls { get; private set; }
-    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         Calls++;
         var body = request.RequestUri!.AbsoluteUri switch
         {
-            "https://oauth2.googleapis.com/token" => "{\"access_token\":\"controlled-token\",\"token_type\":\"Bearer\",\"expires_in\":3600}",
+            "https://oauth2.googleapis.com/token" => JsonSerializer.Serialize(new
+            {
+                access_token = TokenFor(await request.Content!.ReadAsStringAsync(cancellationToken)), token_type = "Bearer", expires_in = 3600
+            }),
             "https://www.googleapis.com/oauth2/v3/userinfo" when request.Headers.Authorization?.Parameter == "controlled-token" => Identity,
+            "https://www.googleapis.com/oauth2/v3/userinfo" when request.Headers.Authorization?.Parameter is string code && IdentitiesByCode.TryGetValue(code, out var identity) => identity,
             _ => throw new Exception("Unexpected external request in offline auth test")
         };
-        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") });
+        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+    }
+
+    private string TokenFor(string form)
+    {
+        var code = QueryHelpers.ParseQuery(form)["code"].ToString();
+        return IdentitiesByCode.ContainsKey(code) ? code : "controlled-token";
     }
 }

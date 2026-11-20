@@ -3,8 +3,9 @@ using RadioManager.Backend;
 
 namespace RadioManager.Telegram;
 
-internal sealed class TelegramIntake(TelegramSettings settings, TelegramApi api, TopicService topics, Action<string>? diagnostic = null, Func<IReadOnlyDictionary<long, string>>? currentUsers = null, ITelegramClassifier? classifier = null, ITelegramQueryInterpreter? queryInterpreter = null, HybridSearchService? retrieval = null, SubmissionMedia? mediaUnderstanding = null)
+internal sealed class TelegramIntake(TelegramSettings settings, TelegramApi api, TopicService topics, Action<string>? diagnostic = null, Func<IReadOnlyDictionary<long, string>>? currentUsers = null, ITelegramClassifier? classifier = null, ITelegramQueryInterpreter? queryInterpreter = null, HybridSearchService? retrieval = null, SubmissionMedia? mediaUnderstanding = null, ITeamAccessStore? teamAccess = null)
 {
+    private readonly TelegramAccess access = teamAccess is null ? new(currentUsers ?? (() => settings.Approved)) : new(teamAccess);
     private string? username;
     public async Task Initialize(CancellationToken stop)
     {
@@ -18,7 +19,7 @@ internal sealed class TelegramIntake(TelegramSettings settings, TelegramApi api,
         await using var inbox = new TelegramInbox(settings.MySql, settings.BotId);
         await inbox.Open(stop); await Initialize(stop);
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stop);
-        var notifications = new TelegramNotifications(settings, api, currentUsers ?? (() => settings.Approved), diagnostic);
+        var notifications = new TelegramNotifications(settings, api, access, diagnostic);
         var reporting = notifications.Run(await inbox.OwnerId(stop), lifetime.Token);
         try { await Poll(inbox, lifetime.Token); }
         finally { lifetime.Cancel(); await reporting; }
@@ -78,17 +79,19 @@ internal sealed class TelegramIntake(TelegramSettings settings, TelegramApi api,
         }
     }
     private TelegramMedia Media => new(settings, mediaUnderstanding, DownloadFiles);
-    private TelegramRouting Routing => new(settings, api, classifier, currentUsers ?? (() => settings.Approved), (original, ct) => Handle(original, ct, true), queryInterpreter, retrieval, Media);
-    internal async Task<(string Outcome, string? User, Guid? Topic)> Handle(JsonElement update, CancellationToken stop, bool confirmed = false)
+    private TelegramRouting Routing => new(settings, api, classifier, access, (original, user, ct) => Handle(original, ct, true, user), queryInterpreter, retrieval, Media);
+    internal async Task<(string Outcome, string? User, Guid? Topic)> Handle(JsonElement update, CancellationToken stop, bool confirmed = false, string? expectedUser = null)
     {
         if (update.TryGetProperty("callback_query", out var callback))
             return callback.ValueKind == JsonValueKind.Object && callback.TryGetProperty("data", out var callbackData) && callbackData.ValueKind == JsonValueKind.String && callbackData.GetString()!.StartsWith("cl:", StringComparison.Ordinal)
-                ? await Routing.Callback(callback, stop) : await new TelegramReviewCallbacks(settings, api, currentUsers ?? (() => settings.Approved), diagnostic).Handle(callback, stop);
-        if (!update.TryGetProperty("message", out var message) || message.TryGetProperty("sender_chat", out _) ||
-            !message.TryGetProperty("from", out var sender) || !sender.TryGetProperty("id", out var senderId) || !senderId.TryGetInt64(out var identity) ||
-            !sender.TryGetProperty("is_bot", out var isBot) || isBot.ValueKind != JsonValueKind.False || !(currentUsers?.Invoke() ?? settings.Approved).TryGetValue(identity, out var user)) return ("unauthorized-or-unsupported", null, null);
+                ? await Routing.Callback(callback, stop) : await new TelegramReviewCallbacks(settings, api, access, diagnostic).Handle(callback, stop);
+        if (!update.TryGetProperty("message", out var message) || !TelegramAccess.TrySender(message, out var identity)) return ("unauthorized-or-unsupported", null, null);
+        if (!confirmed && IgnoreGroupMessage(message)) return ("ignored-group-message", null, null);
+        var user = await access.UserAsync(identity, stop);
+        if (user is null) return ("unauthorized-or-unsupported", null, null);
+        if (expectedUser is not null && expectedUser != user) return ("routing-unauthorized", expectedUser, null);
+        var sender = message.GetProperty("from");
         var chat = message.GetProperty("chat");
-        if (!confirmed && IgnoreGroupMessage(message)) return ("ignored-group-message", user, null);
         var chatId = chat.GetProperty("id").GetInt64(); var messageId = message.GetProperty("message_id").GetInt64();
         if (messageId <= 0) return ("unsupported-update", user, null);
         var text = Text(message, "text") ?? Text(message, "caption") ?? "";
@@ -115,7 +118,7 @@ internal sealed class TelegramIntake(TelegramSettings settings, TelegramApi api,
         try
         {
             files = await Media.Originals(update, stop) ?? await DownloadFiles(message, stop);
-            if ((currentUsers?.Invoke() ?? settings.Approved).GetValueOrDefault(identity) != user) return ("routing-unauthorized", user, null);
+            if (!await access.IsCurrentAsync(identity, user, stop)) return ("routing-unauthorized", user, null);
             // Written before Topic creation: completion may race the inbox Finish bookkeeping.
             await TelegramNotifications.RegisterOrigin(settings, chatId, messageId, identity, user, stop);
             var result = await topics.CreateAsync(new(original, null, "", source, $"telegram:{chatId}:{messageId}", files), stop);

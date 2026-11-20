@@ -23,6 +23,7 @@ internal static class ConsoleTests
         await new MySqlCommand($"CREATE DATABASE `{db}` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin", admin).ExecuteNonQueryAsync();
         const string origin = "https://localhost:7459";
         var config = new Dictionary<string, string?> { ["Google__ClientId"]="controlled-client", ["Google__ClientSecret"]="controlled-secret", ["Google__ApprovedEmails__0"]="team@example.test", ["RadioManager__MySql"]=connection, ["RadioManager__Attachments"]=root, ["RadioManager__DataProtectionKeys"]=root, ["RadioManager__PublicOrigin"]=origin };
+        config["RADIOMANAGER_TELEGRAM_USERS"] = "{\"42\":\"seed-presenter\"}";
         var qdrant = Environment.GetEnvironmentVariable("RADIOMANAGER_TEST_QDRANT");
         if (qdrant is not null)
         {
@@ -79,6 +80,12 @@ internal static class ConsoleTests
             using var cert = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
             await using var factory = new HostFactory();
             factory.Transport.Identity = "{\"sub\":\"console-user\",\"email\":\"team@example.test\",\"email_verified\":true,\"name\":\"Team Presenter\"}";
+            foreach (var (code, subject, email, verified) in new[]
+            {
+                ("new-member", "console-new", "new@example.test", true),
+                ("unverified-member", "console-new", "new@example.test", false),
+                ("outsider", "console-outsider", "outsider@example.test", true)
+            }) factory.Transport.IdentitiesByCode.Add(code, JsonSerializer.Serialize(new { sub = subject, email, email_verified = verified, name = email }));
             factory.UseKestrel(o=>o.Listen(IPAddress.Loopback,7459,l=>l.UseHttps(cert)));
             using var client = factory.CreateClient(new() { BaseAddress=new Uri(origin), AllowAutoRedirect=false });
             var fixture = Path.Combine(root,"fixture.json");
@@ -135,6 +142,17 @@ internal static class ConsoleTests
             var regenerated = (await topics.GetAsync(historicalTopic.Id))!;
             if (regenerated.OriginalContent != "Past original" || regenerated.Title != "Historical programme item" || regenerated.FinalContent != "" || regenerated.Location.Folder != SystemFolder.Inbox) throw new Exception("Regeneration invariants");
             Console.WriteLine("PASS real MySQL presenter console and browser fixtures; persisted original/revision/location and no implicit processing verified, no production authentication bypass.");
+
+            using var teamBrowser = Process.Start(new ProcessStartInfo("node")
+            {
+                ArgumentList = { "tests/RadioManager.Web.Tests/team-access-browser.cjs", origin }, UseShellExecute = false
+            }) ?? throw new InvalidOperationException("Team access browser did not start.");
+            await teamBrowser.WaitForExitAsync();
+            if (teamBrowser.ExitCode != 0) throw new Exception("Browser Team access tests failed");
+            var access = await new SqlTeamAccessStore(connection, new(["team@example.test"], new() { [42] = "seed-presenter" })).ReadAsync();
+            if (!access.Emails.SequenceEqual(new[] { "new@example.test" }) || access.TelegramUsers.Count != 1
+                || access.TelegramUsers.GetValueOrDefault(43) != "new-presenter")
+                throw new Exception("Fresh SQL store did not see precisely the browser's final Web and Telegram grants and revocations.");
         }
         finally
         {

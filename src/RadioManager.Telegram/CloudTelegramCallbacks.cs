@@ -19,7 +19,7 @@ public sealed partial class CloudTelegramRuntime
         return query is { Length: > 0 and <= 128 } && !query.Any(char.IsControl) &&
             data is { Length: 37 } && data.StartsWith(prefix, StringComparison.Ordinal) && data[35] == ':' && data[36] is 'a' or 'r' &&
             !callback.TryGetProperty("inline_message_id", out _) && !callback.TryGetProperty("game_short_name", out _) &&
-            callback.TryGetProperty("from", out var from) && Is(from, "is_bot", JsonValueKind.False) && Number(from, "id", out sender) &&
+            TelegramAccess.TrySender(callback, out sender) &&
             callback.TryGetProperty("message", out var report) && report.ValueKind == JsonValueKind.Object && report.TryGetProperty("from", out var author) &&
             Number(author, "id", out var bot) && bot == BotId && Is(author, "is_bot", JsonValueKind.True) && Number(report, "message_id", out message) &&
             report.TryGetProperty("chat", out var target) && Number(target, "id", out chat);
@@ -33,8 +33,10 @@ public sealed partial class CloudTelegramRuntime
         var pinned = await workspace.ReadAsync(ct);
         var sourceKey = valid ? (await pinned.ListAsync<CloudTelegramSource>(SourcePrefix, ct))
             .SingleOrDefault(s => s.ChatId == chat && s.Token == data!.Substring(3, 32))?.Key : null;
+        string? user = null;
         var result = await workspace.MutateAsync(async (tx, token) =>
         {
+            user = null;
             var previous = validQuery ? await tx.GetAsync<CloudTelegramClarificationReceipt>(receiptKey, token) : null;
             if (previous is not null)
             {
@@ -47,9 +49,8 @@ public sealed partial class CloudTelegramRuntime
                 source = sourceKey is null ? null : await tx.GetAsync<CloudTelegramSource>(sourceKey, token);
                 if (source is not null && source.ChatId == chat && source.Token == data!.Substring(3, 32))
                 {
-                    var user = options.CurrentApproved().GetValueOrDefault(sender);
                     var delivery = await tx.GetAsync<CloudTelegramDelivery>(CloudTelegramRecords.DeliveryKey(BotId, SourceDeliveryId(source, "clarification")), token);
-                    if (source.SenderId != sender || user != source.InternalUser) outcome = "unauthorized";
+                    if (source.SenderId != sender || (user = await access.UserAsync(sender, token)) != source.InternalUser) outcome = "unauthorized";
                     else if (delivery is not { State: "Sent" } || delivery.ResponseMessageId != message || delivery.ResponseChatId != chat || source.Route != "ambiguous" || source.CreatedAtUtc.AddHours(24) <= tx.UtcNowLowerBound) outcome = "stale";
                     else if (source.Decision == "declined" || source.TopicId is not null || source.State is "Denied" or "Uncertain" ||
                         source.State == "Done" && source.Outcome != "clarification-pending") outcome = "already-handled";
@@ -92,30 +93,44 @@ public sealed partial class CloudTelegramRuntime
                 return true;
             }, ct);
         }
-        if (validQuery)
-            try { await api.Call("answerCallbackQuery", new { callback_query_id = query, text = outcomeResult == "confirmed" ? "News saved in Raw Input." : outcomeResult == "declined" ? "Not saved as news." : "Not applied: " + outcomeResult + ".", show_alert = true, cache_time = 0 }, ct); } catch { }
+        if (validQuery && outcomeResult != "unauthorized" && TelegramAccess.TrySender(callback, out var actor))
+            await CallbackFeedbackAsync(actor, user, query!, outcomeResult == "confirmed" ? "News saved in Raw Input." : outcomeResult == "declined" ? "Not saved as news." : "Not applied: " + outcomeResult + ".", ct);
         return "clarification-" + outcomeResult;
     }
     private async Task<string> ReviewCallbackAsync(JsonElement callback, CancellationToken ct)
     {
         var valid = ValidCallback(callback, "rv:", out var sender, out var chat, out var message, out var query, out var data);
         var result = new TelegramReviewResult("invalid");
+        string? user = null;
         if (valid)
             result = await new CloudTelegramReviewService(workspace, BotId).DecideAsync(new(BotId, query!, sender, BotId, chat, message, data!.Substring(3, 32), data[36] == 'a'),
-                identity => options.CurrentApproved().GetValueOrDefault(identity), ct);
+                async (identity, token) => user = await access.UserAsync(identity, token), ct);
         var feedback = result.Outcome switch
         {
             "accepted" => "Moved to Inbox.",
             "rejected" => "Moved to Duplicates.",
             "already-handled" => "This decision was already applied. Refresh the Topic for its current location.",
             "stale" => "Not applied: this Review report is out of date. Open the current Topic.",
-            "unauthorized" => "Not applied: your Telegram identity is not currently approved.",
             _ => "Not applied: invalid or unavailable Review controls. Open the current Topic."
         };
-        if (query is { Length: > 0 and <= 128 } && !query.Any(char.IsControl))
-            try { await api.Call("answerCallbackQuery", new { callback_query_id = query, text = feedback, show_alert = true, cache_time = 0 }, ct); } catch { }
-        if (result.ClearControls)
-            try { await api.Call("editMessageReplyMarkup", new { chat_id = chat, message_id = message, reply_markup = new { inline_keyboard = Array.Empty<object>() } }, ct); } catch { }
+        if (result.Outcome != "unauthorized" && query is { Length: > 0 and <= 128 } && !query.Any(char.IsControl) && TelegramAccess.TrySender(callback, out var actor))
+            await CallbackFeedbackAsync(actor, user, query, feedback, ct);
+        if (result.ClearControls && user is not null)
+            try
+            {
+                if (await access.IsCurrentAsync(sender, user, ct))
+                    await api.Call("editMessageReplyMarkup", new { chat_id = chat, message_id = message, reply_markup = new { inline_keyboard = Array.Empty<object>() } }, ct);
+            }
+            catch { }
         return "review-" + result.Outcome;
+    }
+    private async Task CallbackFeedbackAsync(long sender, string? user, string query, string feedback, CancellationToken ct)
+    {
+        try
+        {
+            if (await access.UserAsync(sender, ct) is { } current && (user is null || current == user))
+                await api.Call("answerCallbackQuery", new { callback_query_id = query, text = feedback, show_alert = true, cache_time = 0 }, ct);
+        }
+        catch { }
     }
 }

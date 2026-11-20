@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Net;
-using System.Text.Json;
 using System.Text.RegularExpressions;
 using Azure.Identity;
 using Azure.Storage.Blobs;
@@ -55,7 +54,7 @@ internal static class CloudHosting
         var telegram = TelegramAdmissionSettings.Read(builder.Configuration);
         services.AddSingleton(telegram);
         services.AddSingleton<ITelegramUpdateAcceptor>(sp => new CloudTelegramUpdateStore(sp.GetRequiredService<AzureWorkspace>(),
-            telegram.BotId, telegram.Username, () => TelegramAdmissionSettings.ReadUsers(builder.Configuration["RADIOMANAGER_TELEGRAM_USERS"])));
+            telegram.BotId, telegram.Username, sp.GetRequiredService<ITeamAccessStore>()));
         services.AddSingleton(sp => new TelegramWebhookAcceptance(telegram.BotId, telegram.Secret, sp.GetRequiredService<ITelegramUpdateAcceptor>()));
     }
 
@@ -136,28 +135,6 @@ internal sealed record TelegramAdmissionSettings(long BotId, string Username, st
             || !Regex.IsMatch(username, @"\A[A-Za-z0-9_]{5,32}\z", RegexOptions.CultureInvariant)
             || !Regex.IsMatch(secret, @"\A[A-Za-z0-9_-]{1,256}\z", RegexOptions.CultureInvariant))
             throw new InvalidOperationException("Configure Telegram bot identity, username and webhook secret; details suppressed.");
-        _ = ReadUsers(configuration["RADIOMANAGER_TELEGRAM_USERS"]);
         return new(botId, username, secret);
-    }
-
-    internal static IReadOnlyDictionary<long, string> ReadUsers(string? json)
-    {
-        try
-        {
-            if (json is null || json.Length > 32 * 1024) throw new ArgumentException();
-            using var document = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 4 });
-            var users = new Dictionary<long, string>();
-            foreach (var item in document.RootElement.EnumerateObject())
-            {
-                if (!long.TryParse(item.Name, NumberStyles.None, CultureInfo.InvariantCulture, out var id) || id <= 0
-                    || item.Value.ValueKind != JsonValueKind.String || item.Value.GetString() is not { } name
-                    || !Regex.IsMatch(name, @"\A[A-Za-z0-9][A-Za-z0-9._@-]{0,127}\z", RegexOptions.CultureInvariant)
-                    || !users.TryAdd(id, name)) throw new ArgumentException();
-            }
-            if (users.Count is < 1 or > 100) throw new ArgumentException();
-            return users;
-        }
-        catch (Exception)
-        { throw new InvalidOperationException("Configure explicit approved Telegram participants; details suppressed."); }
     }
 }

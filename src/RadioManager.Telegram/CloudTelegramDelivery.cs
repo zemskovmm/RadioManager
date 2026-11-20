@@ -41,7 +41,7 @@ public sealed partial class CloudTelegramRuntime
                 var row = await tx.GetAsync<CloudTelegramDelivery>(key, token);
                 if (row is not { State: "Pending" } || row.RetryAtUtc > tx.UtcNowLowerBound) return null;
                 var pace = await tx.GetAsync<CloudTelegramPacing>(PacingKey, token);
-                if (!Authorized(row.SenderId, row.InternalUser))
+                if (!await access.IsCurrentAsync(row.SenderId, row.InternalUser, token))
                 {
                     row = row with { State = "Denied", Diagnostic = "sender-no-longer-authorized", RetryAtUtc = null };
                     tx.Set(key, row); CloudTelegramRecovery.SignalSend(tx, row, pace); return null;
@@ -72,7 +72,7 @@ public sealed partial class CloudTelegramRuntime
         {
             ct.ThrowIfCancellationRequested(); var claimed = await ClaimSendAsync(ct); if (claimed is null) return;
             // The send intent is durable. Any cancellation/crash beyond this point is conservatively uncertain.
-            var result = !Authorized(claimed.SenderId, claimed.InternalUser)
+            var result = !await access.IsCurrentAsync(claimed.SenderId, claimed.InternalUser, ct)
                 ? new CloudTelegramSendResult("Denied", "sender-no-longer-authorized")
                 : await api.Send(claimed.ChatId, claimed.Text, ct, claimed.Token, clarification: claimed.Kind == "clarification",
                     timeout: claimed.Kind == "query" ? TimeSpan.FromSeconds(5) : null);

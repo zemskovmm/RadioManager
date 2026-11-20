@@ -115,18 +115,39 @@ internal static class ReviewTests
             Check((await intake.Handle(Callback(protectedTopic.Action with { QueryId = "other-approved", SenderId = 43 }), default)).Outcome == "review-accepted", "another currently approved team member can resolve Review");
             users[43] = "remapped-editor";
             Check((await intake.Handle(Callback(protectedTopic.Action with { QueryId = "other-approved", SenderId = 43 }), default)).Outcome == "review-invalid", "remapped identity cannot replay prior internal user's accepted receipt");
+            const string webEditor = "review-editor@example.test";
+            var editorAccess = new SqlTeamAccessStore(mysql, new([webEditor], users));
+            var readerAccess = new SqlTeamAccessStore(mysql, new([], users));
+            var liveIntake = new TelegramIntake(settings, api, topics, diagnostics.Add, teamAccess: readerAccess);
+            await liveIntake.Initialize(default);
+            var dynamicReview = await Create();
+            var newcomer = dynamicReview.Action with { SenderId = 44, QueryId = "newly-granted" };
+            await editorAccess.ChangeAsync(webEditor, "telegram", "44", "new-editor", grant: true);
+            Check((await liveIntake.Handle(Callback(newcomer), default)).Outcome == "review-accepted",
+                "an already initialized local intake honors a persisted grant through its Review callback");
             var revocationRace = await Create();
+            var feedbackBefore = server.Answers.Count;
+            var markupBefore = server.MarkupEdits.Count;
             await using (var blocker = new MySqlConnection(mysql))
             {
                 await blocker.OpenAsync(); await using var transaction = await blocker.BeginTransactionAsync();
                 await using (var gate = new MySqlCommand("SELECT Generation FROM CurrentEpisode WHERE Singleton=1 FOR UPDATE", blocker, transaction))
                     await gate.ExecuteScalarAsync();
-                var waiting = service.DecideAsync(revocationRace.Action, User);
-                users.Remove(42); await transaction.CommitAsync();
-                Check((await waiting).Outcome == "unauthorized" && (await topics.GetAsync(revocationRace.Topic.Id))!.Revision == revocationRace.Topic.Revision,
-                    "revocation while callback waits for writer gate is checked at mutation boundary");
+                var waiting = liveIntake.Handle(Callback(revocationRace.Action), default);
+                await editorAccess.ChangeAsync(webEditor, "telegram", "42", null, grant: false);
+                await transaction.CommitAsync();
+                Check((await waiting).Outcome == "review-unauthorized" && (await topics.GetAsync(revocationRace.Topic.Id))!.Revision == revocationRace.Topic.Revision &&
+                    server.Answers.Count == feedbackBefore && server.MarkupEdits.Count == markupBefore,
+                    "persisted revocation while a local Review callback waits for the writer gate prevents mutation and feedback");
             }
-            users[42] = "editor-one";
+            var revokedReport = await Create(send: false);
+            var reportsBefore = server.SendCalls;
+            await Unthrottle();
+            await new TelegramNotifications(settings, api, new TelegramAccess(readerAccess), diagnostics.Add).Drain(await owner!.OwnerId(default), default);
+            Check(server.SendCalls == reportsBefore && await Number($"SELECT COUNT(*) FROM TelegramCompletionDelivery d JOIN TelegramReviewContexts r ON r.AttemptId=d.AttemptId WHERE r.CallbackToken='{revokedReport.Action.Token}' AND d.State='Unauthorized'") == 1,
+                "local completion outbox denies a revoked configured sender without contacting Telegram");
+            await editorAccess.ChangeAsync(webEditor, "telegram", "42", "editor-one", grant: true);
+            await editorAccess.ChangeAsync(webEditor, "telegram", "44", null, grant: false);
             var staleEdit = await Create();
             await topics.SaveAsync(staleEdit.Topic.Id, new(staleEdit.Topic.Revision, staleEdit.Topic.OriginalContent, "Human edited", staleEdit.Topic.FinalContent));
             Check((await intake.Handle(Callback(staleEdit.Action), default)).Outcome == "review-stale" && (await topics.GetAsync(staleEdit.Topic.Id))!.Location.Folder == SystemFolder.Review,

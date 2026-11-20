@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.DataProtection;
 using RadioManager.Backend;
+using RadioManager.Storage;
 using RadioManager.Web.Components;
 
 namespace RadioManager.Web;
@@ -30,8 +31,20 @@ internal static class WebHostSetup
         // Never let ASPNETCORE_FORWARDEDHEADERS_ENABLED install an unconstrained early middleware.
         // The explicit ACA branch below owns raw-header validation and middleware ordering.
         builder.Configuration["FORWARDEDHEADERS_ENABLED"] = "false";
-        if (settings.AzureStorage) CloudHosting.AddServices(builder, protection);
-        else protection.PersistKeysToFileSystem(new DirectoryInfo(settings.LocalStorage!.Keys));
+        var seed = new TeamAccess(settings.Emails,
+            PrivateSettings.ReadTelegramSeed(builder.Configuration["RADIOMANAGER_TELEGRAM_USERS"], optional: !settings.AzureStorage));
+        if (settings.AzureStorage)
+        {
+            CloudHosting.AddServices(builder, protection);
+            builder.Services.AddSingleton<ITeamAccessStore>(sp => new CloudTeamAccessStore(sp.GetRequiredService<AzureWorkspace>(), seed));
+        }
+        else
+        {
+            protection.PersistKeysToFileSystem(new DirectoryInfo(settings.LocalStorage!.Keys));
+            builder.Services.AddSingleton<ITeamAccessStore>(_ => new SqlTeamAccessStore(settings.LocalStorage.Connection, seed));
+        }
+        builder.Services.AddScoped<TeamAuthentication>();
+        builder.Services.AddScoped<IAuthorizationHandler, TeamApprovalHandler>();
         builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
             .AddCookie(o =>
             {
@@ -39,10 +52,10 @@ internal static class WebHostSetup
                 o.Cookie.SecurePolicy = CookieSecurePolicy.Always; o.Cookie.SameSite = SameSiteMode.Lax;
                 o.ExpireTimeSpan = TimeSpan.FromHours(8); o.SlidingExpiration = false;
                 o.LoginPath = "/auth/sign-in"; o.AccessDeniedPath = "/auth/denied";
-                o.Events.OnValidatePrincipal = context =>
+                o.Events.OnValidatePrincipal = async context =>
                 {
-                    if (!IsApproved(context.Principal, settings)) context.RejectPrincipal();
-                    return Task.CompletedTask;
+                    var auth = context.HttpContext.RequestServices.GetRequiredService<TeamAuthentication>();
+                    if (!await auth.IsApprovedAsync(context.Principal, context.HttpContext.RequestAborted)) context.RejectPrincipal();
                 };
             })
             .AddGoogle(o =>
@@ -50,21 +63,18 @@ internal static class WebHostSetup
                 o.ClientId = settings.ClientId; o.ClientSecret = settings.ClientSecret;
                 o.SaveTokens = false; o.CallbackPath = "/signin-google";
                 o.CorrelationCookie.SecurePolicy = CookieSecurePolicy.Always;
-                o.Events.OnCreatingTicket = context =>
+                o.Events.OnCreatingTicket = async context =>
                 {
                     // This JSON came from Google's authenticated user-info backchannel, never browser query claims.
                     var user = context.User;
                     if (!user.TryGetProperty("email_verified", out var verified) || verified.ValueKind != System.Text.Json.JsonValueKind.True
-                        || !settings.Approves(context.Principal?.FindFirstValue(ClaimTypes.Email))
-                        || string.IsNullOrWhiteSpace(context.Principal?.FindFirstValue(ClaimTypes.NameIdentifier)))
+                        || string.IsNullOrWhiteSpace(context.Principal?.FindFirstValue(ClaimTypes.NameIdentifier))
+                        || !await context.HttpContext.RequestServices.GetRequiredService<TeamAuthentication>()
+                            .ApprovesEmailAsync(context.Principal?.FindFirstValue(ClaimTypes.Email), context.HttpContext.RequestAborted))
                         // GoogleHandler returns a ticket after this event; throwing is required to abort it.
                         throw new AuthenticationFailureException("Google identity is not approved.");
-                    else
-                    {
-                        context.Identity!.AddClaim(new Claim("radiomanager:approved", "google"));
-                        context.Identity.AddClaim(new Claim("radiomanager:expires", DateTimeOffset.UtcNow.AddHours(8).ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture)));
-                    }
-                    return Task.CompletedTask;
+                    context.Identity!.AddClaim(new Claim("radiomanager:approved", "google"));
+                    context.Identity.AddClaim(new Claim("radiomanager:expires", DateTimeOffset.UtcNow.AddHours(8).ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture)));
                 };
                 o.Events.OnRemoteFailure = context =>
                 {
@@ -73,7 +83,7 @@ internal static class WebHostSetup
             });
         builder.Services.AddAuthorization(o =>
         {
-            var policy = new AuthorizationPolicyBuilder().RequireAuthenticatedUser().RequireAssertion(c => IsApproved(c.User, settings)).Build();
+            var policy = new AuthorizationPolicyBuilder().RequireAuthenticatedUser().AddRequirements(new TeamApprovalRequirement()).Build();
             o.AddPolicy(ApprovedPolicy, policy); o.DefaultPolicy = policy; o.FallbackPolicy = policy;
         });
         builder.Services.AddCascadingAuthenticationState();
@@ -115,7 +125,7 @@ internal static class WebHostSetup
         app.UseHsts();
         app.UseAuthentication(); app.UseAuthorization(); app.UseAntiforgery();
         app.MapGet("/auth/sign-in", (string? returnUrl) => Results.Challenge(new AuthenticationProperties { RedirectUri = LocalReturn(returnUrl) }, [GoogleDefaults.AuthenticationScheme])).AllowAnonymous();
-        app.MapGet("/auth/denied", () => Results.Content("Access denied. Ask the operator to approve your Google email. <a href='/auth/sign-in'>Sign in</a>", "text/html", statusCode: 403)).AllowAnonymous();
+        app.MapGet("/auth/denied", () => Results.Content("Access denied. Ask a team member to approve your Google email. <a href='/auth/sign-in'>Sign in</a>", "text/html", statusCode: 403)).AllowAnonymous();
         app.MapPost("/auth/sign-out", async (HttpContext context, IAntiforgery antiforgery) =>
         {
             try { await antiforgery.ValidateRequestAsync(context); }
@@ -124,6 +134,7 @@ internal static class WebHostSetup
             return Results.LocalRedirect("/auth/signed-out");
         }).RequireAuthorization(ApprovedPolicy);
         app.MapGet("/auth/signed-out", () => Results.Content("Signed out. <a href='/auth/sign-in'>Sign in with Google</a>", "text/html")).AllowAnonymous();
+        TeamAccessEndpoints.Map(app);
         if (settings.AzureStorage) CloudHosting.MapWebhook(app);
         app.MapGet("/topics/{topicId:guid}/attachments/{attachmentId:guid}", async (Guid topicId, Guid attachmentId, bool? download, ITopicService topics, HttpContext context) =>
         {
@@ -148,8 +159,4 @@ internal static class WebHostSetup
     internal static string LocalReturn(string? value) => value is not null && value.StartsWith('/') && !value.StartsWith("//")
         && !value.Contains('\\') && !value.Any(char.IsControl) && !value.StartsWith("/auth", StringComparison.OrdinalIgnoreCase)
         && !value.StartsWith("/signin-google", StringComparison.OrdinalIgnoreCase) ? value : "/";
-    internal static bool IsApproved(ClaimsPrincipal? user, PrivateSettings settings) => user?.Identity?.IsAuthenticated == true
-        && user.HasClaim("radiomanager:approved", "google") && settings.Approves(user.FindFirstValue(ClaimTypes.Email))
-        && !string.IsNullOrWhiteSpace(user.FindFirstValue(ClaimTypes.NameIdentifier))
-        && long.TryParse(user.FindFirstValue("radiomanager:expires"), out var expires) && expires > DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 }

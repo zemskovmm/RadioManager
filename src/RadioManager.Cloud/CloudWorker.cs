@@ -50,9 +50,10 @@ public sealed class CloudWorker : IDisposable
             transports.Preparation, options.Images, transports.Images, options.Speech, transports.Speech,
             options.ResearchModel is { } research ? new AzureNewsResearch(research, transports.Research) : null);
         dispatcher = new(processing, preparation, options.Dispatch, options.Preparation, preparationDiagnostic);
+        var teamAccess = options.TelegramSeed is { } seed ? new CloudTeamAccessStore(workspace, seed) : null;
         telegram = new(workspace, topics, new CloudRadioQueryService(workspace, retrieval), options.Telegram,
             options.ClassifierModel ?? options.Model, options.QueryModel, options.Images, options.Speech,
-            transports.Telegram, transports.Classifier, transports.Query, transports.Images, transports.Speech);
+            transports.Telegram, transports.Classifier, transports.Query, transports.Images, transports.Speech, teamAccess);
     }
 
     public Task<QueueRunResult> RunOnceAsync(CancellationToken ct = default)

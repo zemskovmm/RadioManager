@@ -33,7 +33,7 @@ internal sealed class StorageReadiness(PrivateSettings settings, IServiceProvide
             // Read-only schema readiness; web runtime never invokes SchemaMigrator or Quartz.
             using var connection = new MySqlConnection(local.Connection);
             await connection.OpenAsync(cancellationToken);
-            using var command = new MySqlCommand("SELECT TopicId, Folder, EpisodeId, EpisodeOrder FROM TopicLocations LIMIT 0; SELECT Id, Revision FROM Topics LIMIT 0; SELECT Id FROM Episodes LIMIT 0; SELECT EpisodeId, Revision FROM EpisodeRevisions LIMIT 0; SELECT TopicId FROM ProcessingWork LIMIT 0;", connection);
+            using var command = new MySqlCommand("SELECT TopicId, Folder, EpisodeId, EpisodeOrder FROM TopicLocations LIMIT 0; SELECT Id, Revision FROM Topics LIMIT 0; SELECT Id FROM Episodes LIMIT 0; SELECT EpisodeId, Revision FROM EpisodeRevisions LIMIT 0; SELECT TopicId FROM ProcessingWork LIMIT 0; SELECT Id, Deltas FROM TeamAccessState LIMIT 0;", connection);
             using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.NextResultAsync(cancellationToken)) { }
             foreach (var directory in new[] { local.Keys, local.Attachments })

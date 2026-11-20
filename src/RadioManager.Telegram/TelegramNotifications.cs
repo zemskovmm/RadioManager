@@ -4,8 +4,11 @@ namespace RadioManager.Telegram;
 
 // Technical outbox, independent of Topic locations. One host owns both loops; each loop has its own DB session.
 internal sealed class TelegramNotifications(TelegramSettings settings, TelegramApi api,
-    Func<IReadOnlyDictionary<long, string>> currentUsers, Action<string>? diagnostic = null)
+    TelegramAccess access, Action<string>? diagnostic = null)
 {
+    internal TelegramNotifications(TelegramSettings settings, TelegramApi api, Func<IReadOnlyDictionary<long, string>> currentUsers, Action<string>? diagnostic = null)
+        : this(settings, api, new TelegramAccess(currentUsers), diagnostic) { }
+
     internal static async Task RegisterOrigin(TelegramSettings settings, long chat, long message, long sender, string user, CancellationToken stop)
     {
         await using var c = new MySqlConnection(settings.MySql); await c.OpenAsync(stop);
@@ -58,15 +61,16 @@ internal sealed class TelegramNotifications(TelegramSettings settings, TelegramA
         foreach (var item in items)
         {
             stop.ThrowIfCancellationRequested(); await Owned();
-            var users = currentUsers(); // A malformed/unavailable current mapping fails closed and leaves pending work.
-            if (!users.TryGetValue(item.Sender, out var user) || user != item.User)
+            if (!await access.IsCurrentAsync(item.Sender, item.User, stop))
             {
                 await Execute("UPDATE TelegramCompletionDelivery SET State='Unauthorized',Diagnostic='sender-no-longer-authorized',UpdatedAt=UTC_TIMESTAMP(6) WHERE AttemptId=@id AND State='Pending'", ("id", item.Attempt));
                 continue;
             }
             await Execute("UPDATE TelegramCompletionDelivery SET State='Sending',RetryAt=NULL,UpdatedAt=UTC_TIMESTAMP(6) WHERE AttemptId=@id AND State='Pending'", ("id", item.Attempt));
             // From this durable boundary onward a crash/cancellation is uncertain, including a crash before dispatch.
-            var result = await api.Send(item.Chat, Format(item.Title, item.Folder), stop, item.Folder == "Review" ? item.Token : null);
+            var result = await access.IsCurrentAsync(item.Sender, item.User, stop)
+                ? await api.Send(item.Chat, Format(item.Title, item.Folder), stop, item.Folder == "Review" ? item.Token : null)
+                : new TelegramSendResult("Unauthorized", "sender-no-longer-authorized");
             // Persist a received result despite shutdown. If this write fails, Sending becomes Uncertain on recovery.
             using var persist = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             await using var transaction = await c.BeginTransactionAsync(persist.Token);

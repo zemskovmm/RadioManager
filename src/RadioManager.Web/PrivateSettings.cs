@@ -1,4 +1,7 @@
+using System.Globalization;
 using System.Net.Mail;
+using System.Text.Json;
+using System.Text.RegularExpressions;
 using MySqlConnector;
 
 namespace RadioManager.Web;
@@ -45,6 +48,30 @@ internal sealed record PrivateSettings(string ClientId, string ClientSecret, str
             _ => throw new InvalidOperationException("Invalid explicit hosting/storage mode: " + name)
         };
     }
-    internal bool Approves(string? email) => email is not null && ValidEmail(email) && Emails.Contains(email, StringComparer.OrdinalIgnoreCase);
-    private static bool ValidEmail(string? email) => email is not null && MailAddress.TryCreate(email, out var parsed) && parsed.Address == email && !email.Any(char.IsWhiteSpace);
+    internal static bool ValidEmail(string? email) => email is { Length: > 0 and <= 254 }
+        && !email.Any(c => char.IsWhiteSpace(c) || char.IsControl(c))
+        && MailAddress.TryCreate(email, out var parsed) && parsed.Address == email;
+
+    internal static Dictionary<long, string> ReadTelegramSeed(string? json, bool optional)
+    {
+        if (optional && string.IsNullOrEmpty(json)) return [];
+        try
+        {
+            if (json is null || json.Length > 32 * 1024) throw new FormatException();
+            using var document = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 4 });
+            if (document.RootElement.ValueKind != JsonValueKind.Object) throw new FormatException();
+            var users = new Dictionary<long, string>();
+            foreach (var entry in document.RootElement.EnumerateObject())
+            {
+                if (!long.TryParse(entry.Name, NumberStyles.None, CultureInfo.InvariantCulture, out var id) || id <= 0
+                    || entry.Value.ValueKind != JsonValueKind.String || entry.Value.GetString() is not { } name
+                    || !Regex.IsMatch(name, @"\A[A-Za-z0-9][A-Za-z0-9._@-]{0,127}\z", RegexOptions.CultureInvariant)
+                    || !users.TryAdd(id, name)) throw new FormatException();
+            }
+            if (users.Count > 100 || (!optional && users.Count == 0)) throw new FormatException();
+            return users;
+        }
+        catch (Exception ex) when (ex is JsonException or FormatException)
+        { throw new InvalidOperationException("Configure explicit approved Telegram participants; details suppressed."); }
+    }
 }

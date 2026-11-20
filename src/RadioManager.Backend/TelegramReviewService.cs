@@ -13,8 +13,12 @@ public sealed record TelegramReviewResult(string Outcome, Guid? TopicId = null, 
 // under the same durable writer gate and revision contract used by Web edits/movements.
 public sealed class TelegramReviewService(string connectionString, long botId) : ITelegramReviewService
 {
-    public async Task<TelegramReviewResult> DecideAsync(TelegramReviewAction action,
+    public Task<TelegramReviewResult> DecideAsync(TelegramReviewAction action,
         Func<long, string?> currentUser, CancellationToken ct = default)
+        => DecideAsync(action, (id, _) => Task.FromResult(currentUser(id)), ct);
+
+    public async Task<TelegramReviewResult> DecideAsync(TelegramReviewAction action,
+        Func<long, CancellationToken, Task<string?>> currentUser, CancellationToken ct = default)
     {
         if (action.BotId != botId || action.MessageBotId != botId || action.SenderId <= 0 || action.ChatId == 0 || action.MessageId <= 0 ||
             string.IsNullOrEmpty(action.QueryId) || action.QueryId.Length > 128 || action.QueryId.Any(char.IsControl) ||
@@ -23,7 +27,7 @@ public sealed class TelegramReviewService(string connectionString, long botId) :
         await using var c = new MySqlConnection(connectionString); await c.OpenAsync(ct);
         await using var tx = await c.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
         await EpisodeService.LockCurrent(c, tx, ct);
-        var user = currentUser(action.SenderId); // Re-read at the mutation boundary; unavailable mappings fail closed.
+        var user = await currentUser(action.SenderId, ct); // Re-read at the mutation boundary.
         var hash = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
         { action.SenderId, User = user, action.MessageBotId, action.ChatId, action.MessageId, action.Token, action.Accept })));
         MySqlCommand Command(string sql, params (string Name, object? Value)[] values)

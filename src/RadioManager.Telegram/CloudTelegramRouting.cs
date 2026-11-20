@@ -16,7 +16,7 @@ public sealed partial class CloudTelegramRuntime
             using var document = JsonDocument.Parse(source.Payload); var update = document.RootElement; var message = update.GetProperty("message");
             if (TelegramMessageEligibility.IgnoreGroupMessage(message, BotId, options.Username))
             { await CompleteSourceAsync(source, "ignored-group-message", stop); return "ignored-group-message"; }
-            if (!Authorized(source.SenderId, source.InternalUser)) { await CompleteSourceAsync(source, "routing-unauthorized", stop); return "routing-unauthorized"; }
+            if (!await access.IsCurrentAsync(source.SenderId, source.InternalUser, stop)) { await CompleteSourceAsync(source, "routing-unauthorized", stop); return "routing-unauthorized"; }
             var text = Text(message, "text") ?? Text(message, "caption") ?? "";
             var explicitNews = Explicit(text);
             if (!explicitNews && source.Route is null)
@@ -27,7 +27,7 @@ public sealed partial class CloudTelegramRuntime
                 else
                 {
                     var derived = HasMedia(message) ? await MeaningAsync(source, update, stop) : null;
-                    if (!Authorized(source.SenderId, source.InternalUser)) { await CompleteSourceAsync(source, "routing-unauthorized", stop); return "routing-unauthorized"; }
+                    if (HasMedia(message) && !await access.IsCurrentAsync(source.SenderId, source.InternalUser, stop)) { await CompleteSourceAsync(source, "routing-unauthorized", stop); return "routing-unauthorized"; }
                     if (HasMedia(message) && derived is null || string.IsNullOrWhiteSpace(text) && !HasMedia(message) || text.Length > 16384 ||
                         message.TryGetProperty("forward_origin", out var origin) && origin.GetRawText().Length > 4096) route = "ambiguous";
                     else
@@ -104,6 +104,7 @@ public sealed partial class CloudTelegramRuntime
             { await CompleteSourceAsync(source, "query-uncertain", ct); return "query-uncertain"; }
             var derived = HasMedia(message) ? await MeaningAsync(source, update, ct) : null;
             if (HasMedia(message) && derived is null) throw new TelegramFailure("query-media-unavailable");
+            if (!await access.IsCurrentAsync(source.SenderId, source.InternalUser, ct)) { await CompleteSourceAsync(source, "query-unauthorized", ct); return "query-unauthorized"; }
             source = await ChangeSourceAsync(source, r => r with { ModelWorkStarted = "query" }, ct);
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct); deadline.CancelAfter(TimeSpan.FromSeconds(30));
             RadioQuery request;
@@ -121,7 +122,7 @@ public sealed partial class CloudTelegramRuntime
             source = await ChangeSourceAsync(source, r => r with { QueryRequest = request.ToJson(), ModelWorkStarted = null }, ct);
         }
         await ReleaseMediaAsync(source, ct);
-        if (!Authorized(source.SenderId, source.InternalUser)) { await CompleteSourceAsync(source, "query-unauthorized", ct); return "query-unauthorized"; }
+        if (!await access.IsCurrentAsync(source.SenderId, source.InternalUser, ct)) { await CompleteSourceAsync(source, "query-unauthorized", ct); return "query-unauthorized"; }
         if (source.Answer is null)
         {
             var answer = await queries.AnswerAsync(RadioQuery.Parse(source.QueryRequest!), ct);
@@ -152,7 +153,7 @@ public sealed partial class CloudTelegramRuntime
                 var current = await tx.GetAsync<CloudTelegramSource>(source.Key, token) ?? throw new InvalidDataException("Missing source.");
                 if (current.State != "Working" || current.Owner != source.Owner || current.LeaseUntilUtc is not DateTime until || until <= tx.UtcNowLowerBound) throw new WorkspaceLeaseExpiredException();
                 await tx.FenceAsync(until, token);
-                if (!Authorized(source.SenderId, source.InternalUser)) throw new TelegramFailure("routing-unauthorized", permanent: true);
+                if (!await access.IsCurrentAsync(source.SenderId, source.InternalUser, token)) throw new TelegramFailure("routing-unauthorized", permanent: true);
             },
             async (tx, topic, token) =>
             {

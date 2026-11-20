@@ -10,15 +10,19 @@ public static class CloudTelegramTests
     public static async Task RunAsync(AzureWorkspace workspace, Action<bool, string> check)
     {
         var users = new Dictionary<long, string> { [71] = "editor" };
+        const string webEditor = "cloud-editor@example.test";
+        var teamEditor = new CloudTeamAccessStore(workspace, new([webEditor], users));
+        var teamReader = new CloudTeamAccessStore(workspace, new([], users));
         using var telegram = new TelegramHttp(); using var telegramClient = new HttpClient(telegram);
         using var model = new ModelHttp(); using var modelClient = new HttpClient(model);
         var options = new CloudTelegramOptions(900, "radio_test", "synthetic", () => users);
         using var runtime = new CloudTelegramRuntime(workspace, new CloudTopicService(workspace), new Answers(), options,
             new(new Uri("https://model.invalid/v1/"), "synthetic", "controlled"), telegramTransport: telegramClient,
-            classifierTransport: modelClient, queryTransport: modelClient);
-        async Task Accept(long update, long message, string text, string kind = "private", object? photo = null)
-            => await runtime.AcceptAsync(900, update, JsonSerializer.Serialize(new { update_id = update, message = new { message_id = message,
-                from = new { id = 71, is_bot = false, first_name = "Editor" }, chat = new { id = 71, type = kind }, text, photo } }, new JsonSerializerOptions { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull }), default);
+            classifierTransport: modelClient, queryTransport: modelClient, teamAccess: teamReader);
+        var admission = new CloudTelegramUpdateStore(workspace, 900, "radio_test", teamReader);
+        async Task Accept(long update, long message, string text, string kind = "private", object? photo = null, long sender = 71)
+            => await admission.AcceptAsync(900, update, JsonSerializer.Serialize(new { update_id = update, message = new { message_id = message,
+                from = new { id = sender, is_bot = false, first_name = "Editor" }, chat = new { id = 71, type = kind }, text, photo } }, new JsonSerializerOptions { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull }), default);
         async Task Drain()
         {
             await runtime.DrainAsync();
@@ -136,7 +140,16 @@ public static class CloudTelegramTests
             tx.Set(CloudTelegramRecords.DeliveryKey(900, "revoked"), new CloudTelegramDelivery("revoked", 900, "query", 71, 71, "editor", "denied", null, tx.UtcNow));
             await Task.CompletedTask; return true;
         });
-        users.Clear(); before = telegram.Sends; await Drain(); users[71] = "editor"; await Drain();
+        await Accept(53, 53, "Queued before revocation");
+        await teamEditor.ChangeAsync(webEditor, "telegram", "71", null, grant: false);
+        before = telegram.Sends; modelBefore = model.Calls;
+        await Accept(54, 54, "/add_news revoked sender");
+        await Drain();
+        var revokedSnapshot = await workspace.ReadAsync();
+        check((await revokedSnapshot.GetAsync<CloudTelegramUpdate>("telegram-update:900:" + 53L.ToString("D20")))?.Outcome == "unauthorized-or-unsupported" &&
+            await revokedSnapshot.GetAsync<CloudTelegramUpdate>("telegram-update:900:" + 54L.ToString("D20")) is null && model.Calls == modelBefore,
+            "persisted revocation silently blocks admission and terminalizes accepted work before inference");
+        await teamEditor.ChangeAsync(webEditor, "telegram", "71", "editor", grant: true); await Drain();
         check((await (await workspace.ReadAsync()).GetAsync<CloudTelegramDelivery>(CloudTelegramRecords.DeliveryKey(900, "revoked")))?.State == "Denied" && telegram.Sends == before,
             "revoked sender cannot receive pending output and later reapproval cannot replay denied output");
         // Simulate an interrupted provider process using its exact durable Started marker and an expired source owner.
@@ -167,7 +180,7 @@ public static class CloudTelegramTests
         telegram.FileBytes = png.ToArray();
         using var mediaRuntime = new CloudTelegramRuntime(workspace, new CloudTopicService(workspace), new Answers(), options,
             new(new Uri("https://model.invalid/v1/"), "synthetic", "controlled"), images: new(new(new Uri("https://vision.invalid/v1/"), "synthetic", "vision")),
-            telegramTransport: telegramClient, classifierTransport: modelClient, queryTransport: modelClient, imageTransport: imageTransport);
+            telegramTransport: telegramClient, classifierTransport: modelClient, queryTransport: modelClient, imageTransport: imageTransport, teamAccess: teamReader);
         model.Route = "news"; model.InvalidOnce = true;
         await Accept(21, 21, "A caption", photo: new[] { new { file_id = "valid-png", width = 24, height = 24 } }); await mediaRuntime.DrainAsync();
         var staged = (await (await workspace.ReadAsync()).GetAsync<CloudTelegramMediaRecord>("telegram-media:900:71:21"))!;
@@ -215,6 +228,20 @@ public static class CloudTelegramTests
                 !(await workspace.ReadAsync()).Keys("signal:telegram:" + stoppedSource.Key).Any(),
                 "fresh authorized clarification callbacks cannot resurrect terminal source work: " + state);
         }
+        await teamEditor.ChangeAsync(webEditor, "telegram", "72", "new-editor", grant: true);
+        await Accept(64, 64, "/add_news Newly granted member", sender: 72); await Drain();
+        check((await (await workspace.ReadAsync()).ListAsync<CloudTopicRecord>("topic:")).Any(t => t.SourceUniqueId == "telegram:71:64" && t.Source.Contains("internal user new-editor")),
+            "existing cloud admission and worker publish a newly granted sender with the persisted internal name");
+        model.Route = "news";
+        model.Before = ct => teamEditor.ChangeAsync(webEditor, "telegram", "72", null, grant: false, ct);
+        modelBefore = model.Calls;
+        await Accept(65, 65, "Bridge opens next month", sender: 72); await Drain();
+        model.Before = null;
+        var afterModel = await workspace.ReadAsync();
+        check(model.Calls == modelBefore + 1 &&
+            await afterModel.GetAsync<CloudTelegramOrigin>(CloudTelegramRecords.OriginKey("telegram:71:65")) is null &&
+            !(await afterModel.ListAsync<CloudTopicRecord>("topic:")).Any(t => t.SourceUniqueId == "telegram:71:65"),
+            "persisted revocation during inference prevents Topic and origin publication");
         await RecoveryCoverageAsync(workspace, check);
     }
     private static async Task RecoveryCoverageAsync(AzureWorkspace workspace, Action<bool, string> check)
@@ -376,11 +403,13 @@ public static class CloudTelegramTests
     private sealed class ModelHttp : HttpMessageHandler
     {
         internal int Calls; internal string Route = "news"; internal bool InvalidOnce;
+        internal Func<CancellationToken, Task>? Before;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Calls++; var body = await request.Content!.ReadAsStringAsync(ct);
             var output = body.Contains("TelegramQuery", StringComparison.Ordinal) || body.Contains("Interpret one independent", StringComparison.Ordinal)
                 ? "{\"operation\":\"inbox_count\",\"text\":null}" : JsonSerializer.Serialize(new { route = Route });
+            if (Before is not null) await Before(ct);
             if (InvalidOnce) { InvalidOnce = false; output = "{}"; }
             return Json(new { id = "controlled", @object = "chat.completion", created = 1, model = "controlled", choices = new[] { new { index = 0, message = new { role = "assistant", content = output }, finish_reason = "stop" } } });
         }

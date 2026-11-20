@@ -9,7 +9,7 @@ namespace RadioManager.Telegram;
 // The source lock covers classification, response bookkeeping and creation across duplicate updates.
 // It is not a transaction: TopicService retains the atomic external-delivery uniqueness boundary.
 internal sealed class TelegramRouting(TelegramSettings settings, TelegramApi api, ITelegramClassifier? classifier,
-    Func<IReadOnlyDictionary<long, string>> users, Func<JsonElement, CancellationToken, Task<(string Outcome, string? User, Guid? Topic)>> create, ITelegramQueryInterpreter? queryInterpreter = null, HybridSearchService? retrieval = null, TelegramMedia? media = null)
+    TelegramAccess access, Func<JsonElement, string, CancellationToken, Task<(string Outcome, string? User, Guid? Topic)>> create, ITelegramQueryInterpreter? queryInterpreter = null, HybridSearchService? retrieval = null, TelegramMedia? media = null)
 {
     internal async Task<(string Outcome, string? User, Guid? Topic)> Route(JsonElement update, long sender, string user, CancellationToken stop)
     {
@@ -19,7 +19,7 @@ internal sealed class TelegramRouting(TelegramSettings settings, TelegramApi api
         await session.Execute("INSERT IGNORE INTO TelegramRouting (BotId,ChatId,MessageId,SenderId,InternalUser,Payload,Token) VALUES (@bot,@chat,@id,@sender,@user,@payload,@token)", stop,
             ("sender", sender), ("user", user), ("payload", update.GetRawText()), ("token", Guid.NewGuid().ToString("N")));
         var row = await session.Read(stop);
-        if (row.Sender != sender || row.User != user || users().GetValueOrDefault(sender) != user)
+        if (row.Sender != sender || row.User != user || !await access.IsCurrentAsync(sender, user, stop))
         { if (media is not null) await media.Release(update, stop); return ("routing-unauthorized", user, null); }
         if (row.Topic is not null) return ("persisted", user, row.Topic);
         using var original = JsonDocument.Parse(row.Payload);
@@ -29,7 +29,7 @@ internal sealed class TelegramRouting(TelegramSettings settings, TelegramApi api
             var text = Text(originalMessage, "text") ?? Text(originalMessage, "caption") ?? "";
             var hasMedia = originalMessage.TryGetProperty("photo", out _) || originalMessage.TryGetProperty("voice", out _);
             var derived = hasMedia && media is not null ? await media.Meaning(original.RootElement, stop) : null;
-            if (users().GetValueOrDefault(sender) != user)
+            if (hasMedia && !await access.IsCurrentAsync(sender, user, stop))
             { if (media is not null) await media.Release(original.RootElement, stop); return ("routing-unauthorized", user, null); }
             string route;
             if ((hasMedia && derived is null) || (string.IsNullOrWhiteSpace(text) && !hasMedia) || text.Length > 16384 || (originalMessage.TryGetProperty("forward_origin", out var largeOrigin) && largeOrigin.GetRawText().Length > 4096)) route = "ambiguous";
@@ -48,14 +48,13 @@ internal sealed class TelegramRouting(TelegramSettings settings, TelegramApi api
             await session.Execute("UPDATE TelegramRouting SET Route=@route WHERE BotId=@bot AND ChatId=@chat AND MessageId=@id AND Route IS NULL", stop, ("route", route));
             row = await session.Read(stop);
         }
-        if (users().GetValueOrDefault(sender) != user)
+        if (!await access.IsCurrentAsync(sender, user, stop))
         { if (media is not null) await media.Release(original.RootElement, stop); return ("routing-unauthorized", user, null); }
         if (row.Route == "query") return (await AnswerQuery(session, row, original.RootElement, chat, sender, user, stop), user, null);
         if (row.Decision == "declined") { if (media is not null) await media.Release(original.RootElement, stop); return ("clarification-declined", user, null); }
         if (row.Route == "news" || row.Decision == "confirmed")
         {
-            if (users().GetValueOrDefault(sender) != user) return ("routing-unauthorized", user, null);
-            var result = await create(original.RootElement, stop);
+            var result = await create(original.RootElement, user, stop);
             if (result.Topic is not null) await session.Execute("UPDATE TelegramRouting SET TopicId=@topic WHERE BotId=@bot AND ChatId=@chat AND MessageId=@id", stop, ("topic", result.Topic.ToString()));
             if (result.Topic is not null && media is not null) await media.Release(original.RootElement, stop);
             return result;
@@ -65,10 +64,11 @@ internal sealed class TelegramRouting(TelegramSettings settings, TelegramApi api
         if (row.Created < DateTime.UtcNow.AddHours(-24)) { if (media is not null) await media.Release(original.RootElement, stop); return ("clarification-expired", user, null); }
         if (row.Delivery != "Pending") return ("clarification-" + row.Delivery.ToLowerInvariant(), user, null);
         if (row.RetryAt is not null && row.RetryAt > DateTime.UtcNow) throw new TelegramFailure("clarification-delayed");
-        if (users().GetValueOrDefault(sender) != user) return ("routing-unauthorized", user, null);
         stop.ThrowIfCancellationRequested();
         await session.Execute("UPDATE TelegramRouting SET Delivery='Sending' WHERE BotId=@bot AND ChatId=@chat AND MessageId=@id", stop);
-        var sent = await api.Send(chat, $"Is message {id} a news submission?", stop, row.Token, clarification: true);
+        var sent = await access.IsCurrentAsync(sender, user, stop)
+            ? await api.Send(chat, $"Is message {id} a news submission?", stop, row.Token, clarification: true)
+            : new TelegramSendResult("Unauthorized", "sender-unauthorized");
         using var persist = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         await session.Execute("UPDATE TelegramRouting SET Delivery=@state,Diagnostic=@diagnostic,ResponseMessageId=@response,ResponseChatId=@responseChat,RetryAt=CASE WHEN @delay>0 THEN TIMESTAMPADD(SECOND,@delay,UTC_TIMESTAMP(6)) ELSE NULL END WHERE BotId=@bot AND ChatId=@chat AND MessageId=@id", persist.Token,
             ("state", sent.State), ("diagnostic", sent.Diagnostic), ("response", sent.MessageId), ("responseChat", sent.ChatId), ("delay", sent.DelaySeconds));
@@ -92,6 +92,8 @@ internal sealed class TelegramRouting(TelegramSettings settings, TelegramApi api
             var hasMedia = message.TryGetProperty("photo", out _) || message.TryGetProperty("voice", out _);
             var derived = hasMedia && media is not null ? await media.Meaning(original, stop) : null;
             if (hasMedia && derived is null) throw new TelegramFailure("query-media-unavailable");
+            if (hasMedia && !await access.IsCurrentAsync(sender, user, stop))
+            { if (media is not null) await media.Release(original, stop); return "query-unauthorized"; }
             RadioQuery request;
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop); deadline.CancelAfter(TimeSpan.FromSeconds(30));
             try
@@ -115,7 +117,7 @@ internal sealed class TelegramRouting(TelegramSettings settings, TelegramApi api
         if (query.Delivery != "Pending") return "query-" + query.Delivery.ToLowerInvariant();
         async Task<bool> Authorized()
         {
-            if (users().GetValueOrDefault(sender) == user && source.Sender == sender && source.User == user) return true;
+            if (source.Sender == sender && source.User == user && await access.IsCurrentAsync(sender, user, stop)) return true;
             await session.Execute("UPDATE TelegramQueries SET Delivery='Unauthorized',Diagnostic='sender-unauthorized' WHERE BotId=@bot AND ChatId=@chat AND MessageId=@id",stop);
             return false;
         }
@@ -128,9 +130,9 @@ internal sealed class TelegramRouting(TelegramSettings settings, TelegramApi api
             query = (await Read())!;
         }
         if (query.RetryAt > DateTime.UtcNow) throw new TelegramFailure("query-delayed");
-        if (!await Authorized()) return "query-unauthorized";
         stop.ThrowIfCancellationRequested();
         await session.Execute("UPDATE TelegramQueries SET Delivery='Sending' WHERE BotId=@bot AND ChatId=@chat AND MessageId=@id",stop);
+        if (!await Authorized()) return "query-unauthorized";
         var sent = await api.Send(chat,query.Answer!,stop,timeout:TimeSpan.FromSeconds(5));
         using var persist = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         await session.Execute("UPDATE TelegramQueries SET Delivery=@state,Diagnostic=@diagnostic,ResponseMessageId=@response,ResponseChatId=@responseChat,RetryAt=CASE WHEN @delay>0 THEN TIMESTAMPADD(SECOND,@delay,UTC_TIMESTAMP(6)) ELSE NULL END WHERE BotId=@bot AND ChatId=@chat AND MessageId=@id",persist.Token,
@@ -143,11 +145,17 @@ internal sealed class TelegramRouting(TelegramSettings settings, TelegramApi api
     {
         var data = Text(callback, "data"); var query = Text(callback, "id");
         string outcome = "invalid"; string? user = null; Guid? topic = null;
+        var hasSender = TelegramAccess.TrySender(callback, out var senderId);
         var validQuery = query is { Length: > 0 and <= 128 } && !query.Any(char.IsControl);
         async Task Feedback(string result)
         {
-            if (!validQuery) return;
-            try { await api.Call("answerCallbackQuery", new { callback_query_id = query, text = result == "confirmed" ? "News saved in Raw Input." : result == "declined" ? "Not saved as news." : "Not applied: " + result + ".", show_alert = true, cache_time = 0 }, stop); } catch { }
+            if (!validQuery || !hasSender || result == "unauthorized") return;
+            try
+            {
+                if (await access.UserAsync(senderId, stop) is { } current && (user is null || current == user))
+                    await api.Call("answerCallbackQuery", new { callback_query_id = query, text = result == "confirmed" ? "News saved in Raw Input." : result == "declined" ? "Not saved as news." : "Not applied: " + result + ".", show_alert = true, cache_time = 0 }, stop);
+            }
+            catch { }
         }
         await using var receipts = new MySqlConnection(settings.MySql); await receipts.OpenAsync(stop);
         async Task Receipt(string result)
@@ -168,8 +176,7 @@ internal sealed class TelegramRouting(TelegramSettings settings, TelegramApi api
             if(!r.IsDBNull(1) && r.GetString(1)!="confirmed-pending") { await Feedback("already-handled"); return ("clarification-already-handled",null,null); }
         }
         if (query is { Length: > 0 and <= 128 } && !query.Any(char.IsControl) && data is { Length: 37 } && data.StartsWith("cl:", StringComparison.Ordinal) && data[35] == ':' && data[36] is 'a' or 'r' &&
-            !callback.TryGetProperty("inline_message_id", out _) && !callback.TryGetProperty("game_short_name", out _) && callback.TryGetProperty("from", out var sender) && sender.ValueKind == JsonValueKind.Object &&
-            sender.TryGetProperty("is_bot", out var senderBot) && senderBot.ValueKind == JsonValueKind.False && Number(sender,"id",out var senderId) &&
+            !callback.TryGetProperty("inline_message_id", out _) && !callback.TryGetProperty("game_short_name", out _) && hasSender &&
             callback.TryGetProperty("message",out var report) && report.ValueKind == JsonValueKind.Object && report.TryGetProperty("from",out var author) && Number(author,"id",out var bot) && bot == settings.BotId &&
             author.TryGetProperty("is_bot",out var isBot) && isBot.ValueKind == JsonValueKind.True && Number(report,"message_id",out var response) &&
             report.TryGetProperty("chat",out var chat) && Number(chat,"id",out var chatId))
@@ -185,7 +192,7 @@ internal sealed class TelegramRouting(TelegramSettings settings, TelegramApi api
                 await using (var session = await Session.Open(settings,chatId,id,stop))
                 {
                     var row = await session.Read(stop);
-                    user = users().GetValueOrDefault(senderId);
+                    user = await access.UserAsync(senderId, stop);
                     if (row.Sender != senderId || user != row.User) outcome = "unauthorized";
                     else if (row.Delivery != "Sent" || row.Response != response || row.ResponseChat != chatId || row.Route != "ambiguous" || row.Created < DateTime.UtcNow.AddHours(-24)) outcome = "stale";
                     else if (row.Decision == "declined" || row.Topic is not null) outcome = "already-handled";

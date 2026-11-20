@@ -7,6 +7,7 @@
 @inject ICompositionService Composition
 @inject IProcessingService Processing
 @inject IHybridSearchService Search
+@inject TeamAuthentication TeamAuth
 
 <div class="console" data-interactive="@(interactiveReady ? "true" : "false")">
     <aside class="navigation" aria-label="Workspace navigation">
@@ -27,7 +28,18 @@
                 <button class="nav-row episode historical @(selectedEpisode?.Id == episode.Id && !currentSelected ? "active" : "")" disabled="@NavigationLocked" @onclick="() => OpenHistory(episode.Id)"><ConsoleIcon Name="history" Class="nav-icon" /><span class="nav-copy"><span>@EpisodeName(episode)</span><small title="@episode.Theme">@episode.Theme</small></span></button>
             }
         </div>
-        <section class="settings" aria-label="Settings"><div class="nav-heading"><ConsoleIcon Name="settings" />Settings</div><button aria-expanded="@(contextOpen ? "true" : "false")" @onclick="() => contextOpen = !contextOpen"><ConsoleIcon Name="panel" />@(contextOpen ? "Hide context" : "Show context")</button></section>
+        <section class="settings" aria-label="Settings">
+            <div class="nav-heading"><ConsoleIcon Name="settings" />Settings</div>
+            @if (Dirty || EpisodeDirty || saving)
+            {
+                <button disabled title="Save or discard your changes before opening Team access"><ConsoleIcon Name="user" />Team access</button>
+            }
+            else
+            {
+                <a href="/settings/team-access" data-enhance-nav="false"><ConsoleIcon Name="user" />Team access</a>
+            }
+            <button aria-expanded="@(contextOpen ? "true" : "false")" @onclick="() => contextOpen = !contextOpen"><ConsoleIcon Name="panel" />@(contextOpen ? "Hide context" : "Show context")</button>
+        </section>
     </aside>
     <main class="workspace">
         <header class="topbar">
@@ -171,6 +183,16 @@
 </div>
 
 @code {
+    [CascadingParameter] private Task<AuthenticationState> AuthState { get; set; } = default!;
+
+    private async Task<bool> CanWrite()
+    {
+        // An already-open circuit may not have reached its periodic revalidation yet.
+        if (await TeamAuth.IsApprovedAsync((await AuthState).User)) return true;
+        message = "Your web access could not be confirmed. This change was not saved.";
+        return false;
+    }
+
     private const int SearchPageSize = 25;
     private string searchQuery = "", submittedQuery = "", searchError = "";
     private bool searchVisible, searchLoading;
@@ -306,7 +328,7 @@
     {
         if (NavigationLocked || !currentSelected || selectedEpisode is not null) return;
         saving = true;
-        try { var created = await Episodes.CreateCurrentAsync(current.Generation); if (!created.Created) throw new EpisodeConflictException(); saving = false; await Load(null, null, true); message = "Empty episode created."; }
+        try { if (!await CanWrite()) return; var created = await Episodes.CreateCurrentAsync(current.Generation); if (!created.Created) throw new EpisodeConflictException(); saving = false; await Load(null, null, true); message = "Empty episode created."; }
         catch (EpisodeConflictException) { message = "The current episode changed elsewhere. Refresh before trying again."; }
         catch { message = "Creation could not be confirmed. Refresh to check the result."; }
         finally { saving = false; }
@@ -319,6 +341,7 @@
         saving = true; message = "";
         try
         {
+            if (!await CanWrite()) return;
             Episode result;
             if (observed is null)
             {
@@ -342,7 +365,7 @@
         if (index < 0 || target < 0 || target >= ids.Length) return;
         (ids[index], ids[target]) = (ids[target], ids[index]);
         var selectedId = selected?.Id; var observed = selectedEpisode; saving = true;
-        try { await Composition.ReorderAsync(observed, ids); saving = false; await Load(null, observed.Id, currentSelected); if (selectedId is Guid sid && feed.Any(t => t.Id == sid)) await Select(sid); if (message == "") message = "Order saved."; }
+        try { if (!await CanWrite()) return; await Composition.ReorderAsync(observed, ids); saving = false; await Load(null, observed.Id, currentSelected); if (selectedId is Guid sid && feed.Any(t => t.Id == sid)) await Select(sid); if (message == "") message = "Order saved."; }
         catch (EpisodeConflictException) { message = "The episode changed elsewhere. Refresh before reordering."; }
         catch { message = "Reordering could not be confirmed. Refresh to check the result."; }
         finally { saving = false; }
@@ -351,7 +374,7 @@
     {
         if (NavigationLocked || selectedEpisode is null) return;
         var observed = selectedEpisode; var selectedId = selected?.Id; saving = true;
-        try { await Composition.RemoveToInboxAsync(item.Id, item.Revision, observed.Revision); saving = false; await Load(null, observed.Id, currentSelected); if (selectedId is Guid sid && feed.Any(t => t.Id == sid)) await Select(sid); if (message == "") message = "Topic moved to Inbox."; }
+        try { if (!await CanWrite()) return; await Composition.RemoveToInboxAsync(item.Id, item.Revision, observed.Revision); saving = false; await Load(null, observed.Id, currentSelected); if (selectedId is Guid sid && feed.Any(t => t.Id == sid)) await Select(sid); if (message == "") message = "Topic moved to Inbox."; }
         catch (Exception ex) when (ex is EpisodeConflictException or EditorialConflictException or KeyNotFoundException) { message = "The topic or episode changed elsewhere. Refresh before trying again."; }
         catch { message = "Removal could not be confirmed. Refresh to check the result."; }
         finally { saving = false; }
@@ -382,6 +405,7 @@
         saving = true; message = "";
         try
         {
+            if (!await CanWrite()) return;
             var result = await operation(observed, SourceRevision(observed));
             saving = false;
             if (result.Location.Folder is SystemFolder targetFolder) await Load(targetFolder, null, false);
@@ -407,9 +431,11 @@
         if (ReadOnly || selected is null || !Dirty) return;
         saving = true; message = "";
         var observed = selected;
+        var draft = new EditTopic(observed.Revision, original, title == "" && observed.Title is null ? null : title, final);
         try
         {
-            var result = await Topics.SaveAsync(observed.Id, new(observed.Revision, original, title == "" && observed.Title is null ? null : title, final));
+            if (!await CanWrite()) return;
+            var result = await Topics.SaveAsync(observed.Id, draft);
             selected = result; CopyFields(); feed = feed.Select(t => t.Id == result.Id ? result : t).ToArray(); message = "Saved. Manual edits do not start AI processing.";
         }
         catch (EditorialConflictException) { message = "This topic changed elsewhere. Your unsaved text is kept here. Copy it if needed, then discard and refresh before saving again."; }

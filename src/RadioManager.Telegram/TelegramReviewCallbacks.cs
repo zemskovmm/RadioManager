@@ -4,7 +4,7 @@ using RadioManager.Backend;
 namespace RadioManager.Telegram;
 
 internal sealed class TelegramReviewCallbacks(TelegramSettings settings, TelegramApi api,
-    Func<IReadOnlyDictionary<long, string>> currentUsers, Action<string>? diagnostic)
+    TelegramAccess access, Action<string>? diagnostic)
 {
     internal async Task<(string Outcome, string? User, Guid? Topic)> Handle(JsonElement callback, CancellationToken stop)
     {
@@ -13,17 +13,18 @@ internal sealed class TelegramReviewCallbacks(TelegramSettings settings, Telegra
         var result = new TelegramReviewResult("invalid");
         var query = Text(callback, "id");
         var data = Text(callback, "data");
+        var hasSender = TelegramAccess.TrySender(callback, out var sender);
         long chat = 0, message = 0;
         if (query is { Length: > 0 and <= 128 } && !query.Any(char.IsControl) &&
             data is { Length: 37 } && data.StartsWith("rv:", StringComparison.Ordinal) && data[35] == ':' && data[36] is 'a' or 'r' &&
-            !callback.TryGetProperty("game_short_name", out _) && callback.TryGetProperty("from", out var from) && Number(from, "id", out var sender) && Is(from, "is_bot", JsonValueKind.False) &&
+            !callback.TryGetProperty("game_short_name", out _) && hasSender &&
             callback.TryGetProperty("message", out var report) && report.ValueKind == JsonValueKind.Object && !callback.TryGetProperty("inline_message_id", out _) &&
             report.TryGetProperty("from", out var author) && Number(author, "id", out var bot) && Is(author, "is_bot", JsonValueKind.True) &&
             Number(report, "message_id", out message) && report.TryGetProperty("chat", out var target) && Number(target, "id", out chat))
         {
             result = await new TelegramReviewService(settings.MySql, settings.BotId).DecideAsync(
                 new(settings.BotId, query, sender, bot, chat, message, data.Substring(3, 32), data[36] == 'a'),
-                identity => { var users = currentUsers(); user = users.GetValueOrDefault(identity); return user; }, stop);
+                async (identity, ct) => user = await access.UserAsync(identity, ct), stop);
         }
         // Never let Telegram response/markup failures roll back or replay an editorial decision.
         // A non-success always uses an explicit alert, even if stale controls could not be removed.
@@ -33,14 +34,21 @@ internal sealed class TelegramReviewCallbacks(TelegramSettings settings, Telegra
             "rejected" => "Moved to Duplicates.",
             "already-handled" => "This decision was already applied. Refresh the Topic for its current location.",
             "stale" => "Not applied: this Review report is out of date. Open the current Topic.",
-            "unauthorized" => "Not applied: your Telegram identity is not currently approved.",
             _ => "Not applied: invalid or unavailable Review controls. Open the current Topic."
         };
-        if (query is { Length: > 0 and <= 128 } && !query.Any(char.IsControl))
-            try { await api.Call("answerCallbackQuery", new { callback_query_id = query, text = feedback, show_alert = true, cache_time = 0 }, stop); }
+        if (hasSender && result.Outcome != "unauthorized" && query is { Length: > 0 and <= 128 } && !query.Any(char.IsControl))
+            try
+            {
+                if (await access.UserAsync(sender, stop) is { } current && (user is null || current == user))
+                    await api.Call("answerCallbackQuery", new { callback_query_id = query, text = feedback, show_alert = true, cache_time = 0 }, stop);
+            }
             catch { diagnostic?.Invoke("callback-response-failed"); }
-        if (result.ClearControls)
-            try { await api.Call("editMessageReplyMarkup", new { chat_id = chat, message_id = message, reply_markup = new { inline_keyboard = Array.Empty<object>() } }, stop); }
+        if (result.ClearControls && user is not null)
+            try
+            {
+                if (await access.IsCurrentAsync(sender, user, stop))
+                    await api.Call("editMessageReplyMarkup", new { chat_id = chat, message_id = message, reply_markup = new { inline_keyboard = Array.Empty<object>() } }, stop);
+            }
             catch { diagnostic?.Invoke("callback-controls-failed"); }
         return ("review-" + result.Outcome, user, result.TopicId);
     }

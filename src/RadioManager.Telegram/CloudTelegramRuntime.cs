@@ -28,6 +28,7 @@ public sealed partial class CloudTelegramRuntime : ITelegramUpdateAcceptor, IDis
     private readonly ITopicService topics;
     private readonly IRadioQueryService queries;
     private readonly CloudTelegramOptions options;
+    private readonly TelegramAccess access;
     private readonly CloudTelegramUpdateStore admission;
     private readonly CloudTelegramApi api;
     private readonly TelegramClassifier classifier;
@@ -38,11 +39,12 @@ public sealed partial class CloudTelegramRuntime : ITelegramUpdateAcceptor, IDis
     public CloudTelegramRuntime(AzureWorkspace workspace, ITopicService topics, IRadioQueryService queries, CloudTelegramOptions options,
         PreparationModelOptions model, PreparationModelOptions? queryModel = null, ImagePreparationOptions? images = null, VoicePreparationOptions? speech = null,
         HttpClient? telegramTransport = null, HttpClient? classifierTransport = null, HttpClient? queryTransport = null,
-        HttpClient? imageTransport = null, HttpClient? speechTransport = null)
+        HttpClient? imageTransport = null, HttpClient? speechTransport = null, ITeamAccessStore? teamAccess = null)
     {
         if (options.BotId <= 0 || string.IsNullOrWhiteSpace(options.Username) || string.IsNullOrWhiteSpace(options.Token)) throw new ArgumentException("Configure verified Telegram identity.");
         this.workspace = workspace; this.topics = topics; this.queries = queries; this.options = options;
-        admission = new(workspace, options.BotId, options.Username, options.CurrentApproved);
+        access = teamAccess is null ? new(options.CurrentApproved) : new(teamAccess);
+        admission = new(workspace, options.BotId, options.Username, access);
         api = new(options.Token, telegramTransport); classifier = new(model, classifierTransport);
         queryInterpreter = new(queryModel ?? model, queryTransport); media = new(images, speech, imageTransport, speechTransport);
         hasMediaUnderstanding = images is not null || speech is not null;
@@ -52,7 +54,7 @@ public sealed partial class CloudTelegramRuntime : ITelegramUpdateAcceptor, IDis
     private string SourcePrefix => "telegram-source:" + BotId + ":";
     private string SendPrefix => "telegram-send:" + BotId + ":";
     private string SourceKey(long chat, long message) => SourcePrefix + chat + ":" + message;
-    private bool Authorized(long sender, string user) => options.CurrentApproved().GetValueOrDefault(sender) == user;
+
     private static string? Text(JsonElement e, string key) => e.ValueKind == JsonValueKind.Object && e.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
     private static bool Number(JsonElement e, string key, out long n) { n = 0; return e.ValueKind == JsonValueKind.Object && e.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out n); }
     private static bool Is(JsonElement e, string key, JsonValueKind kind) => e.ValueKind == JsonValueKind.Object && e.TryGetProperty(key, out var v) && v.ValueKind == kind;
@@ -137,11 +139,11 @@ public sealed partial class CloudTelegramRuntime : ITelegramUpdateAcceptor, IDis
     private async Task<string?> HandleAsync(JsonElement update, CancellationToken ct)
     {
         if (update.TryGetProperty("callback_query", out var callback)) return await CallbackAsync(callback, ct);
-        if (!update.TryGetProperty("message", out var message) || !CloudTelegramUpdateStore.Authorized(message, options.CurrentApproved())) return "unauthorized-or-unsupported";
+        if (!update.TryGetProperty("message", out var message) || !TelegramAccess.TrySender(message, out var sender)) return "unauthorized-or-unsupported";
         if (TelegramMessageEligibility.IgnoreGroupMessage(message, BotId, options.Username)) return "ignored-group-message";
         if (!message.TryGetProperty("chat", out var chat) || !Number(chat, "id", out var chatId) || !Number(message, "message_id", out var messageId) || messageId <= 0) return "unsupported-update";
-        var sender = message.GetProperty("from").GetProperty("id").GetInt64(); var user = options.CurrentApproved().GetValueOrDefault(sender);
-        if (string.IsNullOrWhiteSpace(user)) return "unauthorized-or-unsupported";
+        var user = await access.UserAsync(sender, ct);
+        if (user is null) return "unauthorized-or-unsupported";
         var text = Text(message, "text") ?? Text(message, "caption") ?? "";
         if (!Explicit(text) && (text.StartsWith('/') || text.Length == 0 && !HasMedia(message))) return "unsupported-input";
         var source = await ClaimSourceAsync(update, chatId, messageId, sender, user, ct);
@@ -159,7 +161,7 @@ public sealed partial class CloudTelegramRuntime : ITelegramUpdateAcceptor, IDis
             if (row.State is "Done" or "Denied" or "Uncertain") return row;
             // Active owners cannot be displaced, including by a callback or authorization change.
             if (row.State == "Working" && row.LeaseUntilUtc > tx.UtcNowLowerBound) return null;
-            if (!Authorized(sender, user))
+            if (!await access.IsCurrentAsync(sender, user, token))
             {
                 row = row with { State = "Denied", Outcome = "routing-unauthorized", Owner = null, LeaseUntilUtc = null, RetryAtUtc = null };
                 tx.Set(key, row); CloudTelegramRecovery.SignalSource(tx, row); return row;

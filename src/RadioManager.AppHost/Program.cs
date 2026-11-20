@@ -49,7 +49,7 @@ try
     var modelKey = (workerEnabled || telegramEnabled) ? Need("MODEL_KEY") : null;
     var deployment = (workerEnabled || telegramEnabled) ? Need("MODEL_DEPLOYMENT") : null;
     var token = telegramEnabled ? Need("TELEGRAM_TOKEN") : null;
-    var users = telegramEnabled ? Need("TELEGRAM_USERS") : null;
+    var users = telegramEnabled ? Need("TELEGRAM_USERS") : Environment.GetEnvironmentVariable("RM_HOST_TELEGRAM_USERS");
 
     // Project processes inherit the AppHost environment. Remove private input and
     // direct component settings before Aspire starts, then map only what each needs.
@@ -72,6 +72,7 @@ try
     foreach (var setting in vectorSettings.Where(pair => !string.IsNullOrEmpty(pair.Value)))
         web.WithEnvironment("RADIOMANAGER_VECTOR_" + setting.Key, setting.Value!);
     if (!string.IsNullOrEmpty(certificatePassword)) web.WithEnvironment("ASPNETCORE_Kestrel__Certificates__Default__Password", certificatePassword);
+    if (!string.IsNullOrWhiteSpace(users)) web.WithEnvironment("RADIOMANAGER_TELEGRAM_USERS", users);
     for (var i = 0; i < emails.Length; i++) web.WithEnvironment("Google__ApprovedEmails__" + i, emails[i]);
     if (workerEnabled)
     {

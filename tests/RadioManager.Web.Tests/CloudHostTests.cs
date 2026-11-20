@@ -150,6 +150,33 @@ internal static class CloudHostTests
                     && (await (await workspace.ReadAsync()).ListAsync<CloudTelegramUpdate>("telegram-update:")).Count == 1, "duplicate webhook identity retains one durable update");
                 Check((await Send(webhook, HttpMethod.Post, new StringContent("{}"), authenticated: false, secret: webhookSecret)).StatusCode == HttpStatusCode.BadRequest, "malformed webhook is not accepted");
                 Check((await Send(webhook, HttpMethod.Post, new ByteArrayContent(new byte[TelegramWebhookAcceptance.MaxBodyBytes + 1]), authenticated: false, secret: webhookSecret)).StatusCode == HttpStatusCode.RequestEntityTooLarge, "webhook body is capped");
+                const string teamPath = "/settings/team-access";
+                var teamPage = await Send(teamPath);
+                var teamMarkup = await teamPage.Content.ReadAsStringAsync();
+                var teamToken = WebUtility.HtmlDecode(Regex.Match(teamMarkup, "name=\"__RequestVerificationToken\" value=\"([^\"]+)\"").Groups[1].Value);
+                Check(teamPage.StatusCode == HttpStatusCode.OK && teamToken.Length > 0 && teamMarkup.Contains("User ID 42"), "cloud settings list seeded Telegram access and supply antiforgery");
+                async Task EditTelegram(string operation, string id, string? name = null)
+                {
+                    var form = new Dictionary<string, string>
+                    {
+                        ["__RequestVerificationToken"] = teamToken, ["channel"] = "telegram", ["operation"] = operation, ["identifier"] = id
+                    };
+                    if (name is not null) form["internalName"] = name;
+                    using var result = await Send(teamPath, HttpMethod.Post, new FormUrlEncodedContent(form));
+                    Check(result.StatusCode == HttpStatusCode.Redirect && result.Headers.Location?.OriginalString == teamPath + "?updated=1",
+                        "approved web member can " + operation + " Telegram access through real cloud settings POST");
+                }
+                var newSender = payload.Replace("\"update_id\":17", "\"update_id\":18").Replace(":42", ":43");
+                var removedSender = payload.Replace("\"update_id\":17", "\"update_id\":19");
+                async Task Deliver(string json) => Check((await Send(webhook, HttpMethod.Post, new StringContent(json), authenticated: false, secret: webhookSecret)).StatusCode == HttpStatusCode.OK, "configured webhook safely acknowledges delivery");
+                await Deliver(newSender);
+                Check((await (await workspace.ReadAsync()).ListAsync<CloudTelegramUpdate>("telegram-update:")).Count == 1, "unknown Telegram sender commits nothing");
+                await EditTelegram("grant", "43", "new-presenter");
+                await Deliver(newSender);
+                Check((await (await workspace.ReadAsync()).ListAsync<CloudTelegramUpdate>("telegram-update:")).Any(u => u.UpdateId == 18), "settings grant allows the next delivery without restart");
+                await EditTelegram("revoke", "42");
+                await Deliver(removedSender);
+                Check(!(await (await workspace.ReadAsync()).ListAsync<CloudTelegramUpdate>("telegram-update:")).Any(u => u.UpdateId == 19), "settings revocation blocks the next delivery without restart");
                 Check((await keyBlob.ExistsAsync()).Value && (await keyBlob.DownloadContentAsync()).Value.Content.ToString().Contains("<key"), "official DataProtection extension persisted real Blob key ring");
             }
             // First host is disposed; no shared in-memory DataProtection provider can reopen this cookie.
@@ -160,6 +187,14 @@ internal static class CloudHostTests
                 using var response = await client.SendAsync(request); var html = await response.Content.ReadAsStringAsync();
                 Check(response.StatusCode == HttpStatusCode.OK && html.Contains("Cloud Presenter"), "fresh host reopens real Google cookie using durable Blob key ring");
                 if (response.Headers.TryGetValues("Set-Cookie", out var values)) foreach (var cookie in values) cookies.SetCookies(new Uri(origin), cookie);
+                using (var teamRequest = Request("/settings/team-access"))
+                {
+                    teamRequest.Headers.TryAddWithoutValidation("Cookie", cookies.GetCookieHeader(new Uri(origin)));
+                    using var team = await client.SendAsync(teamRequest);
+                    var markup = await team.Content.ReadAsStringAsync();
+                    Check(team.StatusCode == HttpStatusCode.OK && markup.Contains("new-presenter") && !markup.Contains("User ID 42"),
+                        "fresh host lists persisted grants and revocations, not just bootstrap configuration");
+                }
                 var csrf = WebUtility.HtmlDecode(Regex.Match(html, "name=\"__RequestVerificationToken\" value=\"([^\"]+)\"").Groups[1].Value);
                 using var signout = Request("/auth/sign-out", HttpMethod.Post, new FormUrlEncodedContent(new Dictionary<string, string> { ["__RequestVerificationToken"] = csrf }));
                 signout.Headers.TryAddWithoutValidation("Cookie", cookies.GetCookieHeader(new Uri(origin)));

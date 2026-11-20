@@ -61,7 +61,10 @@ public static class CloudTelegramIntakeCommit
 public sealed class CloudTelegramReviewService(AzureWorkspace workspace, long botId) : ITelegramReviewService
 {
     private sealed record Receipt(string Hash, string Outcome, Guid? TopicId);
-    public async Task<TelegramReviewResult> DecideAsync(TelegramReviewAction action, Func<long, string?> currentUser, CancellationToken ct = default)
+    public Task<TelegramReviewResult> DecideAsync(TelegramReviewAction action, Func<long, string?> currentUser, CancellationToken ct = default)
+        => DecideAsync(action, (id, _) => Task.FromResult(currentUser(id)), ct);
+
+    public async Task<TelegramReviewResult> DecideAsync(TelegramReviewAction action, Func<long, CancellationToken, Task<string?>> currentUser, CancellationToken ct = default)
     {
         if (action.BotId != botId || action.MessageBotId != botId || action.SenderId <= 0 || action.ChatId == 0 || action.MessageId <= 0 ||
             string.IsNullOrEmpty(action.QueryId) || action.QueryId.Length > 128 || action.QueryId.Any(char.IsControl) ||
@@ -72,12 +75,12 @@ public sealed class CloudTelegramReviewService(AzureWorkspace workspace, long bo
         // immutable snapshot, then revalidate only its exact current dependencies under the lease.
         var snapshot = await workspace.ReadAsync(ct);
         CloudCompletionRecord? observed = null;
-        if (!string.IsNullOrWhiteSpace(currentUser(action.SenderId)) && await snapshot.GetAsync<Receipt>(key, ct) is null)
+        if (!string.IsNullOrWhiteSpace(await currentUser(action.SenderId, ct)) && await snapshot.GetAsync<Receipt>(key, ct) is null)
             observed = (await snapshot.ListAsync<CloudCompletionRecord>("completion:", ct))
                 .SingleOrDefault(c => c.ReviewToken == action.Token && c.FinalFolder == SystemFolder.Review && c.SourceUniqueId is not null);
         return await workspace.MutateAsync(async (tx, token) =>
         {
-            var user = currentUser(action.SenderId);
+            var user = await currentUser(action.SenderId, token);
             var hash = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
             { action.SenderId, User = user, action.MessageBotId, action.ChatId, action.MessageId, action.Token, action.Accept })));
             var previous = await tx.GetAsync<Receipt>(key, token);

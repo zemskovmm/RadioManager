@@ -262,6 +262,15 @@ public static class CloudMigration
             long stagedBytes = 0; long stagedRows = 0;
             foreach (var table in tables)
             {
+                if (table == "TeamAccessState")
+                {
+                    // An editorial transfer is not an authorization import. Refuse
+                    // cutover rather than leak decisions or resurrect revoked seeds.
+                    await using var access = new MySqlCommand("SELECT EXISTS (SELECT 1 FROM TeamAccessState)", connection, tx);
+                    if (Convert.ToInt32(await access.ExecuteScalarAsync(ct)) != 0)
+                        throw new InvalidOperationException("Team access must be reconciled separately before the workspace can be migrated.");
+                    // Keep the empty table's schema in the snapshot for VerifySchema.
+                }
                 var file = WorkspaceArchive.PrivateTemporaryFile(); long count = 0;
                 try
                 {

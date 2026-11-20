@@ -20,7 +20,12 @@ var suite = args.SingleOrDefault() ?? "all";
     ("processing", CloudProcessingTests.RunAsync), ("search", CloudSearchTests.RunAsync),
     ("telegram", CloudTelegramTests.RunAsync), ("review", CloudReviewLeaseTests.RunAsync), ("runtime", CloudRuntimeTests.RunAsync),
     ("backup", CloudBackupTests.RunAsync), ("telegram-migration", TelegramMigrationTests.RunAsync),
-    ("maintenance", CloudMaintenanceTests.RunAsync)
+    ("maintenance", CloudMaintenanceTests.RunAsync), ("team-access", async (workspace, check) =>
+    {
+        var restoreTarget = Workspace("team-access-restored");
+        await restoreTarget.InitializeAsync();
+        await CloudTeamAccessTests.RunAsync(workspace, restoreTarget, check);
+    })
 ];
 if (suite is not ("all" or "foundation") && !suites.Any(s => s.Name == suite))
     throw new ArgumentException("Unknown Storage test suite.");

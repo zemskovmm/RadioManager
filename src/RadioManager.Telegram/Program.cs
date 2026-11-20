@@ -22,7 +22,9 @@ try
     using var media = new SubmissionMedia(image, voice);
     using var vectors = VectorServices.OptionalFromEnvironment();
     using var api = new TelegramApi(settings.Token);
-    try { await new TelegramIntake(settings, api, new TopicService(settings.MySql, store), code => Console.Error.WriteLine("Telegram intake: " + code), () => TelegramSettings.ReadUsers(Environment.GetEnvironmentVariable("RADIOMANAGER_TELEGRAM_USERS") ?? ""), classifier, queryInterpreter, vectors?.Retrieval(settings.MySql), media).Run(stop.Token); }
+    var teamAccess = new SqlTeamAccessStore(settings.MySql, new([], new(settings.Approved)));
+    try { await new TelegramIntake(settings, api, new TopicService(settings.MySql, store), code => Console.Error.WriteLine("Telegram intake: " + code),
+        classifier: classifier, queryInterpreter: queryInterpreter, retrieval: vectors?.Retrieval(settings.MySql), mediaUnderstanding: media, teamAccess: teamAccess).Run(stop.Token); }
     catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
 }
 catch

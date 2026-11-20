@@ -76,7 +76,9 @@ dotnet build src/RadioManager.Web --no-restore
 dotnet run --project src/RadioManager.Web --no-build
 ```
 
-Open the configured HTTPS origin; it redirects to Google sign-in. Unapproved or malformed Google identities receive the generic access-denied page, with no application data. The navigation profile's POST sign-out requires its rendered antiforgery token. Return destinations are restricted to local application paths. Approval changes require restarting the host; the new list also validates existing cookies.
+Open the configured HTTPS origin; it redirects to Google sign-in. Unapproved or malformed Google identities receive the generic access-denied page, with no application data. The navigation profile's POST sign-out requires its rendered antiforgery token. Return destinations are restricted to local application paths.
+
+**Settings → Team access:** Any approved web user can add or remove a Google email for web access or a numeric Telegram user ID and short internal name for bot access. To authorize someone for both, add both entries. A Telegram username or group chat ID is not a user ID. A newly approved web member can manage the lists just like any other member; at least one web member must remain. Changes made here do not require a restart or an edit to Azure secrets. Google OAuth client and consent-screen settings are still managed separately in Google Cloud.
 
 Offline verification exercises the actual configured Google handler, protected OAuth state/correlation, authenticated user-info mapping, approved/rejected identities, real cookie issuance, safe return paths, antiforgery sign-out and the actual Blazor negotiation boundary:
 

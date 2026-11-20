@@ -1,0 +1,92 @@
+@using RadioManager.Backend
+@using RadioManager.Web
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Team access · Radio Manager</title>
+    <link rel="stylesheet" href="/console.css" />
+</head>
+<body>
+<main class="team-access">
+    <nav aria-label="Settings navigation"><a href="/">← Back to workspace</a> <span>Settings</span></nav>
+    <h1>Team access</h1>
+    <p>Web and Telegram access are managed independently. Anyone with web access can make changes here.</p>
+    @if (Error is not null) { <p class="team-feedback team-error" role="alert">@Error</p> }
+    else if (Changed) { <p class="team-feedback" role="status">Team access updated.</p> }
+
+    <div class="team-panels">
+        <section class="team-panel" aria-labelledby="web-access">
+            <h2 id="web-access">Web access</h2>
+            <p>Only approved accounts with a verified Google email can sign in. At least one web member must remain.</p>
+            <ul class="team-members" aria-label="Approved Google emails">
+                @foreach (var email in Access.Emails.Order(StringComparer.OrdinalIgnoreCase))
+                {
+                    <li>
+                        <span>@email @if (string.Equals(email, Actor, StringComparison.OrdinalIgnoreCase)) { <small>Current account</small> }</span>
+                        <form method="post" action="@TeamAccessEndpoints.Path">
+                            @FormFields("web", "revoke")
+                            <input type="hidden" name="identifier" value="@email" />
+                            <button type="submit" aria-label="Revoke web access for @email" disabled="@(Access.Emails.Length == 1)">Revoke</button>
+                        </form>
+                    </li>
+                }
+            </ul>
+            <form class="team-grant" method="post" action="@TeamAccessEndpoints.Path">
+                @FormFields("web", "grant")
+                <label for="google-email">Google email</label>
+                <input id="google-email" name="identifier" type="email" maxlength="254" placeholder="member@example.com" required />
+                <button type="submit">Grant web access</button>
+            </form>
+        </section>
+        <section class="team-panel" aria-labelledby="telegram-access">
+            <h2 id="telegram-access">Telegram access</h2>
+            <p>Approve a numeric Telegram user ID and give it an internal name.</p>
+            @if (Access.TelegramUsers.Count == 0) { <p>No Telegram users have access.</p> }
+            else
+            {
+                <ul class="team-members" aria-label="Approved Telegram users">
+                    @foreach (var user in Access.TelegramUsers.OrderBy(u => u.Key))
+                    {
+                        var id = user.Key.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                        <li>
+                            <span>@user.Value <small>User ID @id</small></span>
+                            <form method="post" action="@TeamAccessEndpoints.Path">
+                                @FormFields("telegram", "revoke")
+                                <input type="hidden" name="identifier" value="@id" />
+                                <button type="submit" aria-label="Revoke Telegram access for @user.Value (ID @id)">Revoke</button>
+                            </form>
+                        </li>
+                    }
+                </ul>
+            }
+            <form class="team-grant" method="post" action="@TeamAccessEndpoints.Path">
+                @FormFields("telegram", "grant")
+                <label for="telegram-id">Telegram user ID</label>
+                <input id="telegram-id" name="identifier" inputmode="numeric" pattern="[0-9]+" maxlength="19" required />
+                <label for="telegram-name">Internal name</label>
+                <input id="telegram-name" name="internalName" aria-describedby="telegram-name-hint" maxlength="128" required />
+                <small id="telegram-name-hint">Start with a letter or digit. Dots, underscores, &#64; signs and hyphens are also allowed.</small>
+                <button type="submit">Grant Telegram access</button>
+            </form>
+        </section>
+    </div>
+</main>
+</body>
+</html>
+
+@code {
+    [Parameter, EditorRequired] public TeamAccess Access { get; set; } = default!;
+    [Parameter, EditorRequired] public string Actor { get; set; } = "";
+    [Parameter, EditorRequired] public string TokenName { get; set; } = "";
+    [Parameter, EditorRequired] public string Token { get; set; } = "";
+    [Parameter] public bool Changed { get; set; }
+    [Parameter] public string? Error { get; set; }
+
+    private RenderFragment FormFields(string channel, string operation) => @<text>
+        <input type="hidden" name="@TokenName" value="@Token" />
+        <input type="hidden" name="channel" value="@channel" />
+        <input type="hidden" name="operation" value="@operation" />
+    </text>;
+}

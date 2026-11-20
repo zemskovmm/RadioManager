@@ -20,7 +20,7 @@ public sealed partial class CloudTelegramRuntime
         var row = await tx.GetAsync<CloudTelegramSource>(source.Key, ct);
         if (row is not { State: "Working" } || row.Owner != source.Owner || row.LeaseUntilUtc is not DateTime until || until <= tx.UtcNowLowerBound) throw new WorkspaceLeaseExpiredException();
         await tx.FenceAsync(until, ct);
-        if (!Authorized(source.SenderId, source.InternalUser)) throw new TelegramFailure("routing-unauthorized", permanent: true);
+        if (!await access.IsCurrentAsync(source.SenderId, source.InternalUser, ct)) throw new TelegramFailure("routing-unauthorized", permanent: true);
     }
     private async Task<CloudTelegramMediaRecord> StageAsync(CloudTelegramSource source, JsonElement update, CancellationToken ct)
     {
