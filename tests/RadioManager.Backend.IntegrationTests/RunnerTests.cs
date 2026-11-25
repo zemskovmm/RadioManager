@@ -41,7 +41,8 @@ static class RunnerTests
             var topics = new TopicService(cs, new ManagedAttachmentStore(root));
             var processing = new ProcessingService(cs);
             var composition = new CompositionService(cs);
-            async Task<Topic> New(string final = "") => (await topics.CreateAsync(new(Guid.NewGuid().ToString("N"), null, final, "controlled source"))).Topic;
+            var dispatch = 0;
+            async Task<Topic> New(string final = "") => (await topics.CreateAsync(new($"Flock {Interlocked.Increment(ref dispatch)} reaches Alder Fen.", null, final, "controlled source"))).Topic;
             async Task MoveAway(Topic t) { var current = (await topics.GetAsync(t.Id))!; await composition.MoveToFolderAsync(t.Id, current.Revision, SystemFolder.Inbox); }
             async Task<long> Count(string table) => Convert.ToInt64(await new MySqlCommand("SELECT COUNT(*) FROM " + table, sql).ExecuteScalarAsync());
 

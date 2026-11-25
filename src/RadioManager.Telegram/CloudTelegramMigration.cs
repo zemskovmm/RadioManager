@@ -39,7 +39,8 @@ public sealed class CloudTelegramMigration : ICloudMySqlOperationalConverter
         private static readonly HashSet<string> Tables = new(StringComparer.Ordinal)
         {
             "TelegramPollState", "TelegramUpdates", "TelegramOrigins", "TelegramCompletionDelivery", "TelegramNotificationState",
-            "TelegramReviewActions", "TelegramRouting", "TelegramClarificationActions", "TelegramQueries", "TelegramRoutingMedia"
+            "TelegramReviewActions", "TelegramRouting", "TelegramClarificationActions", "TelegramQueries", "TelegramRoutingMedia",
+            "TelegramSubmissionReceipts"
         };
         private readonly Dictionary<Identity, CloudLegacyRow> routing = [];
         private readonly Dictionary<Identity, CloudLegacyRow> queries = [];
@@ -51,7 +52,8 @@ public sealed class CloudTelegramMigration : ICloudMySqlOperationalConverter
         private readonly Dictionary<string, (CloudLegacyRow Row, CloudTelegramOrigin Origin)> origins = new(StringComparer.Ordinal);
         private readonly Dictionary<Guid, CloudLegacyRow> completions = [];
         private readonly HashSet<Guid> existingCompletionDeliveries = [];
-        private readonly Dictionary<Guid, string> reviewTokens = [];
+        private readonly Dictionary<string, CloudTelegramDelivery> accepted = new(StringComparer.Ordinal);
+        private readonly Dictionary<Guid, (string Token, long Revision)> reviewContexts = [];
         private readonly Dictionary<long, CloudTelegramPacing> pacing = [];
         private readonly Dictionary<string, CloudTelegramDelivery> deliveries = new(StringComparer.Ordinal);
         private readonly Dictionary<(long Bot, string Query, string Hash), Identity> callbackSources = [];
@@ -70,7 +72,11 @@ public sealed class CloudTelegramMigration : ICloudMySqlOperationalConverter
                 return Task.CompletedTask;
             });
             await Each("ProcessingCompletions", row => { completions.Add(row.Id("AttemptId"), row); return Task.CompletedTask; });
-            await Each("TelegramReviewContexts", row => { reviewTokens.Add(row.Id("AttemptId"), row.Required("CallbackToken")); return Task.CompletedTask; });
+            await Each("TelegramReviewContexts", row =>
+            {
+                reviewContexts.Add(row.Id("AttemptId"), (row.Required("CallbackToken"), row.Number("TopicRevision")));
+                return Task.CompletedTask;
+            });
             await Each("TelegramNotificationState", async row =>
             {
                 var bot = Bot(row); var record = new CloudTelegramPacing(row.OptionalTime("NotBefore") ?? DateTime.SpecifyKind(DateTime.MinValue, DateTimeKind.Utc));
@@ -102,22 +108,9 @@ public sealed class CloudTelegramMigration : ICloudMySqlOperationalConverter
             foreach (var (identity, row) in queries)
                 if (!sources.ContainsKey(identity) || !routing.ContainsKey(identity)) await Gap(row, "query-source-context-missing");
             await Each("TelegramRoutingMedia", ConvertMedia);
+            await Each("TelegramSubmissionReceipts", ConvertAccepted);
             await Each("TelegramCompletionDelivery", ConvertCompletion);
-            // A completion whose outbox row was not yet discovered is known pending work, not a lost
-            // send outcome: old code persisted Sending BEFORE dispatch. Materialize its intent now.
-            foreach (var (attempt, row) in completions)
-            {
-                var sourceId = row.Text("SourceUniqueId");
-                if (sourceId is null || !origins.TryGetValue(sourceId, out var origin)) continue;
-                var id = attempt.ToString("D"); var key = CloudTelegramRecords.DeliveryKey(origin.Origin.BotId, id);
-                if (deliveries.ContainsKey(key)) continue;
-                // An incompatible existing ledger MUST NOT be replaced with a new Pending send.
-                if (existingCompletionDeliveries.Contains(attempt)) continue;
-                await Attempt(origin.Row, () =>
-                {
-                    AddDelivery(CompletionDelivery(row, origin.Origin, "Pending", null, null, null, null)); return Task.CompletedTask;
-                });
-            }
+            await RetainOnlyBoundReadyDeliveries();
             await Each("TelegramReviewActions", ConvertReviewReceipt);
             await Each("TelegramClarificationActions", ConvertClarificationReceipt);
             await Each("TelegramPollState", async row =>
@@ -136,6 +129,12 @@ public sealed class CloudTelegramMigration : ICloudMySqlOperationalConverter
                 await sink.SetAsync(key, delivery, ct);
                 if (delivery.State != "Pending") continue;
                 var due = delivery.RetryAtUtc ?? delivery.CreatedAtUtc;
+                if (delivery.Kind == "completion" && delivery.SourceUniqueId is string sourceId &&
+                    accepted.GetValueOrDefault(sourceId) is { State: "Pending" } acceptance)
+                {
+                    var acceptanceDue = acceptance.RetryAtUtc ?? acceptance.CreatedAtUtc;
+                    if (acceptanceDue > due) due = acceptanceDue;
+                }
                 if (pacing.TryGetValue(delivery.BotId, out var pace) && pace.NotBeforeUtc > due) due = pace.NotBeforeUtc;
                 await Signal(key, due);
             }
@@ -169,7 +168,8 @@ public sealed class CloudTelegramMigration : ICloudMySqlOperationalConverter
                 payload, CloudTelegramRecords.Hash(payload), token, row.Time("CreatedAt"))
                 { Route = route, Decision = decision, TopicId = topic, RetryAtUtc = row.OptionalTime("RetryAt") };
             var keys = new List<string> { identity.SourceKey };
-            var terminal = updateStates.TryGetValue(identity, out var history) && !history.Pending ? history.Terminal : null;
+            var terminal = updateStates.TryGetValue(identity, out var history) && (!history.Pending || IsRetiredOutcome(history.Terminal))
+                ? history.Terminal : null;
             // A missing classifier result is not proof that no model call happened. Legacy MySQL has
             // no durable classifier/query Started marker, so migration cannot safely rerun or invent it.
             Need(route is not null || topic is not null || terminal is not null, "classifier-outcome-unknown");
@@ -191,14 +191,14 @@ public sealed class CloudTelegramMigration : ICloudMySqlOperationalConverter
                         Need(state == "Pending", "query-answer-missing-after-send");
                         // Search may have paid for an embedding before losing its answer snapshot.
                         Need(terminal is not null || parsed.Operation != "search", "query-answer-outcome-unknown");
+                        result = Done(result, "legacy-query-retired");
                     }
                     else
                     {
                         var delivery = SourceDelivery(result, "query", answer, null, query, state);
-                        if (terminal is not null && state == "Pending")
-                            delivery = delivery with { State = "Denied", Diagnostic = "legacy-source-completed", RetryAtUtc = null };
+                        if (state == "Pending") delivery = Retire(delivery, "legacy-query-retired");
                         AddDelivery(delivery); keys.Add(CloudTelegramRecords.DeliveryKey(identity.Bot, delivery.Id));
-                        result = Done(result, "query-" + (state == "Denied" ? "unauthorized" : state.ToLowerInvariant()));
+                        result = Done(result, state == "Pending" ? "legacy-query-retired" : "query-" + (state == "Denied" ? "unauthorized" : state.ToLowerInvariant()));
                     }
                     if (terminal is not null) result = Done(result, terminal);
                     var snapshotKey = "telegram-query-snapshot:" + N(identity.Bot) + ":" + N(identity.Chat) + ":" + N(identity.Message);
@@ -213,16 +213,14 @@ public sealed class CloudTelegramMigration : ICloudMySqlOperationalConverter
                 if (decision is not null) Need(state == "Sent", "clarification-decision-without-confirmed-report");
                 if (topic is not null) result = Done(result, "persisted");
                 else if (decision == "declined") result = Done(result, "clarification-declined");
-                else if (decision == "confirmed") result = result with { RetryAtUtc = null };
+                else if (decision == "confirmed") result = terminal is null ? result with { RetryAtUtc = null } : Done(result, terminal);
                 else
                 {
-                    if (result.CreatedAtUtc.AddHours(24) <= source.SnapshotUtc)
-                    {
-                        result = Done(result, "clarification-expired");
-                        if (delivery.State == "Pending") delivery = delivery with { State = "Rejected", Diagnostic = "clarification-expired", RetryAtUtc = null };
-                    }
-                    else result = Done(result, state is "Pending" or "Sent" ? "clarification-pending" : "clarification-" + (state == "Denied" ? "unauthorized" : state.ToLowerInvariant()));
+                    var outcome = result.CreatedAtUtc.AddHours(24) <= source.SnapshotUtc ? "clarification-expired" :
+                        state is "Pending" or "Sent" ? "legacy-clarification-retired" : "clarification-" + (state == "Denied" ? "unauthorized" : state.ToLowerInvariant());
+                    result = Done(result, terminal ?? outcome);
                 }
+                if (state == "Pending") delivery = Retire(delivery, "legacy-clarification-retired");
                 AddDelivery(delivery); keys.Add(CloudTelegramRecords.DeliveryKey(identity.Bot, delivery.Id));
             }
             else if (topic is not null) result = Done(result, "persisted");
@@ -240,9 +238,14 @@ public sealed class CloudTelegramMigration : ICloudMySqlOperationalConverter
             MessageIdentity(update, identity, Sender(route));
             var outcome = row.Text("Outcome");
             var prior = updateStates.GetValueOrDefault(identity, (false, null, long.MaxValue));
+            // Retirement belongs to the source, not to the individual update. A later
+            // unhandled envelope cannot undo it; ordinary per-update failures are not sticky.
+            var retired = IsRetiredOutcome(outcome);
+            if (retired) Need((row.Text("InternalUser") is not string user || user == User(route)) &&
+                (!IsRetiredOutcome(prior.Item2) || prior.Item2 == outcome), "conflicting-source-retirement");
             var terminal = outcome is "attachment-rejected" or "empty-submission" or "routing-unauthorized" or "query-unauthorized";
-            updateStates[identity] = (prior.Item1 || outcome is null,
-                terminal && id < prior.Item3 ? outcome : prior.Item2, terminal && id < prior.Item3 ? id : prior.Item3);
+            var select = retired || terminal && !IsRetiredOutcome(prior.Item2) && id < prior.Item3;
+            updateStates[identity] = (prior.Item1 || outcome is null, select ? outcome : prior.Item2, select ? id : prior.Item3);
             return Task.CompletedTask;
         }
         private Task BuildUpdateSource(CloudLegacyRow row)
@@ -301,9 +304,15 @@ public sealed class CloudTelegramMigration : ICloudMySqlOperationalConverter
                 if (outcome is null && bound.State is "Done" or "Denied" or "Uncertain") outcome = bound.Outcome;
                 if (bound.State == "Pending" && bound.RetryAtUtc > due) due = bound.RetryAtUtc;
             }
+            // Retain undispatched old envelopes as history, not as fresh admission under the new rules.
+            // Already accepted news/confirmations have independent source intents; Review remains active.
+            else if (outcome is null && !(document.RootElement.TryGetProperty("callback_query", out var callback) &&
+                callback.ValueKind == JsonValueKind.Object && callback.TryGetProperty("data", out var data) &&
+                data.ValueKind == JsonValueKind.String && data.GetString()!.StartsWith("rv:", StringComparison.Ordinal)))
+                outcome = "legacy-update-retired";
             var key = CloudTelegramUpdateStore.UpdateKey(bot, id);
             var record = new CloudTelegramUpdate(bot, id, payload, CloudTelegramRecords.Hash(payload), source.SnapshotUtc)
-                { Outcome = outcome, RetryAtUtc = due };
+                { Outcome = outcome, RetryAtUtc = outcome is not null && row.Text("Outcome") is null ? null : due };
             await sink.SetAsync(key, record, ct);
             var metadataKey = "telegram-update-metadata:" + N(bot) + ":" + id.ToString("D20", CultureInfo.InvariantCulture);
             await sink.SetAsync(metadataKey, new CloudTelegramMigratedUpdateMetadata(bot, id, row.Text("Outcome"), row.Text("InternalUser"),
@@ -347,6 +356,43 @@ public sealed class CloudTelegramMigration : ICloudMySqlOperationalConverter
                 Need(available, "pending-source-originals-unavailable");
             Receipt(row, identity.MediaKey, identity.SourceKey);
         }
+        private async Task ConvertAccepted(CloudLegacyRow row)
+        {
+            var identity = Key(row); var topic = row.Id("TopicId");
+            Need(origins.TryGetValue(identity.SourceId, out var origin) && origin.Origin.BotId == identity.Bot,
+                "submission-receipt-origin-mismatch");
+            Need(topic != Guid.Empty && topicSources.GetValueOrDefault(identity.SourceId) == topic &&
+                sources.TryGetValue(identity, out var bound) && bound.TopicId == topic &&
+                bound.SenderId == origin.Origin.SenderId && bound.InternalUser == origin.Origin.InternalUser,
+                "submission-receipt-topic-mismatch");
+            var ready = row.OptionalId("ReadyAttemptId");
+            if (ready is Guid attempt)
+            {
+                Need(attempt != Guid.Empty && completions.TryGetValue(attempt, out var completion) &&
+                    completion.Id("TopicId") == topic && completion.Text("SourceUniqueId") == identity.SourceId &&
+                    IsReady(completion.Required("FinalFolder")), "submission-receipt-ready-binding-mismatch");
+                if (completions[attempt].Required("FinalFolder") == "Review") ReviewToken(attempt);
+            }
+            var state = DeliveryState(row.Required("State"));
+            var message = OptionalNumber(row, "ResponseMessageId"); var chat = OptionalNumber(row, "ResponseChatId");
+            ValidateResponse(state, identity.Chat, message, chat);
+            var delivery = new CloudTelegramDelivery(CloudTelegramRecords.AcceptedId(identity.Bot, identity.Chat, identity.Message),
+                identity.Bot, "accepted", identity.Chat, origin.Origin.SenderId, origin.Origin.InternalUser, TelegramSubmission.Accepted, null, row.Time("UpdatedAt"))
+            {
+                SourceUniqueId = identity.SourceId, ReadyAttemptId = ready, State = state,
+                Diagnostic = row.Required("State") == "Sending" ? "remote-outcome-unknown" : row.Text("Diagnostic"),
+                RetryAtUtc = state == "Pending" ? row.OptionalTime("RetryAt") : null, ResponseMessageId = message, ResponseChatId = chat
+            };
+            AddDelivery(delivery); accepted.Add(identity.SourceId, delivery);
+            var keys = new List<string> { CloudTelegramRecords.DeliveryKey(identity.Bot, delivery.Id), CloudTelegramRecords.OriginKey(identity.SourceId), identity.SourceKey };
+            if (row.Text("SubmissionAddressing") is string json)
+            {
+                var addressing = JsonSerializer.Deserialize<SubmissionAddressing>(json) ?? throw new InvalidDataException("Invalid submission addressing.");
+                var key = SubmissionAddressing.Key(topic);
+                await sink.SetAsync(key, addressing, ct); keys.Add(key);
+            }
+            Receipt(row, keys.ToArray());
+        }
         private Task ConvertCompletion(CloudLegacyRow row)
         {
             var attempt = row.Id("AttemptId"); existingCompletionDeliveries.Add(attempt); var bot = Bot(row);
@@ -354,21 +400,78 @@ public sealed class CloudTelegramMigration : ICloudMySqlOperationalConverter
             var sourceId = completion!.Text("SourceUniqueId");
             Need(sourceId is not null && origins.TryGetValue(sourceId, out _), "completion-origin-missing");
             var origin = origins[sourceId!].Origin; Need(origin.BotId == bot, "completion-bot-owner-mismatch");
+            Need(topicSources.GetValueOrDefault(sourceId) == completion.Id("TopicId"), "completion-topic-source-mismatch");
             var delivery = CompletionDelivery(completion, origin, DeliveryState(row.Required("State")),
                 row.Required("State") == "Sending" ? "remote-outcome-unknown" : row.Text("Diagnostic"),
                 row.OptionalTime("RetryAt"), OptionalNumber(row, "ResponseMessageId"), OptionalNumber(row, "ResponseChatId"));
             AddDelivery(delivery); Receipt(row, CloudTelegramRecords.DeliveryKey(bot, delivery.Id)); return Task.CompletedTask;
         }
+        private async Task RetainOnlyBoundReadyDeliveries()
+        {
+            // Only a 015 reservation proves intent without a delivery row. Never scan old completion
+            // snapshots for work, and never replace an existing incompatible or uncertain ledger row.
+            foreach (var (sourceId, acceptance) in accepted)
+                if (acceptance.ReadyAttemptId is Guid attempt && !existingCompletionDeliveries.Contains(attempt))
+                    AddDelivery(CompletionDelivery(completions[attempt], origins[sourceId].Origin, "Pending", null, null, null, null));
+
+            var firstReady = completions.Values.Where(c => c.Text("SourceUniqueId") is { } sourceId &&
+                    topicSources.GetValueOrDefault(sourceId) == c.Id("TopicId") && IsReady(c.Required("FinalFolder")))
+                .GroupBy(c => c.Required("SourceUniqueId"), StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, FirstLegacyReady, StringComparer.Ordinal);
+            foreach (var group in deliveries.Where(pair => pair.Value.Kind == "completion").ToArray().GroupBy(pair => pair.Value.SourceUniqueId!))
+            {
+                var ready = group.Where(pair => IsReady(completions[Guid.ParseExact(pair.Value.Id, "D")].Required("FinalFolder"))).ToArray();
+                var acceptance = accepted.GetValueOrDefault(group.Key);
+                // On 014, retain at most one explicitly queued ready send; a settled ready delivery
+                // takes precedence over any other Pending ledger rows for the same origin.
+                var selected = acceptance?.ReadyAttemptId?.ToString("D");
+                if (acceptance is null && firstReady.TryGetValue(group.Key, out var first) &&
+                    ready.Any(pair => pair.Value.Id == first && pair.Value.State == "Pending")) selected = first;
+                if (ready.Any(pair => pair.Value.Id != selected && pair.Value.State is "Sent" or "Uncertain" or "Denied")) selected = null;
+                // Same durable legacy slot read by CloudTelegramRecovery. A slot alone never creates a send.
+                if (acceptance is null && selected is not null)
+                    await sink.SetAsync("telegram-legacy-ready:" + CloudTelegramRecords.Hash(group.Key), new { AttemptId = Guid.ParseExact(selected, "D") }, ct);
+                foreach (var (key, delivery) in group)
+                {
+                    if (delivery.State != "Pending") continue;
+                    var folder = completions[Guid.ParseExact(delivery.Id, "D")].Required("FinalFolder");
+                    deliveries[key] = !IsReady(folder) ? Retire(delivery, "not-ready-outcome") :
+                        delivery.Id != selected ? Retire(delivery, "superseded-ready-attempt") :
+                        acceptance is { State: "Denied" } ? delivery with { State = "Denied", Diagnostic = "sender-no-longer-authorized", RetryAtUtc = null } : delivery;
+                }
+            }
+        }
+        private string? FirstLegacyReady(IEnumerable<CloudLegacyRow> group)
+        {
+            var earliest = group.Min(c => c.Time("CompletedAt"));
+            var tied = group.Where(c => c.Time("CompletedAt") == earliest).ToArray();
+            if (tied.Length == 1) return tied[0].Id("AttemptId").ToString("D");
+            // Only Review has a revision captured at completion. A random attempt ID cannot
+            // resolve an equal-timestamp Inbox snapshot, so leave all such historical work quiet.
+            if (tied.Any(c => c.Required("FinalFolder") != "Review")) return null;
+            var ordered = tied.Select(c => c.Id("AttemptId")).Select(id => (Id: id, reviewContexts.GetValueOrDefault(id).Revision))
+                .OrderBy(c => c.Revision).ToArray();
+            return ordered[0].Revision > 0 && ordered[0].Revision < ordered[1].Revision ? ordered[0].Id.ToString("D") : null;
+        }
+        private static bool IsReady(string folder) => folder is "Inbox" or "Review";
+        private static CloudTelegramDelivery Retire(CloudTelegramDelivery row, string diagnostic)
+            => row with { State = "Rejected", Diagnostic = diagnostic, RetryAtUtc = null };
+        private string ReviewToken(Guid attempt)
+        {
+            var token = reviewContexts.GetValueOrDefault(attempt).Token;
+            Need(token is { Length: 32 } && token.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f'), "invalid-review-token");
+            return token;
+        }
         private CloudTelegramDelivery CompletionDelivery(CloudLegacyRow row, CloudTelegramOrigin origin, string state, string? diagnostic,
             DateTime? retry, long? message, long? chat)
         {
             var folder = row.Required("FinalFolder"); Need(TelegramNotifications.IsCompletionFolder(folder), "unsupported-completion-folder");
-            var attempt = row.Id("AttemptId"); var token = reviewTokens.GetValueOrDefault(attempt);
-            if (folder == "Review") Need(token is { Length: 32 } && token.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f'), "invalid-review-token");
+            var attempt = row.Id("AttemptId"); var token = folder == "Review" ? ReviewToken(attempt) : null;
             ValidateResponse(state, origin.ChatId, message, chat);
             return new(attempt.ToString("D"), origin.BotId, "completion", origin.ChatId, origin.SenderId, origin.InternalUser,
-                TelegramNotifications.Format(row.Text("Title"), folder), folder == "Review" ? token : null, row.Time("CompletedAt"))
+                TelegramNotifications.Format(row.Text("Title"), folder), token, row.Time("CompletedAt"))
             {
+                SourceUniqueId = origin.SourceUniqueId,
                 State = state, Diagnostic = state == "Uncertain" && diagnostic is null ? "remote-outcome-unknown" : diagnostic,
                 RetryAtUtc = state == "Pending" ? retry : null, ResponseMessageId = message, ResponseChatId = chat
             };
@@ -511,7 +614,8 @@ public sealed class CloudTelegramMigration : ICloudMySqlOperationalConverter
         private static bool HashValid(string hash) => hash.Length == 64 && hash.All(c => c is >= '0' and <= '9' or >= 'A' and <= 'F');
         private static bool QueryValid(string query) => query.Length is > 0 and <= 128 && !query.Any(char.IsControl);
         private static string N(long number) => number.ToString(CultureInfo.InvariantCulture);
-        private static bool KnownOutcome(string? outcome) => outcome is null or "persisted" or "unauthorized-or-unsupported" or "ignored-group-message" or
+        private static bool IsRetiredOutcome(string? outcome) => outcome is "query-retired" or "clarification-retired";
+        private static bool KnownOutcome(string? outcome) => IsRetiredOutcome(outcome) || outcome is null or "persisted" or "unauthorized-or-unsupported" or "ignored-group-message" or
             "unsupported-input" or "empty-submission" or "unsupported-update" or "attachment-rejected" or "routing-unauthorized" or
             "query-sent" or "query-rejected" or "query-uncertain" or "query-unauthorized" or
             "clarification-sent" or "clarification-rejected" or "clarification-uncertain" or "clarification-expired" or "clarification-declined" or

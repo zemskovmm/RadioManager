@@ -10,6 +10,8 @@ public sealed record CloudTelegramOrigin(string SourceUniqueId, long BotId, long
 public sealed record CloudTelegramDelivery(string Id, long BotId, string Kind, long ChatId, long SenderId, string InternalUser,
     string Text, string? Token, DateTime CreatedAtUtc)
 {
+    public string? SourceUniqueId { get; init; }
+    public Guid? ReadyAttemptId { get; init; }
     public string State { get; init; } = "Pending";
     public string? Owner { get; init; }
     public DateTime? LeaseUntilUtc { get; init; }
@@ -22,7 +24,26 @@ public static class CloudTelegramRecords
 {
     public static string Hash(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
     public static string OriginKey(string source) => "telegram-origin:" + Hash(source);
+    public static string AcceptedId(long bot, long chat, long message) => "accepted~" + Hash(FormattableString.Invariant($"telegram-source:{bot}:{chat}:{message}"));
     public static string DeliveryKey(long bot, string id) => "telegram-send:" + bot + ":" + id;
+    internal static bool IsValidOrigin(CloudTelegramOrigin origin) => origin.BotId > 0 && origin.ChatId != 0 &&
+        origin.MessageId > 0 && origin.SenderId > 0 && !string.IsNullOrWhiteSpace(origin.InternalUser) &&
+        origin.SourceUniqueId == FormattableString.Invariant($"telegram:{origin.ChatId}:{origin.MessageId}");
+
+    // A receipt or wake is not proof that the source submitted this Topic. Read all links from one commit.
+    public static async Task<CloudTelegramOrigin?> BoundOriginAsync(WorkspaceSnapshot snapshot, string source, Guid? expectedTopic, CancellationToken ct)
+    {
+        var origin = await snapshot.GetAsync<CloudTelegramOrigin>(OriginKey(source), ct);
+        if (origin is null || origin.SourceUniqueId != source || !IsValidOrigin(origin)) return null;
+        var index = await snapshot.GetAsync<CloudSourceRecord>(CloudBackup.SourceKey(source), ct);
+        if (index is null || index.SourceUniqueId != source || index.TopicId == Guid.Empty || expectedTopic is Guid id && index.TopicId != id) return null;
+        var topic = await snapshot.GetAsync<CloudTopicRecord>(CloudRecords.TopicKey(index.TopicId), ct);
+        return topic is not null && topic.Id == index.TopicId && topic.SourceUniqueId == source ? origin : null;
+    }
+
+    public static bool MatchesOrigin(CloudTelegramDelivery row, CloudTelegramOrigin origin)
+        => row.BotId == origin.BotId && row.ChatId == origin.ChatId &&
+            row.SenderId == origin.SenderId && row.InternalUser == origin.InternalUser;
 }
 
 public static class CloudTelegramIntakeCommit
@@ -32,29 +53,38 @@ public static class CloudTelegramIntakeCommit
         IReadOnlyList<AttachmentInfo> originals, CloudTelegramOrigin origin,
         Func<WorkspaceTransaction, CancellationToken, Task> authorize,
         Func<WorkspaceTransaction, Topic, CancellationToken, Task> finish, CancellationToken ct = default)
+        => CommitAsync(workspace, original, attribution, sourceId, originals, origin, authorize,
+            (tx, topic, _, token) => finish(tx, topic, token), ct);
+
+    public static Task<Topic> CommitAsync(AzureWorkspace workspace, string original, string attribution, string sourceId,
+        IReadOnlyList<AttachmentInfo> originals, CloudTelegramOrigin origin,
+        Func<WorkspaceTransaction, CancellationToken, Task> authorize,
+        Func<WorkspaceTransaction, Topic, bool, CancellationToken, Task> finish, CancellationToken ct = default)
         => workspace.MutateAsync(async (tx, token) =>
         {
             await authorize(tx, token);
+            if (origin.SourceUniqueId != sourceId || !CloudTelegramRecords.IsValidOrigin(origin)) throw new InvalidDataException("Conflicting Telegram source identity.");
             var originKey = CloudTelegramRecords.OriginKey(sourceId);
             var retainedOrigin = await tx.GetAsync<CloudTelegramOrigin>(originKey, token);
             if (retainedOrigin is not null && retainedOrigin != origin) throw new InvalidDataException("Conflicting Telegram source origin.");
-            tx.Set(originKey, origin); // committed before preparation can discover the new Topic
-            var key = "source:" + CloudTelegramRecords.Hash(sourceId);
+            var key = CloudBackup.SourceKey(sourceId);
             var previous = await tx.GetAsync<CloudSourceRecord>(key, token);
             Topic topic;
             if (previous is not null)
             {
-                if (previous.SourceUniqueId != sourceId) throw new InvalidDataException("Conflicting delivery identity.");
+                if (previous.SourceUniqueId != sourceId || retainedOrigin is null) throw new InvalidDataException("Conflicting delivery identity.");
                 topic = await CloudRecords.TopicAsync(tx, previous.TopicId, token) ?? throw new InvalidDataException("Duplicate Topic missing.");
+                if (topic.Id != previous.TopicId || topic.SourceUniqueId != sourceId) throw new InvalidDataException("Conflicting Telegram Topic.");
             }
             else
             {
+                if (retainedOrigin is null) tx.Set(originKey, origin);
                 topic = new(Guid.NewGuid(), original, null, "", attribution, sourceId, 1,
                     new(SystemFolder.RawInput, null, null), originals.OrderBy(a => a.Id.ToString("D"), StringComparer.Ordinal).ToArray());
                 CloudRecords.SetTopic(tx, topic); tx.Set(key, new CloudSourceRecord(sourceId, topic.Id));
                 CloudRecords.Signal(tx, "prepare", topic.Id.ToString("D"));
             }
-            await finish(tx, topic, token); return topic;
+            await finish(tx, topic, previous is null, token); return topic;
         }, ct);
 }
 

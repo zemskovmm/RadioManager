@@ -51,6 +51,15 @@ public sealed class CloudTopicService(AzureWorkspace workspace) : ITopicService
     public async Task<Topic?> GetAsync(Guid id, CancellationToken cancellationToken = default)
         => await CloudRecords.TopicAsync(await workspace.ReadAsync(cancellationToken), id, cancellationToken);
 
+    public async Task<(Topic? Topic, SubmissionAddressing? Addressing)> GetForPreparationAsync(Guid topicId, CancellationToken ct = default)
+    {
+        var snapshot = await workspace.ReadAsync(ct);
+        var topic = await CloudRecords.TopicAsync(snapshot, topicId, ct);
+        var addressing = topic?.SourceUniqueId?.StartsWith("telegram:", StringComparison.Ordinal) == true
+            ? await snapshot.GetAsync<SubmissionAddressing>(SubmissionAddressing.Key(topicId), ct) : null;
+        return (topic, addressing);
+    }
+
     public Task<Topic> SaveAsync(Guid id, EditTopic edit, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(edit.OriginalContent); ArgumentNullException.ThrowIfNull(edit.FinalContent);

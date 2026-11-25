@@ -44,6 +44,10 @@ static class HeadlineTests
 
         foreach (var corruption in new[] { "missing", "unknown", "duplicate", "null", "fabricated", "legacy", "wrongtype", "other-source" })
             await Exercise("Alderwick opens library", opening, false, corruption: corruption);
+        await Exercise("Unconfirmed: Alderwick opens library", opening, false);
+        await Exercise("Review: Alderwick opens library", opening, false);
+        await Exercise("Unconfirmed lead", opening, false);
+        await Exercise("Alderwick opens\nlibrary", opening, false);
         var sources = new[] { new PreparationSource("submission", original) };
         var table = HeadlineClaims.Create(sources);
         var chosen = table.Single(c => c.Text == opening);
@@ -71,11 +75,68 @@ static class HeadlineTests
         }
         pass("controlled correction smoke article actually fixes councel/say/open; unchanged erroneous input fails expected-wording assertion; MySQL originals and human title exact");
 
-        async Task Exercise(string title, string selection, bool accepted, bool semanticDisagreement = false, string? corruption = null)
+        const string subject = "Riverside bridge may reopen on Friday.";
+        const string submitted = "/add_news@radio_test " + subject + "\n@radio_test";
+        var prior = (await topics.CreateAsync(new(subject, "Earlier Riverside bridge report", subject, "fixture"))).Topic;
+        var lead = (await topics.CreateAsync(new(submitted, null, "", "fixture"))).Topic;
+        using (var handler = new ControlledModel { Relationship = "Uncertain", Override = (step, _) => step == "Extraction" ? "{}" : null })
+        using (var http = new HttpClient(handler))
+        using (var preparer = PreparationTests.Service(cs, root, http))
+        {
+            var outcome = await preparer.PrepareAsync((await processing.TryClaimAsync(lead.Id, TimeSpan.FromSeconds(30)))!);
+            var saved = (await topics.GetAsync(lead.Id))!;
+            Check(outcome.Error is null && saved.Location.Folder == SystemFolder.Review
+                && handler.Calls.Count == 2 && handler.Calls["Extraction"] == 1 && handler.Calls["Similarity"] == 1
+                && handler.SimilarityInput.Contains(prior.Id.ToString()), "fallback takes the ordinary similarity path to Review");
+            Check(saved.Title == subject && saved.OriginalContent == submitted
+                && saved.FinalContent.StartsWith("Unconfirmed submitted note:"), "Review title is just the news; the body retains its caveat");
+            SourceFidelity.Summary(saved.FinalContent);
+        }
+        pass("ready lead: Review title is the news headline alone");
+        await Exercise("Alderwick opens library", opening, true, toReview: true);
+        pass("ready lead: independently reviewed headline is also saved unchanged when similarity selects Review");
+
+        foreach (var (submission, expected) in new (string, string?)[] {
+            ("FYI:\r\n@radio_test\r\n#transport\r\nRep. Alvarez said the tram may not run on Tuesday. Operators meet Monday.",
+                "Rep. Alvarez said the tram may not run on Tuesday."),
+            ("Ternwick council said the water advisory\nwill not end this weekend. A further notice is due Monday.",
+                "Ternwick council said the water advisory will not end this weekend."),
+            ("Unconfirmed reports say the western runway may stay closed.", "Unconfirmed reports say the western runway may stay closed."),
+            ("According to @harbour_master, the ferry may not sail. @radio_test", "According to @harbour_master, the ferry may not sail."),
+            ("The borough transferred the permit to @canal_trust.", "The borough transferred the permit to @canal_trust."),
+            ("Riverside bridge will reopen Friday. Only if the safety inspection passes.",
+                "Riverside bridge will reopen Friday. Only if the safety inspection passes."),
+            ("Ferry service will resume. Subject to approval from the harbour master. Operators meet Monday.",
+                "Ferry service will resume. Subject to approval from the harbour master."),
+            ("The ferry will sail Friday. Weather permitting.", "The ferry will sail Friday. Weather permitting."),
+            ("The station will reopen tomorrow. A safety certificate is still required.",
+                "The station will reopen tomorrow. A safety certificate is still required."),
+            ("Olenport’s mayor said, “The shelter is not opening yet. Plans are still uncertain.”\n@radio_test",
+                "Olenport’s mayor said, “The shelter is not opening yet. Plans are still uncertain.”"),
+            ("@radio_test\n#transport\nAttachment: timetable.pdf", null),
+            ("The regional council announced " + new string('x', 500) + ",\nbut said the station will not reopen.", null) })
+        {
+            var item = (await topics.CreateAsync(new(submission, null, "", "fixture"))).Topic;
+            using var handler = new ControlledModel { Override = (step, _) => step == "Extraction" ? "{}" : null };
+            using var http = new HttpClient(handler);
+            using var preparer = PreparationTests.Service(cs, root, http);
+            var result = await preparer.PrepareAsync((await processing.TryClaimAsync(item.Id, TimeSpan.FromSeconds(30)))!);
+            var saved = (await topics.GetAsync(item.Id))!;
+            Check(result.Error is null && saved.Location.Folder == SystemFolder.Inbox && saved.Title == expected && saved.OriginalContent == submission,
+                "Inbox fallback selects a complete news claim or leaves the title empty: " + expected);
+            Check(handler.Calls["Extraction"] == 1 && !handler.Calls.ContainsKey("Headline") && !handler.Calls.ContainsKey("Editorial")
+                && !handler.Calls.ContainsKey("Fidelity"), "fallback adds no model work");
+            SourceFidelity.Summary(saved.FinalContent);
+        }
+        pass("ready lead: bounded Inbox fallback skips tags and attachment labels; complete claims keep attribution and negation");
+
+        await PreparationTests.AcquiredHeadlines(cs, root, pass);
+
+        async Task Exercise(string title, string selection, bool accepted, bool semanticDisagreement = false, string? corruption = null, bool toReview = false)
         {
             var topic = (await topics.CreateAsync(new(original, null, "", "headline claims"))).Topic;
             var attempt = (await processing.TryClaimAsync(topic.Id, TimeSpan.FromSeconds(30)))!;
-            using var handler = new ControlledModel { Override = (step, data) => {
+            using var handler = new ControlledModel { Relationship = toReview ? "Uncertain" : "Unrelated", Override = (step, data) => {
                 using var doc = JsonDocument.Parse(data);
                 if (step == "Headline")
                 {
@@ -108,9 +169,10 @@ static class HeadlineTests
             var result = await PreparationTests.Service(cs, root, http).PrepareAsync(attempt);
             var saved = (await topics.GetAsync(topic.Id))!;
             Check(saved.OriginalContent == original && (accepted
-                ? result.PublishedTopic is not null && saved.Title == "Unconfirmed: " + title && saved.Location.Folder == SystemFolder.Inbox && handler.Calls["Fidelity"] == 1
-                : result.Error is null && result.PublishedTopic is not null && saved.Title == "Unconfirmed lead"
+                ? result.PublishedTopic is not null && saved.Title == title && saved.Location.Folder == (toReview ? SystemFolder.Review : SystemFolder.Inbox) && handler.Calls["Fidelity"] == 1
+                : result.Error is null && result.PublishedTopic is not null && saved.Title == opening
                     && saved.FinalContent.StartsWith("Unconfirmed submitted note:") && saved.Location.Folder == SystemFolder.Inbox), title + ": " + corruption);
+            if (toReview) Check(handler.Calls["Similarity"] == 1 && saved.FinalContent.StartsWith("Unconfirmed lead:"), "ordinary similarity Review retains the article caveat");
             if (semanticDisagreement) Check(handler.Calls["Fidelity"] == 1, "independent review reached");
             if (!accepted)
             {

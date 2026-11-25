@@ -114,14 +114,18 @@ def verify(dotnet, env, directory):
             "RM_HOST_TLS_CERTIFICATE_PATH": str(case / "not-a-certificate.pfx"),
             "RM_HOST_WORKER_ENABLED": str(enabled).lower(),
             "RM_HOST_TELEGRAM_ENABLED": "true",
-            "RM_HOST_MODEL_ENDPOINT": "https://model.invalid/",
-            "RM_HOST_MODEL_KEY": "synthetic-model-key",
-            "RM_HOST_MODEL_DEPLOYMENT": "synthetic-model",
+            # Even an installation retaining the old intake switches needs no inference for Telegram.
+            "RM_HOST_TELEGRAM_IMAGE_ENABLED": "true",
+            "RM_HOST_TELEGRAM_VOICE_ENABLED": "true",
+            "RM_HOST_VECTOR_MODEL": "synthetic-vector-model",
             "RM_HOST_TELEGRAM_TOKEN": "synthetic-telegram-token",
             "RM_HOST_TELEGRAM_USERS": "12345",
             **SENTINELS,
             **{"RM_HOST_" + key: value for key, value in bounds.items()},
         }
+        if enabled:
+            settings.update(RM_HOST_MODEL_ENDPOINT="https://model.invalid/", RM_HOST_MODEL_KEY="synthetic-model-key",
+                            RM_HOST_MODEL_DEPLOYMENT="synthetic-model")
         child_env = {**env, **settings, "HOME": str(home), "DOTNET_ENVIRONMENT": "Production",
                      "ASPIRE_VERSION_CHECK_DISABLED": "true", "ASPIRE_ALLOW_UNSECURED_TRANSPORT": "true",
                      "DOTNET_STARTUP_HOOKS": str(hook), "APPHOST_SCRUB_REPORT": str(case / "scrub")}
@@ -140,6 +144,12 @@ def verify(dotnet, env, directory):
         check("Resource " not in output, f"{name}: unexpected runtime resource notification", failures)
         for resource, configuration in resources.items():
             actual = configuration.get("env", {})
+            expected_origin = settings["RM_HOST_PUBLIC_ORIGIN"] if resource in ("web", "telegram") else None
+            check(actual.get("RadioManager__PublicOrigin") == expected_origin,
+                  f"{name}/{resource}: wrong presenter origin", failures)
+            if resource == "telegram":
+                check(not any(k.startswith(("RADIOMANAGER_MODEL_", "RADIOMANAGER_IMAGE_", "RADIOMANAGER_VOICE_", "RADIOMANAGER_VECTOR_")) for k in actual),
+                      f"{name}/telegram: submission intake received inference settings", failures)
             check(configuration.get("type") == "project.v0", f"{name}/{resource}: not a project", failures)
             for key in BOUNDS:
                 mapped = "RADIOMANAGER_" + key

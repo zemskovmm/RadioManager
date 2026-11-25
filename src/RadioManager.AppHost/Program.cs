@@ -17,14 +17,12 @@ try
     var workerEnabled = Enabled("WORKER_ENABLED");
     var telegramEnabled = Enabled("TELEGRAM_ENABLED");
     var vectorEnabled = Enabled("VECTOR_ENABLED");
-    var telegramImages = telegramEnabled && Enabled("TELEGRAM_IMAGE_ENABLED");
-    var telegramVoice = telegramEnabled && Enabled("TELEGRAM_VOICE_ENABLED");
     var imageEnabled = workerEnabled && Enabled("IMAGE_ENABLED");
-    var imageEndpoint = (imageEnabled || telegramImages) ? Need("IMAGE_ENDPOINT") : null;
-    var imageKey = (imageEnabled || telegramImages) ? Need("IMAGE_KEY") : null;
-    var imageDeployment = (imageEnabled || telegramImages) ? Need("IMAGE_DEPLOYMENT") : null;
+    var imageEndpoint = imageEnabled ? Need("IMAGE_ENDPOINT") : null;
+    var imageKey = imageEnabled ? Need("IMAGE_KEY") : null;
+    var imageDeployment = imageEnabled ? Need("IMAGE_DEPLOYMENT") : null;
     var voiceEnabled = workerEnabled && Enabled("VOICE_ENABLED");
-    var voiceSettings = new[] { "ENDPOINT", "KEY", "MODEL", "FFMPEG" }.ToDictionary(key => key, key => (voiceEnabled || telegramVoice) ? Need("VOICE_" + key) : null);
+    var voiceSettings = new[] { "ENDPOINT", "KEY", "MODEL", "FFMPEG" }.ToDictionary(key => key, key => voiceEnabled ? Need("VOICE_" + key) : null);
     // Capture optional settings before removing private inputs from inherited environment.
     var workerSettings = new[] { "BATCH_SIZE", "CONCURRENCY", "DISPATCH_SECONDS" }
         .ToDictionary(key => key, key => Environment.GetEnvironmentVariable("RM_HOST_" + key));
@@ -45,9 +43,9 @@ try
     var webUrl = Need("WEB_URL");
     var certificate = Need("TLS_CERTIFICATE_PATH");
     var certificatePassword = Environment.GetEnvironmentVariable("RM_HOST_TLS_CERTIFICATE_PASSWORD");
-    var endpoint = (workerEnabled || telegramEnabled) ? Need("MODEL_ENDPOINT") : null;
-    var modelKey = (workerEnabled || telegramEnabled) ? Need("MODEL_KEY") : null;
-    var deployment = (workerEnabled || telegramEnabled) ? Need("MODEL_DEPLOYMENT") : null;
+    var endpoint = workerEnabled ? Need("MODEL_ENDPOINT") : null;
+    var modelKey = workerEnabled ? Need("MODEL_KEY") : null;
+    var deployment = workerEnabled ? Need("MODEL_DEPLOYMENT") : null;
     var token = telegramEnabled ? Need("TELEGRAM_TOKEN") : null;
     var users = telegramEnabled ? Need("TELEGRAM_USERS") : Environment.GetEnvironmentVariable("RM_HOST_TELEGRAM_USERS");
 
@@ -102,21 +100,10 @@ try
     }
     if (telegramEnabled)
     {
-        var telegram = builder.AddProject<Projects.RadioManager_Telegram>("telegram", launchProfileName: null)
+        builder.AddProject<Projects.RadioManager_Telegram>("telegram", launchProfileName: null)
             .WithEnvironment("RADIOMANAGER_MYSQL", mysql).WithEnvironment("RADIOMANAGER_ATTACHMENTS", attachments)
-            .WithEnvironment("RADIOMANAGER_MODEL_ENDPOINT", endpoint!).WithEnvironment("RADIOMANAGER_MODEL_KEY", modelKey!)
-            .WithEnvironment("RADIOMANAGER_MODEL_DEPLOYMENT", deployment!)
+            .WithEnvironment("RadioManager__PublicOrigin", origin)
             .WithEnvironment("RADIOMANAGER_TELEGRAM_TOKEN", token!).WithEnvironment("RADIOMANAGER_TELEGRAM_USERS", users!);
-        if (telegramImages) telegram.WithEnvironment("RADIOMANAGER_IMAGE_ENABLED", "true")
-            .WithEnvironment("RADIOMANAGER_IMAGE_ENDPOINT", imageEndpoint!).WithEnvironment("RADIOMANAGER_IMAGE_KEY", imageKey!)
-            .WithEnvironment("RADIOMANAGER_IMAGE_DEPLOYMENT", imageDeployment!);
-        if (telegramVoice)
-        {
-            telegram.WithEnvironment("RADIOMANAGER_VOICE_ENABLED", "true");
-            foreach (var setting in voiceSettings) telegram.WithEnvironment("RADIOMANAGER_VOICE_" + setting.Key, setting.Value!);
-        }
-        foreach (var setting in vectorSettings.Where(pair => !string.IsNullOrEmpty(pair.Value)))
-            telegram.WithEnvironment("RADIOMANAGER_VECTOR_" + setting.Key, setting.Value!);
     }
     Console.WriteLine($"AppHost: web enabled; worker {(workerEnabled ? "enabled" : "disabled")}; telegram {(telegramEnabled ? "enabled" : "disabled")}; dashboard disabled.");
     var app = builder.Build();

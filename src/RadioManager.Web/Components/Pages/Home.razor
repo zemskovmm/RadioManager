@@ -9,6 +9,7 @@
 @inject IHybridSearchService Search
 @inject TeamAuthentication TeamAuth
 
+<NavigationLock OnBeforeInternalNavigation="GuardNavigation" />
 <div class="console" data-interactive="@(interactiveReady ? "true" : "false")">
     <aside class="navigation" aria-label="Workspace navigation">
         <div class="brand"><span class="brand-mark"><ConsoleIcon Name="radio" /></span><span>Radio Manager</span></div>
@@ -218,18 +219,10 @@
     private async Task OpenResult(TextSearchHit hit)
     {
         if (NavigationLocked) return;
+        if (hit.TopicId is Guid id) { await OpenTopic(id); return; }
         try
         {
-            if (hit.TopicId is Guid id)
-            {
-                var topic = await Topics.GetAsync(id);
-                if (topic is null) { message = "This topic no longer exists. Search again."; return; }
-                if (topic.Location.Folder is SystemFolder folder) await Load(folder, null, false);
-                else { var slot = await Episodes.GetCurrentAsync(); await Load(null, topic.Location.EpisodeId, slot.Episode?.Id == topic.Location.EpisodeId); if (message == "" && selectedEpisode?.Id != topic.Location.EpisodeId) await Load(null, topic.Location.EpisodeId, false); }
-                if (message == "" && feed.Any(t => t.Id == id)) await Select(id);
-                else if (message == "") message = "The topic moved while opening. Search again.";
-            }
-            else if (hit.EpisodeId is Guid episode)
+            if (hit.EpisodeId is Guid episode)
             {
                 var slot = await Episodes.GetCurrentAsync();
                 await Load(null, episode, slot.Episode?.Id == episode);
@@ -237,6 +230,31 @@
             }
         }
         catch { message = "This result is no longer available. Search again."; }
+    }
+    private async Task OpenTopic(Guid id)
+    {
+        if (NavigationLocked) return;
+        var lookup = ++request;
+        loading = true;
+        try
+        {
+            var topic = await Topics.GetAsync(id);
+            if (lookup != request) return;
+            if (topic is null) { message = "This topic no longer exists. Search again."; return; }
+            if (topic.Location.Folder is SystemFolder folder) await Load(folder, null, false);
+            else
+            {
+                var slot = await Episodes.GetCurrentAsync();
+                if (lookup != request) return;
+                await Load(null, topic.Location.EpisodeId, slot.Episode?.Id == topic.Location.EpisodeId);
+                if (message == "" && selectedEpisode?.Id != topic.Location.EpisodeId)
+                    await Load(null, topic.Location.EpisodeId, false);
+            }
+            if (message == "" && feed.Any(t => t.Id == id)) await Select(id);
+            else if (message == "") message = "The topic moved while opening. Search again.";
+        }
+        catch { if (lookup == request) message = "This result is no longer available. Search again."; }
+        finally { if (lookup == request) loading = false; }
     }
     private void InsertLink(string link)
     {
@@ -252,7 +270,34 @@
     private Episode? selectedEpisode;
     private SystemFolder? selectedFolder;
     private bool interactiveReady;
-    protected override void OnAfterRender(bool firstRender) { if (firstRender) { interactiveReady = true; StateHasChanged(); } }
+    [SupplyParameterFromQuery(Name = "topic")] private string[]? LinkedTopics { get; set; }
+    private string? linkedTopicHandled;
+    // An omitted parameter opens the usual console; an empty or ambiguous parameter is invalid.
+    private string? LinkedTopic => LinkedTopics?.Length switch { null or 0 => null, 1 => LinkedTopics[0], _ => "" };
+    protected override Task OnInitializedAsync() => LinkedTopic is null ? OpenCurrent() : Task.CompletedTask;
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender) interactiveReady = true;
+        var link = LinkedTopic;
+        if (link == linkedTopicHandled) { if (firstRender) StateHasChanged(); return; }
+
+        // Selection is interactive-only. Do not replay the query on editor rerenders.
+        linkedTopicHandled = link;
+        if (NavigationLocked) message = NavigationBlockedMessage;
+        else if (link is null) await OpenCurrent();
+        else if (link.Length != 36 || !Guid.TryParseExact(link, "D", out var id) || id == Guid.Empty)
+            message = "This lead link is invalid.";
+        else await OpenTopic(id);
+        StateHasChanged();
+    }
+    private const string NavigationBlockedMessage = "Finish the current action or discard edits, then reopen the lead link.";
+    private void GuardNavigation(LocationChangingContext navigation)
+    {
+        if (!NavigationLocked || !Uri.TryCreate(navigation.TargetLocation, UriKind.Absolute, out var target) || target.AbsolutePath != "/") return;
+        // The router can replace this editor before query parameters reach it.
+        navigation.PreventNavigation();
+        message = NavigationBlockedMessage;
+    }
     private bool currentSelected = true, loading, saving, preview, contextOpen = true;
     private Topic? selected;
     private string title = "", final = "", original = "", message = "", destination = "";
@@ -269,7 +314,7 @@
     private bool ReadOnly => !interactiveReady || saving || loading || EpisodeDirty || selected?.Location.Folder == SystemFolder.AiProcessing;
     private string LocationHeading => selectedFolder is SystemFolder f ? FolderName(f) : currentSelected ? "Current episode" : selectedEpisode is null ? "Episode" : EpisodeName(selectedEpisode);
     private IReadOnlyList<string> SourceLinks => selected is null ? [] : WebSourceService.ExtractLinks(selected.OriginalContent + "\n" + selected.FinalContent).Where(SafeMarkdown.IsExternal).ToArray();
-    protected override Task OnInitializedAsync() => OpenCurrent();
+
     private static string FolderName(SystemFolder f) => f switch { SystemFolder.RawInput => "Raw Input", SystemFolder.AiProcessing => "AI Processing", SystemFolder.ParsingErrors => "Parsing Errors", _ => f.ToString() };
     private static string FolderIcon(SystemFolder f) => f switch { SystemFolder.RawInput => "raw-input", SystemFolder.AiProcessing => "processing", SystemFolder.Inbox => "inbox", SystemFolder.Review => "review", SystemFolder.Duplicates => "duplicates", _ => "warning" };
     private static string FolderDescription(SystemFolder f) => f switch { SystemFolder.RawInput => "Waiting for preparation", SystemFolder.AiProcessing => "Active work and retries", SystemFolder.Inbox => "Ready for your programme", SystemFolder.Review => "Possible duplicates to review", SystemFolder.Duplicates => "Retained duplicate material", _ => "Processing needs attention" };

@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -9,6 +11,9 @@ using RadioManager.Worker;
 
 public static class CloudRuntimeTests
 {
+    private const string OriginKey = "RadioManager__PublicOrigin";
+    private const string ConsoleOrigin = "https://console.example.test";
+
     // The suite runner owns and provisions a disposable real Azurite workspace. No production auth bypass.
     public static async Task RunAsync(AzureWorkspace workspace, Action<bool, string> check)
     {
@@ -49,8 +54,9 @@ public static class CloudRuntimeTests
         using var telegram = new TelegramHttp(); using var telegramHttp = new HttpClient(telegram);
         using var embed = new EmbeddingHttp("provider-response-model-v2"); using var embedHttp = new HttpClient(embed);
         var options = Options(revised);
-        var transports = new CloudWorkerTransports { Preparation = modelHttp, Classifier = modelHttp, Telegram = telegramHttp, Embeddings = embedHttp };
-        var one = (await topics.CreateAsync(new("Fictional Rowan may leave Northstar.", "Human title one", "", "synthetic runtime"))).Topic;
+        var transports = new CloudWorkerTransports { Preparation = modelHttp, Telegram = telegramHttp, Embeddings = embedHttp };
+        const string sourceId = "telegram:77:10";
+        var one = (await topics.CreateAsync(new("Fictional Rowan may leave Northstar.", "Human title one", "", "synthetic runtime", sourceId))).Topic;
         var two = (await topics.CreateAsync(new("Fictional Rowan may leave Northstar.", "Human title two", "", "synthetic runtime"))).Topic;
         await workspace.Queue.ClearMessagesAsync(); // Simulated admission enqueue loss; commits remain.
         await workspace.MutateAsync((tx, _) => { tx.Delete("signal:prepare:" + one.Id.ToString("D")); return Task.FromResult(true); });
@@ -100,20 +106,116 @@ public static class CloudRuntimeTests
         check(!idle.NotificationSent && (await workspace.ReadAsync()).Generation == idleGeneration,
             "cloud runtime: an unchanged idle workspace creates no commit history or work wake");
 
-        // No Telegram keys/model clients are involved in constructing this committed completion's delivery intent.
-        var completion = (await (await workspace.ReadAsync()).ListAsync<CloudCompletionRecord>("completion:")).First();
-        const string sourceId = "synthetic:telegram:origin";
-        await workspace.MutateAsync((tx, _) =>
+        // A predecessor completion with a Telegram origin can finish without backfilling an acceptance.
+        const long legacyBot = 12344;
+        var completion = (await (await workspace.ReadAsync()).ListAsync<CloudCompletionRecord>("completion:"))
+            .Single(c => c.TopicId == one.Id && c.FinalFolder == SystemFolder.Inbox);
+        var deliveryKey = CloudTelegramRecords.DeliveryKey(legacyBot, completion.AttemptId.ToString("D"));
+        Task SetLegacyOrigin(long originalMessage) => workspace.MutateAsync((tx, _) =>
         {
-            tx.Set(CloudRecords.CompletionKey(completion.AttemptId), completion with { SourceUniqueId = sourceId });
-            tx.Set(CloudTelegramRecords.OriginKey(sourceId), new CloudTelegramOrigin(sourceId, 12345, 77, 10, 42, "editor"));
+            tx.Set(CloudTelegramRecords.OriginKey(sourceId), new CloudTelegramOrigin(sourceId, legacyBot, 77, originalMessage, 42, "editor"));
+            CloudRecords.Signal(tx, "delivery", completion.AttemptId.ToString("D"));
             return Task.FromResult(true);
         });
-        await new CloudReconciler(workspace).ReconcileAsync();
-        var deliveryKey = CloudTelegramRecords.DeliveryKey(12345, completion.AttemptId.ToString("D"));
-        check(await (await workspace.ReadAsync()).GetAsync<CloudTelegramDelivery>(deliveryKey) is { State: "Pending" }, "cloud runtime: Storage-only restart recovers committed completion delivery");
-        using (var worker = new CloudWorker(workspace, options, transports)) await worker.RunBatchAsync();
-        check(await (await workspace.ReadAsync()).GetAsync<CloudTelegramDelivery>(deliveryKey) is { State: "Sent" } && telegram.Calls == 1, "cloud runtime: injected Telegram HTTP executes the real durable outbox on a work batch");
+        await SetLegacyOrigin(11);
+        await CloudTelegramRecovery.ReconcileAsync(workspace);
+        var mismatched = await workspace.ReadAsync();
+        check(await mismatched.GetAsync<CloudTelegramDelivery>(deliveryKey) is null &&
+            !mismatched.Keys("signal:delivery:" + completion.AttemptId.ToString("D")).Any(),
+            "cloud runtime: a Telegram origin pointing at a different original message cannot queue a ready reply");
+        await SetLegacyOrigin(10);
+        check(await CloudConsole.RunAsync(["reconcile"], workspaceFactory: () => workspace, workOptions: Forbidden) == 0 && telegram.Calls == 0,
+            "cloud runtime: storage-only reconciliation of a committed Telegram completion makes no Bot API call");
+        var legacyReceiptKey = CloudTelegramRecords.DeliveryKey(legacyBot, CloudTelegramRecords.AcceptedId(legacyBot, 77, 10));
+        var legacySnapshot = await workspace.ReadAsync();
+        check(await legacySnapshot.GetAsync<CloudTelegramDelivery>(deliveryKey) is { State: "Pending" } &&
+            await legacySnapshot.GetAsync<CloudTelegramDelivery>(legacyReceiptKey) is null,
+            "cloud runtime: storage-only restart recovers committed completion delivery without inventing a receipt");
+        using (var worker = new CloudWorker(workspace, Options(revised, legacyBot), transports)) await worker.RunBatchAsync();
+        check(await (await workspace.ReadAsync()).GetAsync<CloudTelegramDelivery>(deliveryKey) is { State: "Sent", ResponseChatId: 77 } &&
+            telegram.Attempts is [{ Status: HttpStatusCode.OK } legacy] &&
+            IsReply(legacy.Body, 77, 10, $"{completion.Title}\nFinal location: {completion.FinalFolder}\nOpen lead: {ConsoleOrigin}/?topic={completion.TopicId:D}"),
+            "cloud runtime: a fresh worker sends the immutable historical ready snapshot to the exact original message");
+
+        // Lose the webhook notification, then reject the first real receipt with Telegram's exact 429 contract.
+        const long bot = 12345, sender = 42, chat = 42, message = 500, update = 1500;
+        const string original = "A fictional committee may reopen the Southshore library next week.";
+        const string address = "📻 News desk";
+        const string submitted = address + ": " + original;
+        var intake = new CloudTelegramUpdateStore(workspace, bot, "synthetic_bot", new Dictionary<long, string> { [sender] = "editor" });
+        string Payload(long updateId) => JsonSerializer.Serialize(new { update_id = updateId, message = new { message_id = message,
+            from = new { id = sender, is_bot = false }, chat = new { id = chat, type = "private" }, text = submitted,
+            entities = new[] { new { type = "text_mention", offset = 0, length = address.Length, user = new { id = bot } } } } });
+        var receiptKey = CloudTelegramRecords.DeliveryKey(bot, CloudTelegramRecords.AcceptedId(bot, chat, message));
+        await intake.AcceptAsync(bot, update, Payload(update));
+        await workspace.Queue.ClearMessagesAsync();
+        var updateKey = $"telegram-update:{bot}:{update:D20}";
+        await workspace.MutateAsync((tx, _) => { tx.Delete("signal:telegram:" + updateKey); return Task.FromResult(true); });
+        check(await CloudConsole.RunAsync(["reconcile"], workspaceFactory: () => workspace, workOptions: Forbidden) == 0 &&
+            await (await workspace.ReadAsync()).GetAsync<CloudWorkSignal>("signal:telegram:" + updateKey) is not null && telegram.Calls == 1,
+            "cloud runtime: credential-free reconcile restores a lost accepted-update wake without sending it");
+
+        // Use a separate synthetic bot for this conversation to start without predecessor pacing.
+        telegram.ThrottleNext = true;
+        bool? preparationSawThrottle = null;
+        model.Before = async ct =>
+        {
+            preparationSawThrottle ??= await (await workspace.ReadAsync(ct)).GetAsync<CloudTelegramDelivery>(receiptKey, ct)
+                is { State: "Pending", Diagnostic: "telegram-throttled" };
+        };
+        try
+        {
+            using var worker = new CloudWorker(workspace, options, transports);
+            check(await worker.RunOnceAsync() == QueueRunResult.Completed, "cloud runtime: fresh queue worker consumes the repaired intake notification");
+        }
+        finally { model.Before = null; }
+        var throttled = await workspace.ReadAsync();
+        var receipt = await throttled.GetAsync<CloudTelegramDelivery>(receiptKey);
+        var lead = (await throttled.ListAsync<CloudTopicRecord>("topic:")).Single(t => t.SourceUniqueId == $"telegram:{chat}:{message}");
+        var prepared = (await throttled.ListAsync<CloudCompletionRecord>("completion:")).Single(c => c.TopicId == lead.Id);
+        var readyKey = CloudTelegramRecords.DeliveryKey(bot, prepared.AttemptId.ToString("D"));
+        var receiptWake = await throttled.GetAsync<CloudWorkSignal>("signal:telegram:" + receiptKey);
+        var readyWake = await throttled.GetAsync<CloudWorkSignal>("signal:telegram:" + readyKey);
+        var pace = await throttled.GetAsync<CloudTelegramPacing>($"telegram-pacing:{bot}");
+        check(receipt is { State: "Pending", Diagnostic: "telegram-throttled" } &&
+            telegram.Attempts.Skip(1).ToArray() is [{ Status: HttpStatusCode.TooManyRequests } first] && IsReply(first.Body, chat, message, "Submission accepted."),
+            "cloud runtime: the initial receipt receives a controlled HTTP 429, with no other HTTP send");
+        check(preparationSawThrottle == true, "cloud runtime: the first model request sees the persisted receipt throttle before preparation");
+        check(lead.OriginalContent == submitted && lead.FinalContent == "Unconfirmed lead: " + original && model.Calls.Contains("Headline") &&
+            prepared.Title == original.TrimEnd('.') && prepared.FinalFolder is SystemFolder.Inbox or SystemFolder.Review,
+            "cloud runtime: the real specialized workflow saves the story without the numeric bot mention, preserves the original, and keeps the receipt throttled");
+        check(receipt is { RetryAtUtc: DateTime due } && receipt.ReadyAttemptId == prepared.AttemptId && due > throttled.UtcNowLowerBound &&
+            receiptWake?.DueAtUtc == due && readyWake?.DueAtUtc >= due && pace?.NotBeforeUtc >= due,
+            "cloud runtime: the ready outbox wake and bot-wide pacing remain deferred to the receipt retry deadline");
+        using (var early = new CloudWorker(workspace, options, transports)) await early.RunBatchAsync();
+        check(telegram.Calls == 2, "cloud runtime: restarting before the throttle deadline issues neither a retry nor an overtaking ready reply");
+
+        // Advance only the fixture's persisted retry/pacing clock; the fresh worker still owns and sends both requests.
+        await workspace.MutateAsync(async (tx, ct) =>
+        {
+            var savedReceipt = (await tx.GetAsync<CloudTelegramDelivery>(receiptKey, ct))!;
+            var elapsed = tx.UtcNowLowerBound.AddMinutes(-1);
+            tx.Set(receiptKey, savedReceipt with { RetryAtUtc = elapsed });
+            tx.Set($"telegram-pacing:{bot}", new CloudTelegramPacing(elapsed));
+            return true;
+        });
+        using (var restarted = new CloudWorker(workspace, options, transports)) await restarted.RunBatchAsync();
+        for (var i = 0; i < 4 && telegram.Calls < 4; i++)
+        {
+            await Task.Delay(1200);
+            using var pacedWorker = new CloudWorker(workspace, options, transports);
+            await pacedWorker.RunBatchAsync();
+        }
+        await intake.AcceptAsync(bot, update + 1, Payload(update + 1));
+        using (var replay = new CloudWorker(workspace, options, transports)) await replay.RunBatchAsync();
+        var delivered = await workspace.ReadAsync();
+        check(await delivered.GetAsync<CloudTelegramDelivery>(receiptKey) is { State: "Sent", ResponseChatId: chat } &&
+            await delivered.GetAsync<CloudTelegramDelivery>(readyKey) is { State: "Sent", ResponseChatId: chat } &&
+            telegram.Attempts.Skip(1).ToArray() is [_, { Status: HttpStatusCode.OK } accepted, { Status: HttpStatusCode.OK } ready] &&
+            IsReply(accepted.Body, chat, message, "Submission accepted.") && !accepted.Body.TryGetProperty("reply_markup", out _) &&
+            IsReply(ready.Body, chat, message, $"{prepared.Title}\nFinal location: {prepared.FinalFolder}\nOpen lead: {ConsoleOrigin}/?topic={lead.Id:D}") &&
+            !delivered.Keys("signal:telegram:" + receiptKey).Any() && !delivered.Keys("signal:telegram:" + readyKey).Any(),
+            "cloud runtime: receipt is first successful HTTP reply, then exactly one ready reply; replay leaves both settled");
 
         // An abandoned business lease, not the queue body, determines when a fresh attempt is permissible.
         var abandoned = (await topics.CreateAsync(new("Fictional Rowan may leave Northstar.", "Abandoned", "", "synthetic runtime"))).Topic;
@@ -172,13 +274,28 @@ public static class CloudRuntimeTests
             ["RADIOMANAGER_MODEL_ENDPOINT"] = "https://model.invalid/openai/v1/", ["RADIOMANAGER_MODEL_KEY"] = "synthetic",
             ["RADIOMANAGER_MODEL_DEPLOYMENT"] = "prepare", ["RADIOMANAGER_TELEGRAM_TOKEN"] = "12345:" + new string('x', 30),
             ["RADIOMANAGER_TELEGRAM_USERNAME"] = "synthetic_bot", ["RADIOMANAGER_TELEGRAM_USERS"] = "{\"42\":\"editor\"}",
+            [OriginKey] = ConsoleOrigin,
             ["RADIOMANAGER_RESEARCH_ENABLED"] = "false", ["RADIOMANAGER_IMAGE_ENABLED"] = "true",
             ["RADIOMANAGER_IMAGE_ENDPOINT"] = "https://image.invalid/openai/v1/", ["RADIOMANAGER_IMAGE_KEY"] = "synthetic",
             ["RADIOMANAGER_IMAGE_DEPLOYMENT"] = "vision", ["RADIOMANAGER_VOICE_ENABLED"] = "true",
             ["RADIOMANAGER_VOICE_ENDPOINT"] = "https://speech.invalid/v1/audio/transcriptions", ["RADIOMANAGER_VOICE_KEY"] = "synthetic",
             ["RADIOMANAGER_VOICE_MODEL"] = "speech", ["RADIOMANAGER_VOICE_FFMPEG"] = "/synthetic/not-executed/ffmpeg"
         };
+        foreach (var (label, value) in new (string, string?)[]
+        {
+            ("missing", null), ("HTTP", "http://console.example.test"), ("path", ConsoleOrigin + "/x"),
+            ("userinfo", "https://actor@console.example.test"), ("query", ConsoleOrigin + "/?x"), ("fragment", ConsoleOrigin + "/#x")
+        })
+        {
+            privateConfig[OriginKey] = value;
+            var rejected = false;
+            try { CloudWorkOptions.Read(privateConfig.GetValueOrDefault); }
+            catch (ArgumentException error) { rejected = error.Message == "CloudConfigurationInvalid"; }
+            check(rejected, "cloud runtime: invalid " + label + " presenter origin fails worker settings with a closed diagnostic");
+        }
+        privateConfig[OriginKey] = ConsoleOrigin;
         var features = CloudWorkOptions.Read(privateConfig.GetValueOrDefault);
+        check(features.Telegram.PublicOrigin == new Uri(ConsoleOrigin), "cloud runtime: validated presenter origin reaches the Telegram worker unchanged");
         check(features.Images?.Model.Deployment == "vision" && features.Speech?.Model == "speech" && features.ResearchModel is null
             && features.Embeddings is null, "cloud runtime: independent image/speech/research switches and deployments survive cloud composition");
 
@@ -230,6 +347,9 @@ public static class CloudRuntimeTests
         finally { Console.SetError(previousError); }
         check(errors.ToString().Trim() == "CloudRuntimeUnavailable", "cloud runtime: no exception, source or configuration content escapes error output");
 
+        await ReceiptsWhilePreparingAsync(workspace, check);
+        await ReceiptRetryDoesNotStarveAsync(workspace, check);
+
         CloudWorkOptions Forbidden() => throw new Exception("Paid configuration must not be read.");
         async Task<CloudWorkSignal?> Signal(Guid id) => await (await workspace.ReadAsync()).GetAsync<CloudWorkSignal>("signal:prepare:" + id.ToString("D"));
         async Task FinishVectors()
@@ -247,21 +367,152 @@ public static class CloudRuntimeTests
         }
     }
 
-    private static CloudWorkOptions Options(CloudVectorConfiguration vectors) => new()
+    private static async Task ReceiptsWhilePreparingAsync(AzureWorkspace workspace, Action<bool, string> check)
+    {
+        const long bot = 12346, chat = 721;
+        var options = Options(null, bot, modelTimeoutSeconds: 80);
+        var messages = Enumerable.Range(710, 11).Select(i => (long)i).ToArray();
+        await QueueSubmissionsAsync(workspace, options.Telegram, chat, messages);
+
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var model = new ModelHttp { Before = async token => { entered.TrySetResult(); await release.Task.WaitAsync(token); } };
+        using var modelHttp = new HttpClient(model);
+        using var telegram = new TelegramHttp(); using var telegramHttp = new HttpClient(telegram);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        using var worker = new CloudWorker(workspace, options, new() { Preparation = modelHttp, Telegram = telegramHttp });
+        var run = worker.RunOnceAsync(stop.Token);
+        try
+        {
+            // The worker may finish the entire paced burst before it starts the model.
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(60), stop.Token);
+            var started = Stopwatch.GetTimestamp();
+            var settled = 0;
+            while (true)
+            {
+                var snapshot = await workspace.ReadAsync(stop.Token);
+                var receipts = await snapshot.ListAsync<CloudTelegramDelivery>($"telegram-send:{bot}:", stop.Token);
+                settled = receipts.Count(r => r is { Kind: "accepted", State: "Sent", ResponseChatId: chat });
+                if (settled == messages.Length || Stopwatch.GetElapsedTime(started) >= TimeSpan.FromSeconds(36)) break;
+                await Task.Delay(200, stop.Token);
+            }
+            check(settled == messages.Length && !run.IsCompleted,
+                $"cloud runtime: the entire committed burst settles while the same worker's preparation transport is held (observed {settled}/{messages.Length})");
+            var attempts = telegram.Attempts;
+            check(attempts.Length == messages.Length && messages.All(id => attempts.Count(a =>
+                a.Status == HttpStatusCode.OK && IsReply(a.Body, chat, id, "Submission accepted.") && !a.Body.TryGetProperty("reply_markup", out _)) == 1) &&
+                attempts.Zip(attempts.Skip(1)).All(pair => Stopwatch.GetElapsedTime(pair.First.Started, pair.Second.Started) >= TimeSpan.FromSeconds(1)),
+                "cloud runtime: the accepted burst replies to each original exactly once and observes bot-wide pacing");
+        }
+        finally
+        {
+            release.TrySetResult();
+            await run;
+        }
+        var saved = (await (await workspace.ReadAsync()).ListAsync<CloudTopicRecord>("topic:"))
+            .Where(t => messages.Any(id => t.SourceUniqueId == $"telegram:{chat}:{id}")).ToArray();
+        check(await run == QueueRunResult.Completed && saved.Length == messages.Length && saved.Count(t => t.FinalContent.Length > 0) == 1,
+            "cloud runtime: the single queue worker terminates and prepares only its configured one-topic batch");
+    }
+
+    private static async Task ReceiptRetryDoesNotStarveAsync(AzureWorkspace workspace, Action<bool, string> check)
+    {
+        const long bot = 12347, chat = 722;
+        var options = Options(null, bot);
+        long[] messages = [715, 716];
+        await QueueSubmissionsAsync(workspace, options.Telegram, chat, messages);
+        long? refusedMessage = null;
+        using var telegram = new TelegramHttp { ResponseStatus = body =>
+        {
+            var original = body.GetProperty("reply_parameters").GetProperty("message_id").GetInt64();
+            refusedMessage ??= original;
+            return original == refusedMessage ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.OK;
+        } };
+        using var telegramHttp = new HttpClient(telegram);
+        using var modelHttp = new HttpClient(new ModelHttp());
+        using var worker = new CloudWorker(workspace, options, new() { Preparation = modelHttp, Telegram = telegramHttp });
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await worker.RunOnceAsync(stop.Token);
+        var failed = refusedMessage.GetValueOrDefault();
+        var healthy = messages.Single(id => id != failed);
+        string ReceiptKey(long id) => CloudTelegramRecords.DeliveryKey(bot, CloudTelegramRecords.AcceptedId(bot, chat, id));
+        var snapshot = await workspace.ReadAsync(stop.Token);
+        var retry = await snapshot.GetAsync<CloudTelegramDelivery>(ReceiptKey(failed), stop.Token);
+        var signal = await snapshot.GetAsync<CloudWorkSignal>("signal:telegram:" + ReceiptKey(failed), stop.Token);
+        var untilDue = retry?.RetryAtUtc - snapshot.UtcNowLowerBound;
+        check(telegram.Attempts is [{ Status: HttpStatusCode.ServiceUnavailable } first] && IsReply(first.Body, chat, failed, "Submission accepted.") &&
+            retry is { State: "Pending", Diagnostic: "telegram-rejected-retry" } && signal?.DueAtUtc == retry.RetryAtUtc &&
+            untilDue > TimeSpan.Zero && untilDue <= TimeSpan.FromSeconds(7),
+            "cloud runtime: a known receipt rejection terminates the batch without spinning and retains its actual retry deadline");
+
+        // Wait for the real persisted deadline; do not rewrite pacing or retry state to arrange the result.
+        await Task.Delay(untilDue!.Value + TimeSpan.FromSeconds(1), stop.Token);
+        await worker.RunBatchAsync(stop.Token);
+        snapshot = await workspace.ReadAsync(stop.Token);
+        var healthyReplies = telegram.Attempts.Count(a => a.Status == HttpStatusCode.OK && IsReply(a.Body, chat, healthy, "Submission accepted."));
+        check(healthyReplies == 1 && await snapshot.GetAsync<CloudTelegramDelivery>(ReceiptKey(healthy), stop.Token) is { State: "Sent" } &&
+            await snapshot.GetAsync<CloudTelegramDelivery>(ReceiptKey(failed), stop.Token) is { State: "Pending" },
+            $"cloud runtime: an eligible receipt is not starved by an older repeatedly rejected receipt (healthy receipts: {healthyReplies}/1)");
+    }
+
+    private static async Task QueueSubmissionsAsync(AzureWorkspace workspace, CloudTelegramOptions options, long chat, long[] messages)
+    {
+        const long sender = 42;
+        var intake = new CloudTelegramUpdateStore(workspace, options.BotId, options.Username, options.CurrentApproved());
+        await workspace.Queue.ClearMessagesAsync();
+        foreach (var message in messages)
+            await intake.AcceptAsync(options.BotId, message, JsonSerializer.Serialize(new { update_id = message, message = new
+            {
+                message_id = message, from = new { id = sender, is_bot = false }, chat = new { id = chat, type = "private" },
+                text = $"/add_news Fictional council {message} may restore its park."
+            } }));
+    }
+
+    private static CloudWorkOptions Options(CloudVectorConfiguration? vectors, long bot = 12345, int modelTimeoutSeconds = 5) => new()
     {
         Model = new(new Uri("https://model.invalid/openai/v1/"), "synthetic-key", "synthetic-deployment"),
-        Telegram = new(12345, "synthetic_bot", "12345:" + new string('x', 30), () => new Dictionary<long, string> { [42] = "editor" }),
-        Dispatch = new() { BatchSize = 1, Concurrency = 1 }, Preparation = new() { Lease = TimeSpan.FromSeconds(120), ModelTimeout = TimeSpan.FromSeconds(5), MaximumModelAttempts = 1 },
+        Telegram = new(bot, "synthetic_bot", $"{bot}:" + new string('x', 30), () => new Dictionary<long, string> { [42] = "editor" }, new Uri(ConsoleOrigin)),
+        Dispatch = new() { BatchSize = 1, Concurrency = 1 }, Preparation = new() { Lease = TimeSpan.FromSeconds(120), ModelTimeout = TimeSpan.FromSeconds(modelTimeoutSeconds), MaximumModelAttempts = 1 },
         Embeddings = vectors
     };
     private static async Task Throws<T>(Func<Task> action) where T : Exception
     { try { await action(); } catch (T) { return; } throw new Exception("Expected closed rejection: " + typeof(T).Name); }
 
+    private static bool IsReply(JsonElement body, long chat, long message, string text) => body.GetProperty("chat_id").GetInt64() == chat &&
+        body.GetProperty("text").GetString() == text && !body.TryGetProperty("parse_mode", out _) &&
+        body.GetProperty("link_preview_options").GetProperty("is_disabled").GetBoolean() &&
+        body.TryGetProperty("reply_parameters", out var reply) && reply.GetProperty("message_id").GetInt64() == message &&
+        !reply.GetProperty("allow_sending_without_reply").GetBoolean();
+
+    private sealed record SendAttempt(JsonElement Body, HttpStatusCode Status, long Started);
     private sealed class TelegramHttp : HttpMessageHandler
     {
-        public int Calls;
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
-        { Calls++; if (!request.RequestUri!.AbsolutePath.EndsWith("/sendMessage", StringComparison.Ordinal)) throw new Exception("Unexpected synthetic bot route"); return Task.FromResult(Json(new { ok = true, result = new { message_id = 44, chat = new { id = 77 } } })); }
+        public bool ThrottleNext;
+        public Func<JsonElement, HttpStatusCode>? ResponseStatus;
+        private readonly ConcurrentQueue<SendAttempt> attempts = new();
+        public SendAttempt[] Attempts => attempts.ToArray();
+        public int Calls => attempts.Count;
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var started = Stopwatch.GetTimestamp();
+            if (!request.RequestUri!.AbsolutePath.EndsWith("/sendMessage", StringComparison.Ordinal)) throw new Exception("Unexpected synthetic bot route");
+            using var doc = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+            var body = doc.RootElement.Clone();
+            var status = ThrottleNext ? HttpStatusCode.TooManyRequests : ResponseStatus?.Invoke(body) ?? HttpStatusCode.OK;
+            attempts.Enqueue(new(body, status, started));
+            ThrottleNext = false;
+            if (status == HttpStatusCode.TooManyRequests)
+            {
+                var throttle = Json(new { ok = false, error_code = 429, parameters = new { retry_after = 60 } });
+                throttle.StatusCode = status; return throttle;
+            }
+            if (status != HttpStatusCode.OK)
+            {
+                var rejection = Json(new { ok = false, error_code = (int)status });
+                rejection.StatusCode = status; return rejection;
+            }
+            return Json(new { ok = true, result = new { message_id = 44 + Calls, chat = new { id = body.GetProperty("chat_id").GetInt64() } } });
+        }
     }
     private sealed class EmbeddingHttp(string responseModel) : HttpMessageHandler
     {
@@ -287,7 +538,8 @@ public static class CloudRuntimeTests
             var instructions = messages.First(m => m.GetProperty("role").GetString() is "system" or "developer").GetProperty("content").GetString()!;
             var data = messages.Last(m => m.GetProperty("role").GetString() == "user").GetProperty("content").GetString()!;
             using var payload = JsonDocument.Parse(data); var input = payload.RootElement;
-            var step = instructions.Contains("Independently compare") ? "Fidelity" : instructions.Contains("Extract central") ? "Extraction" : instructions.Contains("Compare extracted") ? "Similarity" : "Editorial";
+            var step = instructions.Contains("Independently compare") ? "Fidelity" : instructions.Contains("Extract central") ? "Extraction" :
+                instructions.Contains("Generate a short factual") ? "Headline" : instructions.Contains("Compare extracted") ? "Similarity" : "Editorial";
             Calls.Add(step);
             if (Before is not null) await Before(ct);
             object output;
@@ -296,12 +548,22 @@ public static class CloudRuntimeTests
                 var table = input.GetProperty("PassageTable").EnumerateArray().ToArray();
                 output = new { MeaningPassageId = table[0].GetProperty("PassageId").GetString(), Passages = table.Select(p => new { PassageId = p.GetProperty("PassageId").GetString(), ExpressedUncertainty = true }).ToArray(), References = Array.Empty<string>() };
             }
-            else if (step == "Editorial") output = new NewsArticle("Fictional Rowan may leave Northstar.");
+            else if (step == "Headline")
+            {
+                var claim = input.GetProperty("ClaimTable")[0];
+                output = new NewsHeadline(claim.GetProperty("Text").GetString()!.TrimEnd('.'), [claim.GetProperty("ClaimId").GetString()!]);
+            }
+            else if (step == "Editorial") output = new NewsArticle(input.GetProperty("ExtractedNews").GetProperty("Meaning").GetString()!);
             else if (step == "Fidelity")
             {
                 var evidence = input.GetProperty("Sources").EnumerateArray().Where(s => !string.IsNullOrWhiteSpace(s.GetProperty("Text").GetString()))
                     .Select(s => new SourceEvidence(s.GetProperty("SourceId").GetString()!, s.GetProperty("Text").GetString()!)).ToArray();
-                output = new FidelityReview([new(input.GetProperty("Article").GetString()!, evidence, "Equivalent", "Controlled alignment retains uncertainty and the same fictional event.")], []);
+                const string reason = "Controlled alignment retains uncertainty and the same fictional event.";
+                var headline = input.TryGetProperty("GeneratedTitle", out var title) ? title.GetString() : null;
+                SourceEvidence[] headlineEvidence = headline is null ? [] : input.GetProperty("HeadlineClaimTable").EnumerateArray().Take(1)
+                    .Select(c => new SourceEvidence(c.GetProperty("SourceId").GetString()!, c.GetProperty("Text").GetString()!)).ToArray();
+                output = new FidelityReview([new(input.GetProperty("Article").GetString()!, evidence, "Equivalent", reason)],
+                    headline is null ? [] : [new(headline, headlineEvidence, "Supported", reason)]);
             }
             else output = new SimilarityReview(input.GetProperty("CurrentPersistedCandidates").EnumerateArray().Select(c => new SimilarityJudgment(c.GetProperty("Id").GetString()!, "Unrelated", false, "Synthetic unrelated comparison.")).ToArray());
             return Json(new { id = "synthetic", @object = "chat.completion", created = 1, model = "synthetic", choices = new[] { new { index = 0, message = new { role = "assistant", content = JsonSerializer.Serialize(output) }, finish_reason = "stop" } }, usage = new { prompt_tokens = 1, completion_tokens = 1, total_tokens = 2 } });

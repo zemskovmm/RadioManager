@@ -145,14 +145,18 @@ public sealed class TextPreparationService : IDisposable
     {
         s.Step = PreparationStep.Sources;
         await processing.ReportProgressAsync(s.Attempt, ProcessingStage.Extracting, ct);
-        s.Topic = await topics.GetAsync(s.Attempt.TopicId, ct) ?? throw new ProcessingOwnershipException();
+        var (topic, addressing) = await topics.GetForPreparationAsync(s.Attempt.TopicId, ct);
+        s.Topic = topic ?? throw new ProcessingOwnershipException();
         if (voice is null && s.Topic.Attachments.Any(VoicePreparation.IsVoice))
             throw new InterventionException(ProcessingError.TranscriptionUnavailable);
         if (images is null && s.Topic.Attachments.Any(a => a.Kind == AttachmentKind.OriginalImage || a.MediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase)))
             throw new InterventionException(ProcessingError.ImageUnderstandingUnavailable);
         s.Links = WebSourceService.ExtractLinks(s.Topic.OriginalContent).ToArray();
         if (s.Links.Length > 8 || s.Topic.OriginalContent.Length > 64000) throw new InterventionException(ProcessingError.InputTooLarge);
-        s.SourceBodies.Add(new("submission", SourceFidelity.WithoutLinks(s.Topic.OriginalContent)));
+        var safeForFallback = true;
+        var submission = addressing?.WithoutAddress(s.Topic.OriginalContent, out safeForFallback) ?? s.Topic.OriginalContent;
+        s.Submission = safeForFallback ? submission : "";
+        s.SourceBodies.Add(new("submission", SourceFidelity.WithoutLinks(submission)));
         var submitted = s.Links;
         s.Links = [];
         using var bounded = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -367,14 +371,15 @@ public sealed class TextPreparationService : IDisposable
     private async Task Headline(State s, CancellationToken ct)
     {
         s.Step = PreparationStep.Headline;
+        if (s.Fallback) return;
         s.Title = s.Topic!.Title;
         if (!string.IsNullOrEmpty(s.Title)) return;
-        if (s.Fallback) { s.Title = "Unconfirmed lead"; return; }
         var table = HeadlineClaims.Create(s.SourceBodies);
         var input = JsonSerializer.Serialize(new { ExtractedNews = s.Facts, ClaimTable = table });
         if (input.Length > 384000) throw new InterventionException(ProcessingError.InputTooLarge);
         s.Title = (await Stage<NewsHeadline>(s, Hash(s.SourceIdentity + input), input, headline => {
-            Text(headline.Title, 500);
+            if (!PreparationHeadline.IsNewsTitle(headline.Title, s.Topic.Attachments))
+                throw new InvalidPreparationException("news headline shape");
             SourceFidelity.Headline(HeadlineClaims.Resolve(headline, table, s.SourceBodies), headline.Title);
         }, ct)).Title;
     }
@@ -413,13 +418,8 @@ public sealed class TextPreparationService : IDisposable
             review => SourceFidelity.Review(review, s.SourceBodies, s.Article.Markdown, generatedTitle, summary: true), ct);
         // A submission (including a transcription or interpretation) is never public corroboration.
         // Even a well-formed approving assessment must cite actual acquired public text.
-        if (!review.Article.All(p => p.Evidence.Any(e => s.Links.Contains(e.SourceId, StringComparer.Ordinal))))
-        {
-            if (!s.UseProviderSummary) s.Article = new("Unconfirmed lead: " + s.Article.Markdown);
-            if (generatedTitle is not null) s.Title = "Unconfirmed: " + s.Title;
-        }
-        else if (generatedTitle is not null && !review.Headline.All(p => p.Evidence.Any(e => s.Links.Contains(e.SourceId, StringComparer.Ordinal))))
-            s.Title = "Unconfirmed: " + s.Title;
+        if (!s.UseProviderSummary && !review.Article.All(p => p.Evidence.Any(e => s.Links.Contains(e.SourceId, StringComparer.Ordinal))))
+            s.Article = new("Unconfirmed lead: " + s.Article.Markdown);
         SourceFidelity.Summary(s.Article.Markdown, s.UseProviderSummary);
         if (s.Title is not null) Text(s.Title, 500);
     }
@@ -498,7 +498,7 @@ public sealed class TextPreparationService : IDisposable
         s.UseProviderSummary = false;
         s.Article = new(excerpt.Length == 0 ? "Unconfirmed lead retained; supporting source content was unavailable."
             : "Unconfirmed submitted note: “" + excerpt + "”. Supporting details could not be verified.");
-        s.Title = string.IsNullOrEmpty(s.Topic.Title) ? "Unconfirmed lead" : s.Topic.Title;
+        s.Title = PreparationHeadline.Fallback(s.Topic, s.SourceBodies, s.Submission);
         s.Facts = new(excerpt.Length == 0 ? "Unconfirmed lead" : excerpt, [excerpt.Length == 0 ? "Unconfirmed lead" : excerpt], [], ["Unconfirmed lead"], []);
     }
     private static void Text(string? value, int limit) { if (string.IsNullOrWhiteSpace(value) || value.Length > limit || value.Contains('\0')) throw new InvalidPreparationException(); }
@@ -513,6 +513,7 @@ public sealed class TextPreparationService : IDisposable
         internal ProcessingAttempt Attempt = attempt;
         internal PreparationStep Step;
         internal Topic? Topic;
+        internal string Submission = "";
         internal string[] Links = [];
         internal List<PreparationSource> SourceBodies = [];
         internal HashSet<string> UncertainSources = [];

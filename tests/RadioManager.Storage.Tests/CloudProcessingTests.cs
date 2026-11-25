@@ -57,7 +57,7 @@ public static class CloudProcessingTests
             && completion.TopicRevision == published.Revision && completion.ReviewToken is { Length: 32 },
             "cloud processing: atomic completion snapshots published revision and opaque Review token");
         var delivery = await snapshot.GetAsync<CloudWorkSignal>("signal:delivery:" + first.AttemptId.ToString("D"));
-        check(delivery?.Id == first.AttemptId.ToString("D") && delivery.Kind == "delivery", "cloud processing: durable completion notification accompanies publication");
+        check(delivery is null, "cloud processing: a Review snapshot without a Telegram submission does not request an outbound notification");
         check((await processing.GetDiagnosticsAsync(original.Id)) is { Stage: ProcessingStage.Completed, AttemptId: null, LeaseUntilUtc: null, RetryAtUtc: null },
             "cloud processing: successful completion relinquishes ownership");
         await Fenced(first);

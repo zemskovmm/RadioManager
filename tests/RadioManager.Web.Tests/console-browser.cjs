@@ -8,6 +8,12 @@ function check(value,label) { if(!value) throw new Error(label); checks++; }
  const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || (fs.existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome') ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : undefined),headless:true});
  try {
  const context=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1512,height:982}});
+ const unexpectedNetwork=[];
+ await context.route('**/*',route=>{
+   const origin=new URL(route.request().url()).origin;
+   if(origin===f.origin)return route.continue();
+   unexpectedNetwork.push(origin);return route.abort();
+ });
  const page=await context.newPage();page.setDefaultTimeout(10000);
  const evidence=path.resolve(process.env.RADIOMANAGER_UI_EVIDENCE || '.AI/artifacts/presenter-ui-redesign/browser');
  fs.mkdirSync(evidence,{recursive:true});
@@ -48,15 +54,54 @@ function check(value,label) { if(!value) throw new Error(label); checks++; }
  const errors=[];page.on('pageerror',e=>errors.push(e.message));
  const anonymous=await context.request.get(f.origin+`/topics/${f.topic}/attachments/${f.image}`,{maxRedirects:0});
  check(anonymous.status()===302,'anonymous attachment blocked');
- const challenge=await context.request.get(f.origin+'/auth/sign-in',{maxRedirects:0});
- const state=new URL(challenge.headers().location).searchParams.get('state');
- const callback=await context.request.get(f.origin+'/signin-google?code=controlled-code&state='+encodeURIComponent(state),{maxRedirects:0});
- check(callback.status()===302,'real Google handler issues session');
+ const leadUrl=f.readyUrl;
+ check(leadUrl===new URL('/?topic='+f.historyTopic,f.origin).href,'generated link targets the exact historical Topic');
+ async function startLeadSignIn(session,code) {
+  const entry=await session.request.get(leadUrl,{maxRedirects:0});
+  check(entry.status()===302 && !(await entry.text()).includes('Historical programme item'),'anonymous lead link challenges without Topic data');
+  const login=new URL(entry.headers().location,f.origin);
+  check(login.origin===f.origin && login.pathname==='/auth/sign-in' && login.searchParams.get('ReturnUrl')===leadUrl.slice(f.origin.length),'challenge retains exact local lead URL');
+  const start=await session.request.get(login.href,{maxRedirects:0});
+  const challenge=new URL(start.headers().location);
+  check(start.status()===302 && challenge.hostname==='accounts.google.com' && challenge.searchParams.get('redirect_uri')===f.origin+'/signin-google','real Google challenge with exact callback');
+  const state=challenge.searchParams.get('state');
+  check(state && state.length>20,'real protected OAuth state');
+  return f.origin+'/signin-google?'+new URLSearchParams({code,state});
+ }
+ const outsider=await browser.newContext({ignoreHTTPSErrors:true});
+ try {
+  const denied=await outsider.request.get(await startLeadSignIn(outsider,'outsider'),{maxRedirects:0});
+  check(denied.status()===302 && denied.headers().location==='/auth/denied' && !(await outsider.cookies(f.origin)).some(c=>c.name==='__Host-RadioManager'),'unapproved Google identity gets no session even with the exact link');
+  const retried=await outsider.request.get(leadUrl,{maxRedirects:0});
+  check(retried.status()===302 && !(await retried.text()).includes('Historical programme item'),'denied identity still gets no Topic data');
+ } finally {await outsider.close();}
+ await page.goto(await startLeadSignIn(context,'controlled-code'));
+ await page.waitForSelector('.console[data-interactive="true"]');
+ check(page.url()===leadUrl && (await context.cookies(f.origin)).some(c=>c.name==='__Host-RadioManager' && c.secure && c.httpOnly),'approved Google callback returns to the exact lead URL with a real session');
+ const linkedCard=page.locator(`.topic-card.selected[data-topic-id="${f.historyTopic}"]`);
+ await linkedCard.waitFor();
+ check(await page.locator('#topic-title').inputValue()==='Historical programme item' && (await page.locator('.topic-meta').innerText()).includes('01 Nov 2026'),'hydrated MySQL lead link selects the exact Topic in history');
+ const opened=path.join(path.dirname(fixturePath),'assert-opened'); fs.writeFileSync(opened,'');
+ for(let i=0;i<100&&!fs.existsSync(opened+'-done');i++) await new Promise(r=>setTimeout(r,100));
+ check(fs.existsSync(opened+'-done'),'opening the linked Topic leaves its stored record unchanged');
+ await page.locator('#topic-title').fill('Keep this lead draft');
+ await page.getByRole('button',{name:'Discard changes',exact:true}).waitFor();
+ await page.evaluate(url=>Blazor.navigateTo(url),f.inboxUrl);
+ await page.getByRole('status').filter({hasText:'Finish the current action or discard edits'}).waitFor();
+ check(await linkedCard.count()===1 && await page.locator('#topic-title').inputValue()==='Keep this lead draft','interactive query change cannot replace an unsaved draft or selection');
+ await page.getByRole('button',{name:'Discard changes',exact:true}).click();
+ await page.getByText(/Changes discarded/).waitFor();
+ check(await linkedCard.count()===1 && await page.locator('#topic-title').inputValue()==='Historical programme item','discard does not automatically reopen the blocked link');
+ for(const [url,notice] of [[new URL('/?topic=not-a-guid',f.origin).href,'This lead link is invalid.'],[f.missingUrl,'This topic no longer exists. Search again.']]) {
+  await page.goto(url);
+  await page.getByText(notice,{exact:true}).waitFor();
+  check(await page.locator('.topic-card.selected, #topic-title').count()===0,'no unrelated Topic selected by a bad link: '+notice);
+ }
  await page.goto(f.origin);await page.waitForSelector('.location-header h1');
  await page.waitForSelector('.console[data-interactive="true"]');
  // Wait for the interactive circuit: an actual state-changing event must produce its expected view.
  async function location(name) {await page.getByRole('button',{name,exact:true}).click(); await page.waitForFunction(t=>document.querySelector('.location-header h1')?.textContent===t,name); await page.waitForFunction(()=>document.querySelector('.feed')?.getAttribute('aria-busy')==='false');}
- check(await page.getByText('This week’s programme',{exact:true}).count()===1,'persisted current contents');
+ check(await page.getByText('This week’s programme',{exact:true}).count()===1 && await page.locator('.topic-card.selected').count()===0 && await page.locator('.location-header h1').innerText()==='Current episode','plain root opens persisted current contents without selecting a Topic');
  check(await page.locator('.topbar .profile').getByText('Team Presenter').count()===1 && await page.locator('.topbar .profile').getByRole('button',{name:'Sign out'}).count()===1,'profile and sign-out in upper area');
  check(await page.locator('.navigation .settings').getByText('Settings',{exact:true}).count()===1,'labelled settings in navigation');
  check(await page.locator('.navigation .nav-row svg').count()>=6,'navigation uses consistent outline icons');
@@ -109,8 +154,15 @@ function check(value,label) { if(!value) throw new Error(label); checks++; }
  for(let i=0;i<100&&!fs.existsSync(path.join(path.dirname(fixturePath),'search-move-done'));i++) await new Promise(r=>setTimeout(r,100));
  check(fs.existsSync(path.join(path.dirname(fixturePath),'search-move-done')),'search result moved concurrently');
  await page.locator('.search-result').filter({hasText:'Topic: Historical programme item'}).click();
- await page.waitForFunction(()=>document.querySelector('#topic-title')?.value==='Historical programme item');
+ await page.waitForFunction(()=>document.querySelector('#topic-title')?.value==='Renamed programme item');
  check((await page.locator('.topic-meta').innerText()).includes('Review'),'stale search result opens actual moved location');
+ const reopened=await context.newPage();
+ try {
+  await reopened.goto(leadUrl);
+  await reopened.waitForSelector('.console[data-interactive="true"]');
+  await reopened.locator(`.topic-card.selected[data-topic-id="${f.historyTopic}"]`).waitFor();
+  check(await reopened.locator('#topic-title').inputValue()==='Renamed programme item' && await reopened.locator('.location-header h1').innerText()==='Review','same generated lead link selects renamed Topic after move from history to Review');
+ } finally {await reopened.close();}
  fs.writeFileSync(path.join(path.dirname(fixturePath),'search-restore'),'');
  for(let i=0;i<100&&!fs.existsSync(path.join(path.dirname(fixturePath),'search-restore-done'));i++) await new Promise(r=>setTimeout(r,100));
  check(fs.existsSync(path.join(path.dirname(fixturePath),'search-restore-done')),'historical fixture restored');
@@ -307,6 +359,8 @@ function check(value,label) { if(!value) throw new Error(label); checks++; }
  check(errors.length===0,'no browser errors: '+errors.join(','));
  await page.getByRole('button',{name:'Sign out',exact:true}).click();await page.getByText('Signed out.',{exact:false}).waitFor();
  check((await context.request.get(f.origin+`/topics/${f.topic}/attachments/${f.image}`,{maxRedirects:0})).status()===302,'signed-out attachments blocked');
+ check((await context.request.get(leadUrl,{maxRedirects:0})).status()===302,'same generated link requires sign-in after sign-out');
+ check(unexpectedNetwork.length===0,'no live identity or other third-party browser requests: '+unexpectedNetwork.join(','));
  console.log(`PASS ${checks} real Chromium presenter-console checks at 1512×982, isolated MySQL, actual OAuth cookie boundary with controlled backchannel.`);
  }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1});

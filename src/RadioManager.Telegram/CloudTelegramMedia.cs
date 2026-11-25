@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text.Json;
 using RadioManager.Backend;
 using RadioManager.Storage;
@@ -18,7 +17,8 @@ public sealed partial class CloudTelegramRuntime
     private async Task RequireOwnerAsync(WorkspaceTransaction tx, CloudTelegramSource source, CancellationToken ct)
     {
         var row = await tx.GetAsync<CloudTelegramSource>(source.Key, ct);
-        if (row is not { State: "Working" } || row.Owner != source.Owner || row.LeaseUntilUtc is not DateTime until || until <= tx.UtcNowLowerBound) throw new WorkspaceLeaseExpiredException();
+        if (row is not { State: "Working" } || row != source || row.LeaseUntilUtc is not DateTime until || until <= tx.UtcNowLowerBound)
+            throw new WorkspaceLeaseExpiredException();
         await tx.FenceAsync(until, ct);
         if (!await access.IsCurrentAsync(source.SenderId, source.InternalUser, ct)) throw new TelegramFailure("routing-unauthorized", permanent: true);
     }
@@ -76,70 +76,4 @@ public sealed partial class CloudTelegramRuntime
             tx.Set(MediaKey(source), result); return result;
         }, ct);
     }
-    private Task<CloudTelegramMediaRecord> ChangeMediaAsync(CloudTelegramSource source, Func<CloudTelegramMediaRecord, CloudTelegramMediaRecord> change, CancellationToken ct)
-        => workspace.MutateAsync(async (tx, token) =>
-        {
-            await RequireOwnerAsync(tx, source, token);
-            var row = await tx.GetAsync<CloudTelegramMediaRecord>(MediaKey(source), token) ?? throw new InvalidDataException("Missing retained media.");
-            var result = change(row); tx.Set(MediaKey(source), result); return result;
-        }, ct);
-    private async Task<SubmissionOriginal[]> OpenOriginalsAsync(CloudTelegramMediaRecord staged, CancellationToken ct)
-    {
-        if (staged.Originals.Count is < 1 or > 2 || staged.Originals.Sum(a => a.ByteLength) > 12 * 1024 * 1024) throw new TelegramFailure("media-original-rejected", permanent: true);
-        var result = new List<SubmissionOriginal>();
-        foreach (var info in staged.Originals)
-        {
-            await using var stream = await workspace.OpenAttachmentAsync(info.Id, ct); using var bytes = new MemoryStream();
-            var buffer = new byte[65536]; int read;
-            while ((read = await stream.ReadAsync(buffer, ct)) > 0)
-            {
-                if (bytes.Length + read > CloudTelegramApi.FileLimit) throw new TelegramFailure("media-original-rejected", permanent: true);
-                bytes.Write(buffer, 0, read);
-            }
-            var value = bytes.ToArray();
-            if (value.LongLength != info.ByteLength || Convert.ToHexString(SHA256.HashData(value)) != info.Sha256) throw new TelegramFailure("media-original-rejected", permanent: true);
-            result.Add(new(info, value));
-        }
-        return result.ToArray();
-    }
-    private async Task<string?> MeaningAsync(CloudTelegramSource source, JsonElement update, CancellationToken ct)
-    {
-        CloudTelegramMediaRecord staged;
-        try { staged = await StageAsync(source, update, ct); }
-        catch (OperationCanceledException) { throw; }
-        catch (TelegramFailure f) when (f.DelaySeconds > 5) { throw; }
-        catch { return null; }
-        if (!staged.Available || !hasMediaUnderstanding || staged.State is "Expired" or "Started" or "Failed") return null;
-        var originals = await OpenOriginalsAsync(staged, ct);
-        if (staged.State == "Complete")
-        {
-            if (staged.CapabilityIdentity != media.Identity || staged.Interpretation is null) return null;
-            try { media.ValidateRetained(originals, staged.Interpretation); return staged.Interpretation; } catch { return null; }
-        }
-        await ChangeMediaAsync(source, r => r with { State = "Started", CapabilityIdentity = media.Identity }, ct);
-        try
-        {
-            var values = new List<string>();
-            foreach (var original in originals)
-            {
-                values.Add(await media.Interpret(original, ct));
-                await ChangeMediaAsync(source, r => r with { Interpretation = JsonSerializer.Serialize(values) }, ct);
-            }
-            var interpretation = JsonSerializer.Serialize(values); media.ValidateRetained(originals, interpretation);
-            await ChangeMediaAsync(source, r => r with { State = "Complete", Interpretation = interpretation }, ct);
-            return interpretation;
-        }
-        catch (OperationCanceledException) { throw; }
-        catch
-        {
-            await ChangeMediaAsync(source, r => r with { State = "Failed" }, ct); return null;
-        }
-    }
-    private Task<bool> ReleaseMediaAsync(CloudTelegramSource source, CancellationToken ct) => workspace.MutateAsync(async (tx, token) =>
-    {
-        await RequireOwnerAsync(tx, source, token);
-        if (await tx.GetAsync<CloudTelegramMediaRecord>(MediaKey(source), token) is { } row) tx.Set(MediaKey(source), row with { Available = false });
-        // Immutable Blob bytes are never deleted, even after an uncertain editorial commit.
-        return true;
-    }, ct);
 }

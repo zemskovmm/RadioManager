@@ -154,6 +154,10 @@ configured. The web additionally receives `RADIOMANAGER_KEYS_CONTAINER=keys`,
 `ASPNETCORE_ENVIRONMENT=Production`, `ASPNETCORE_HTTP_PORTS=8080`,
 `RadioManager__PublicOrigin`, `Google__ClientId`, `Google__ClientSecret`, indexed
 `Google__ApprovedEmails__N`, and `RADIOMANAGER_TELEGRAM_WEBHOOK_SECRET`.
+The event job receives the same resolved `RadioManager__PublicOrigin` as Web for
+links in Telegram's Inbox and Review replies. Use an HTTPS origin that presenters
+can reach; a link still requires normal console sign-in. The scheduled jobs do
+not need this setting.
 
 Web receives `RADIOMANAGER_TELEGRAM_BOT_ID` and secret-backed
 `RADIOMANAGER_TELEGRAM_USERNAME`, `RADIOMANAGER_TELEGRAM_USERS`, not the bot token

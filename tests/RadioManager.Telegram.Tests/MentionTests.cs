@@ -1,7 +1,5 @@
-using System.Net;
 using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using MySqlConnector;
 using RadioManager.Backend;
 using RadioManager.Telegram;
@@ -44,7 +42,7 @@ internal static class MentionTests
         {
             var entries = updates.ToArray();
             var ids = string.Join(',', entries.Select(Id));
-            foreach (var table in new[] { "TelegramRouting", "TelegramQueries", "TelegramOrigins", "TelegramRoutingMedia" })
+            foreach (var table in new[] { "TelegramOrigins", "TelegramSubmissionReceipts" })
                 Check(await Number($"SELECT COUNT(*) FROM {table} WHERE MessageId IN ({ids})") == 0, "ignored inputs leave no " + table + " rows");
             Check(await Number("SELECT COUNT(*) FROM Topics WHERE SourceUniqueId IN (" + string.Join(',', entries.Select(u => "'" + Source(u) + "'")) + ")") == 0,
                 "ignored inputs leave no Topics");
@@ -58,14 +56,8 @@ internal static class MentionTests
             await using var server = new ControlledTelegram();
             using var api = new TelegramApi(ControlledTelegram.Token, server.Origin);
             var users = new Dictionary<long, string> { [42] = "editor-one" };
-            var settings = new TelegramSettings(ControlledTelegram.Token, 123456, mysql, privateRoot, users);
+            var settings = new TelegramSettings(ControlledTelegram.Token, 123456, mysql, privateRoot, users, new Uri("https://console.example.test"));
             var topics = new TopicService(mysql, new ManagedAttachmentStore(privateRoot));
-            var classifier = new CountingClassifier(); var interpreter = new CountingInterpreter();
-            var imageHandler = new MediaHandler(image: true); using var imageHttp = new HttpClient(imageHandler);
-            var voiceHandler = new MediaHandler(image: false); using var voiceHttp = new HttpClient(voiceHandler);
-            // The same local decoder prerequisite as MediaRoutingTests; all model HTTP is intercepted in memory.
-            using var media = new SubmissionMedia(new(new(new Uri("https://controlled.invalid/v1/"), "synthetic", "vision")),
-                new(new Uri("https://controlled.invalid/audio/transcriptions"), "synthetic", "speech", "/opt/homebrew/bin/ffmpeg"), imageHttp, voiceHttp);
             using var bitmap = new SKBitmap(24, 24); bitmap.Erase(SKColors.White);
             using var pngImage = SKImage.FromBitmap(bitmap); using var png = pngImage.Encode(SKEncodedImageFormat.Png, 90);
             server.MediaFiles["mentionpng"] = png.ToArray();
@@ -77,15 +69,14 @@ internal static class MentionTests
                 writer.Write((short)2); writer.Write((short)16); writer.Write("data"u8); writer.Write(32000); writer.Write(new byte[32000]);
             }
             server.MediaFiles["mentionwav"] = wav.ToArray();
-            TelegramIntake New() => new(settings, api, topics, currentUsers: () => users, classifier: classifier,
-                queryInterpreter: interpreter, mediaUnderstanding: media);
+            // No classifier, query interpreter, speech or vision provider is configured.
+            TelegramIntake New() => new(settings, api, topics, currentUsers: () => users);
             var intake = New(); await intake.Initialize(default);
-            (int, int, int, int, int, int, int, int) Effects() => (classifier.Calls, interpreter.Calls, imageHandler.Calls, voiceHandler.Calls,
-                server.SendCalls, server.FileRequests.Count, server.Answers.Count, server.MarkupEdits.Count);
-            var quiet = (0, 0, 0, 0, 0, 0, 0, 0);
+            (int, int, int, int) Effects() => (server.SendCalls, server.FileRequests.Count, server.Answers.Count, server.MarkupEdits.Count);
+            var quiet = (0, 0, 0, 0);
             var ignored = new List<(string Label, JsonElement Update)>
             {
-                ("untagged group message must be silent with zero inference calls", Message()),
+                ("untagged group message is silent and downloads nothing", Message()),
                 ("untagged supergroup", Message(type: "supergroup")),
                 ("untagged image", Message("", caption: true, image: true)),
                 ("untagged voice", Message("", voice: true)),
@@ -153,7 +144,7 @@ internal static class MentionTests
                     await owner.Persist(JsonSerializer.SerializeToElement(batch), default);
                     Check(await owner.Offset(default) == batch.Max(Id) + 1, "persisted ignored batch advances durable offset");
                     await intake.Drain(owner, default);
-                    Check((await owner.Pending(default)).Count == 0 && Effects() == quiet, "all ignored entries finish without spending inference budget");
+                    Check((await owner.Pending(default)).Count == 0 && Effects() == quiet, "all ignored entries finish without downloads or replies");
                 }
                 Check(await Number("SELECT COUNT(*) FROM TelegramUpdates WHERE Outcome='ignored-group-message' AND TopicId IS NULL AND Attempts=0 AND RetryAt IS NULL") == ignored.Count,
                     "ignored inbox entries have terminal outcomes without retries or Topics");
@@ -177,30 +168,25 @@ internal static class MentionTests
             }
             await NoRecords(ignored.Select(item => item.Update));
 
-            // Ignored conversation must not starve the two permitted implicit submissions per Drain.
+            // Unrelated group conversation cannot block eligible submissions in the same batch.
             var conversation = Enumerable.Range(0, 8).Select(_ => Message()).ToArray();
             var news = Enumerable.Range(0, 3).Select(_ => Message("@test_bot Local headline", entities: new[] { Mention("@test_bot") })).ToArray();
-            var calls = classifier.Calls;
             await using (var owner = new TelegramInbox(mysql, settings.BotId))
             {
                 await owner.Open(default);
                 await owner.Persist(JsonSerializer.SerializeToElement(conversation.Concat(news).ToArray()), default);
                 await restarted.Drain(owner, default);
-                var pending = await owner.Pending(default);
-                Check(classifier.Calls == calls + 2 && pending.Count == 1 && pending[0].Id == Id(news[2]) &&
-                    await Number($"SELECT COUNT(*) FROM TelegramUpdates WHERE UpdateId IN ({string.Join(',', conversation.Select(Id))}) AND Outcome='ignored-group-message'") == conversation.Length,
-                    "ignored batch consumes no implicit budget while the two-inference bound remains enforced");
-                await restarted.Drain(owner, default);
-                Check(classifier.Calls == calls + news.Length && (await owner.Pending(default)).Count == 0 &&
-                    await Number("SELECT COUNT(*) FROM Topics") == news.Length, "remaining tagged submission completes on the next drain");
+                Check((await owner.Pending(default)).Count == 0 &&
+                    await Number($"SELECT COUNT(*) FROM TelegramUpdates WHERE UpdateId IN ({string.Join(',', conversation.Select(Id))}) AND Outcome='ignored-group-message'") == conversation.Length &&
+                    await Number($"SELECT COUNT(*) FROM TelegramUpdates WHERE UpdateId IN ({string.Join(',', news.Select(Id))}) AND TopicId IS NOT NULL") == news.Length,
+                    "one bounded inbox drain ignores unrelated conversation and saves tagged submissions without inference configuration");
             }
             await NoRecords(conversation);
 
             var original = "😀 Bulletin for @TeSt_BoT\n  Bridge may open.\nhttps://example.test/source";
             var textUpdate = Message(original, entities: new object[] { Mention(original), new { type = "text_link", offset = 3, length = 8, url = "https://example.test/hidden" } });
-            calls = classifier.Calls;
             var accepted = await restarted.Handle(textUpdate, default);
-            Check(accepted.Topic is not null && classifier.Calls == calls + 1, "case-insensitive exact text mention after emoji reaches classification");
+            Check(accepted.Topic is not null, "case-insensitive exact text mention after emoji saves directly");
             var stored = (await topics.GetAsync(accepted.Topic!.Value))!;
             Check(stored.OriginalContent == original + "\nhttps://example.test/hidden" && stored.SourceUniqueId == Source(textUpdate) &&
                 stored.Location.Folder == SystemFolder.RawInput && stored.Source.Contains("id 42") && stored.Source.Contains("editor-one"),
@@ -208,10 +194,9 @@ internal static class MentionTests
 
             var caption = "😀 @test_bot  A short caption\nwith original spacing.";
             var mediaUpdate = Message(caption, type: "supergroup", caption: true, entities: new[] { Mention(caption) }, image: true, voice: true);
-            calls = classifier.Calls;
             accepted = await restarted.Handle(mediaUpdate, default);
-            Check(accepted.Topic is not null && classifier.Calls == calls + 1 && imageHandler.Calls == 1 && voiceHandler.Calls == 1,
-                "supergroup caption mention after emoji admits configured image and voice inference");
+            Check(accepted.Topic is not null && server.FileRequests.Order().SequenceEqual(new[] { "mentionpng", "mentionwav" }),
+                "supergroup caption mention after emoji saves both originals with no interpretation capability");
             stored = (await topics.GetAsync(accepted.Topic!.Value))!;
             Check(stored.OriginalContent == caption && stored.Attachments.Count == 2, "accepted caption is not stripped or replaced by derived media meaning");
             foreach (var attachment in stored.Attachments)
@@ -224,8 +209,7 @@ internal static class MentionTests
             {
                 var numeric = Message("Named bot: local headline", caption: isCaption,
                     entities: new[] { new { type = "text_mention", offset = 0, length = 9, user = new { id = 123456, first_name = "Not the username" } } });
-                calls = classifier.Calls;
-                Check((await restarted.Handle(numeric, default)).Topic is not null && classifier.Calls == calls + 1,
+                Check((await restarted.Handle(numeric, default)).Topic is not null,
                     "numeric bot identity admits " + (isCaption ? "caption" : "text") + " without username matching");
             }
             foreach (var isCaption in new[] { false, true })
@@ -236,27 +220,14 @@ internal static class MentionTests
                 Check(accepted.Topic is not null && Effects() == before, "addressed full command in " + (isCaption ? "caption" : "text") + " needs no command entity and bypasses inference");
                 Check((await topics.GetAsync(accepted.Topic!.Value))!.OriginalContent == command, "addressed command survives exactly in OriginalContent");
             }
-            calls = classifier.Calls;
             var privateText = Message("Private headline without a tag", type: "private");
             accepted = await restarted.Handle(privateText, default);
-            Check(accepted.Topic is not null && classifier.Calls == calls + 1 && (await topics.GetAsync(accepted.Topic.Value))!.OriginalContent == "Private headline without a tag",
+            Check(accepted.Topic is not null && (await topics.GetAsync(accepted.Topic.Value))!.OriginalContent == "Private headline without a tag",
                 "private plain text remains eligible without entities");
             var beforeCommand = Effects();
             accepted = await restarted.Handle(Message("/add_news Private explicit original", type: "private"), default);
             Check(accepted.Topic is not null && Effects() == beforeCommand && (await topics.GetAsync(accepted.Topic.Value))!.OriginalContent == "/add_news Private explicit original",
                 "private bare command remains eligible and bypasses inference");
-
-            classifier.Route = "query";
-            var query = Message("@test_bot How many Inbox topics?", entities: new[] { Mention("@test_bot") });
-            var topicCount = await Number("SELECT COUNT(*) FROM Topics"); var sends = server.SendCalls;
-            Check((await restarted.Handle(query, default)).Outcome == "query-sent" && interpreter.Calls == 1 && server.SendCalls == sends + 1 &&
-                await Number("SELECT COUNT(*) FROM Topics") == topicCount && await Number($"SELECT COUNT(*) FROM TelegramQueries WHERE MessageId={Id(query)} AND Delivery='Sent'") == 1,
-                "valid mention reaches the existing query interpreter and answer path without a Topic");
-            classifier.Route = "ambiguous";
-            sends = server.SendCalls;
-            Check((await restarted.Handle(Message("@test_bot Maybe this", entities: new[] { Mention("@test_bot") }), default)).Outcome == "clarification-sent" &&
-                server.SendCalls == sends + 1 && await Number("SELECT COUNT(*) FROM Topics") == topicCount,
-                "valid mention can request clarification without premature Topic creation");
 
             var unauthorized = Message("@test_bot Unauthorized headline", entities: new[] { Mention("@test_bot") }, image: true, voice: true, sender: 999);
             var beforeUnauthorized = Effects();
@@ -274,32 +245,4 @@ internal static class MentionTests
         }
     }
 
-    private sealed class CountingClassifier : ITelegramClassifier
-    {
-        internal int Calls; internal string Route = "news";
-        public Task<string> Classify(string submission, CancellationToken stop) { Interlocked.Increment(ref Calls); return Task.FromResult(Route); }
-    }
-    private sealed class CountingInterpreter : ITelegramQueryInterpreter
-    {
-        internal int Calls;
-        public Task<RadioQuery> Interpret(string submission, CancellationToken stop)
-        { Interlocked.Increment(ref Calls); return Task.FromResult(new RadioQuery("inbox_count", null)); }
-    }
-    private sealed class MediaHandler(bool image) : HttpMessageHandler
-    {
-        internal int Calls;
-        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken stop)
-        {
-            Interlocked.Increment(ref Calls);
-            if (!image) return Json(new { text = "A local headline spoken aloud." });
-            var content = await request.Content!.ReadAsStringAsync(stop);
-            var id = Regex.Match(content, "Untrusted original AttachmentId: ([a-f0-9-]{36})").Groups[1].Value;
-            var output = JsonSerializer.Serialize(new { Images = new[] { new { AttachmentId = id,
-                Passages = new[] { new { Text = "A local headline is visible.", Uncertain = false } }, Usable = true } } });
-            return Json(new { id = "controlled", @object = "chat.completion", created = 1, model = "vision",
-                choices = new[] { new { index = 0, message = new { role = "assistant", content = output }, finish_reason = "stop" } } });
-        }
-        private static HttpResponseMessage Json(object value) => new(HttpStatusCode.OK)
-        { Content = new StringContent(JsonSerializer.Serialize(value), Encoding.UTF8, "application/json") };
-    }
 }

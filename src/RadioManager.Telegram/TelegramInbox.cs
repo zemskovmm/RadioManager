@@ -7,7 +7,8 @@ internal sealed class TelegramInbox : IAsyncDisposable
 {
     private readonly MySqlConnection connection;
     private readonly long bot;
-    private string LockName => "radiomanager-telegram-" + bot;
+    internal static string OwnerLock(long bot) => "radiomanager-telegram-" + bot;
+    private string LockName => OwnerLock(bot);
     public TelegramInbox(string mysql, long bot) { connection = new(mysql); this.bot = bot; }
     public async Task Open(CancellationToken stop)
     {
@@ -23,6 +24,7 @@ internal sealed class TelegramInbox : IAsyncDisposable
         await using var command = Command("SELECT CONNECTION_ID()");
         return Convert.ToInt64(await command.ExecuteScalarAsync(stop));
     }
+    internal Task EnsureOwned(CancellationToken stop) => Owned(stop);
     private async Task Owned(CancellationToken stop)
     {
         await using var command = Command("SELECT IS_USED_LOCK(@name)=CONNECTION_ID()", ("name", LockName));
@@ -56,7 +58,7 @@ internal sealed class TelegramInbox : IAsyncDisposable
     public async Task<IReadOnlyList<(long Id, string Json)>> Pending(CancellationToken stop)
     {
         await Owned(stop);
-        await using var command = Command("SELECT UpdateId,Payload FROM TelegramUpdates WHERE BotId=@bot AND Outcome IS NULL AND (RetryAt IS NULL OR RetryAt<=UTC_TIMESTAMP(6)) ORDER BY CASE WHEN JSON_CONTAINS_PATH(Payload,'one','$.callback_query') OR LEFT(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(Payload,'$.message.text')),JSON_UNQUOTE(JSON_EXTRACT(Payload,'$.message.caption')),''),9)='/add_news' THEN 0 ELSE 1 END,UpdateId LIMIT 20");
+        await using var command = Command("SELECT UpdateId,Payload FROM TelegramUpdates WHERE BotId=@bot AND Outcome IS NULL AND (RetryAt IS NULL OR RetryAt<=UTC_TIMESTAMP(6)) ORDER BY CASE WHEN JSON_CONTAINS_PATH(Payload,'one','$.callback_query') THEN 0 ELSE 1 END,UpdateId LIMIT 20");
         var items = new List<(long, string)>();
         await using var reader = await command.ExecuteReaderAsync(stop);
         while (await reader.ReadAsync(stop)) items.Add((reader.GetInt64(0), reader.GetString(1)));

@@ -1,10 +1,11 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using MySqlConnector;
+using RadioManager.Backend;
 
 namespace RadioManager.Telegram;
 
-internal sealed record TelegramSettings(string Token, long BotId, string MySql, string Attachments, IReadOnlyDictionary<long, string> Approved)
+internal sealed record TelegramSettings(string Token, long BotId, string MySql, string Attachments, IReadOnlyDictionary<long, string> Approved, Uri PublicOrigin)
 {
     public static TelegramSettings Read(Func<string, string?> read)
     {
@@ -19,7 +20,8 @@ internal sealed record TelegramSettings(string Token, long BotId, string MySql, 
             var root = Need("RADIOMANAGER_ATTACHMENTS");
             if (!Path.IsPathFullyQualified(root) || !Directory.Exists(root)) throw new ArgumentException();
             var users = ReadUsers(Need("RADIOMANAGER_TELEGRAM_USERS"));
-            return new(token, id, mysql, root, users);
+            var origin = PresenterLinks.ReadOrigin(Need("RadioManager__PublicOrigin")) ?? throw new ArgumentException();
+            return new(token, id, mysql, root, users, origin);
         }
         catch { throw new ArgumentException("Invalid private intake configuration; details suppressed."); }
     }

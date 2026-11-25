@@ -1,4 +1,6 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
+using RadioManager.Backend;
 
 namespace RadioManager.Telegram;
 
@@ -11,24 +13,70 @@ public static class TelegramMessageEligibility
     {
         if (!message.TryGetProperty("chat", out var chat) || Text(chat, "type") is not ("group" or "supergroup")) return false;
         if (username is null) return true;
-        foreach (var (field, entityField) in new[] { ("text", "entities"), ("caption", "caption_entities") })
+        return !Addresses(message, "text", botId, username).Any() && !Addresses(message, "caption", botId, username).Any();
+    }
+
+    internal static SubmissionAddressing? HeadlineAddressing(JsonElement message, long botId, string? username, string original)
+    {
+        if (username is null) return null;
+        var field = Text(message, "text") is null ? "caption" : "text";
+        var text = Text(message, field) ?? "";
+        var routing = new List<AddressSpan>();
+        var ambiguous = false;
+        foreach (var span in Addresses(message, field, botId, username).Distinct().OrderBy(s => s.Offset))
         {
-            if (Text(message, field) is not { } text) continue;
-            var end = 0; while (end < text.Length && !char.IsWhiteSpace(text[end])) end++;
-            if (text[..end].Equals("/add_news@" + username, StringComparison.OrdinalIgnoreCase)) return false;
-            if (!message.TryGetProperty(entityField, out var entities) || entities.ValueKind != JsonValueKind.Array) continue;
-            foreach (var entity in entities.EnumerateArray())
+            var before = text.AsSpan(0, span.Offset).TrimEnd();
+            var after = text.AsSpan(span.Offset + span.Length);
+            if (before.IsEmpty)
             {
-                if (entity.ValueKind != JsonValueKind.Object ||
-                    !entity.TryGetProperty("offset", out var offsetValue) || offsetValue.ValueKind != JsonValueKind.Number || !offsetValue.TryGetInt32(out var offset) ||
-                    !entity.TryGetProperty("length", out var lengthValue) || lengthValue.ValueKind != JsonValueKind.Number || !lengthValue.TryGetInt32(out var length) ||
-                    offset < 0 || length <= 0 || offset > text.Length || length > text.Length - offset) continue;
-                if (Text(entity, "type") == "mention" && text.AsSpan(offset, length).Equals(("@" + username).AsSpan(), StringComparison.OrdinalIgnoreCase)) return false;
-                if (Text(entity, "type") == "text_mention" && entity.TryGetProperty("user", out var mentioned) && mentioned.ValueKind == JsonValueKind.Object &&
-                    mentioned.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.Number && id.TryGetInt64(out var mentionedBotId) && mentionedBotId == botId) return false;
+                var story = after.TrimStart();
+                var delimiter = !after.IsEmpty && after[0] is (',' or ':');
+                if (delimiter || text[span.Offset] == '/' || story.IsEmpty || after.Length != story.Length &&
+                    (char.IsUpper(story[0]) || Regex.IsMatch(story.ToString(), @"^(?:according to|the|an?|we|they|it)\b|^\p{L}+ (?:may|will|might|could)\b", IgnoreCase)))
+                    routing.Add(span with { Length = span.Length + (delimiter ? 1 : 0) });
+                else if (!Regex.IsMatch(story.ToString(), @"^(?:said|says|reported|reports|announced|denied|confirmed|is|was|has)\b", IgnoreCase)) ambiguous = true;
             }
+            // Never remove a grammatical reference (e.g. “according to @name”). Where the
+            // entity could be either an addressee or part of the story, leave it for reviewed
+            // preparation; an offline fallback must not guess or publish a dangling fragment.
+            else if (after.Trim().TrimEnd(".!?".AsSpan()).IsEmpty)
+            {
+                if (before[^1] is ',' or ';' or '—' or '–')
+                    routing.Add(new(before.Length - 1, span.Offset + span.Length - before.Length + 1));
+                else if (before[^1] is ('.' or '!' or '?' or '”' or '"') && !Regex.IsMatch(before.ToString(), Honorific, IgnoreCase))
+                    routing.Add(new(span.Offset, text.Length - span.Offset));
+                else if (Regex.IsMatch(before.ToString(), CompleteEnding, IgnoreCase)) routing.Add(span);
+                else if (!ReferencedIdentity(before)) ambiguous = true;
+            }
+            else if (!ReferencedIdentity(before)) ambiguous = true;
         }
-        return true;
+        return routing.Count == 0 && !ambiguous ? null : SubmissionAddressing.Capture(original, routing.ToArray()) with { HasAmbiguousAddress = ambiguous };
+    }
+
+    private const RegexOptions IgnoreCase = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+    private const string Honorific = @"\b(?:Dr|Mr|Mrs|Ms|Prof|Rep|Sen)\.\z";
+    private const string CompleteEnding = @"\b(?:(?:remain|stay)(?:s|ed)?|is|are|was|were|be) (?:open|closed|delayed|ready|available|unchanged)\z|\b(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|today|tomorrow|yesterday)\z";
+    private static bool ReferencedIdentity(ReadOnlySpan<char> before) => Regex.IsMatch(before.ToString(), Honorific +
+        @"|\b(?:to|from|by|via|with|for|of|at|as|about|against|named|called|asked|contacted|interviewed|credited|thanked|consulted)\z", IgnoreCase);
+
+    private static IEnumerable<AddressSpan> Addresses(JsonElement message, string field, long botId, string username)
+    {
+        if (Text(message, field) is not string text) yield break;
+        var end = 0; while (end < text.Length && !char.IsWhiteSpace(text[end])) end++;
+        if (text[..end].Equals("/add_news@" + username, StringComparison.OrdinalIgnoreCase)) yield return new(0, end);
+        if (!message.TryGetProperty(field == "text" ? "entities" : "caption_entities", out var entities) || entities.ValueKind != JsonValueKind.Array) yield break;
+        foreach (var entity in entities.EnumerateArray())
+        {
+            if (entity.ValueKind != JsonValueKind.Object ||
+                !entity.TryGetProperty("offset", out var offsetValue) || offsetValue.ValueKind != JsonValueKind.Number || !offsetValue.TryGetInt32(out var offset) ||
+                !entity.TryGetProperty("length", out var lengthValue) || lengthValue.ValueKind != JsonValueKind.Number || !lengthValue.TryGetInt32(out var length) ||
+                offset < 0 || length <= 0 || length > text.Length - offset || char.IsLowSurrogate(text[offset]) ||
+                offset + length < text.Length && char.IsLowSurrogate(text[offset + length])) continue;
+            if (Text(entity, "type") == "mention" && text.AsSpan(offset, length).Equals("@" + username, StringComparison.OrdinalIgnoreCase) ||
+                Text(entity, "type") == "text_mention" && entity.TryGetProperty("user", out var mentioned) && mentioned.ValueKind == JsonValueKind.Object &&
+                mentioned.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.Number && id.TryGetInt64(out var mentionedBotId) && mentionedBotId == botId)
+                yield return new(offset, length);
+        }
     }
 
     private static string? Text(JsonElement element, string field) => element.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;

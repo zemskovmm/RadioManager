@@ -9,6 +9,8 @@ public sealed record CloudTelegramUpdate(long BotId, long UpdateId, string Paylo
 {
     public string? Outcome { get; init; }
     public DateTime? RetryAtUtc { get; init; }
+    // Pin the intake policy on admission, even if the worker has not yet claimed the source.
+    public bool DirectSubmission { get; init; }
 }
 
 /// <summary>Admission-only store: no Telegram HTTP or inference clients and no provider credentials.</summary>
@@ -41,7 +43,9 @@ public sealed class CloudTelegramUpdateStore : ITelegramUpdateAcceptor
         // Safe silent messages are not retained and do not start a paid worker. Worker repeats both gates.
         var isMessage = update.TryGetProperty("message", out var interaction);
         if (!isMessage && !update.TryGetProperty("callback_query", out interaction)) return;
-        if (!TelegramAccess.TrySender(interaction, out var sender) || isMessage && TelegramMessageEligibility.IgnoreGroupMessage(interaction, botId, username)) return;
+        if (!TelegramAccess.TrySender(interaction, out var sender)) return;
+        if (isMessage && (!interaction.TryGetProperty("chat", out var chat) || chat.ValueKind != JsonValueKind.Object ||
+            TelegramMessageEligibility.IgnoreGroupMessage(interaction, botId, username))) return;
         if (await users.UserAsync(sender, ct) is null) return;
         var key = UpdateKey(botId, updateId);
         var hash = CloudTelegramRecords.Hash(payload);
@@ -51,7 +55,7 @@ public sealed class CloudTelegramUpdateStore : ITelegramUpdateAcceptor
             // even if a caller changes bytes. Its digest is retained alongside the original durable payload.
             if (await tx.GetAsync<CloudTelegramUpdate>(key, token) is not null) return true;
             if (await users.UserAsync(sender, token) is null) return true;
-            var row = new CloudTelegramUpdate(botId, updateId, payload, hash, tx.UtcNow);
+            var row = new CloudTelegramUpdate(botId, updateId, payload, hash, tx.UtcNow) { DirectSubmission = isMessage };
             tx.Set(key, row);
             CloudTelegramRecovery.SignalUpdate(tx, key, row);
             return true;

@@ -10,6 +10,7 @@ using Azure.Storage.Blobs.Models;
 using Microsoft.AspNetCore.Authentication.Google;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
@@ -19,6 +20,8 @@ using RadioManager.Web;
 
 public static class CloudConsoleTests
 {
+    private static readonly Guid MissingTopic = new("11111111-1111-4111-8111-111111111111");
+
     // Run through tools/test-storage-local.py, which owns the disposable loopback Storage account.
     public static async Task RunAsync()
     {
@@ -68,6 +71,7 @@ public static class CloudConsoleTests
             await keyContainer.CreateIfNotExistsAsync(PublicAccessType.None);
             var keys = keyContainer.GetBlobClient(name + ".xml");
             var topics = new CloudTopicService(workspace);
+            Require(await topics.GetAsync(MissingTopic) is null, "the negative link uses an absent Topic ID");
             var episodes = new CloudEpisodeService(workspace);
             var composition = new CloudCompositionService(workspace);
             var bytes = Encoding.UTF8.GetBytes("Radio Manager isolated cloud attachment\nOriginal bytes survive editorial moves.\n");
@@ -112,6 +116,9 @@ public static class CloudConsoleTests
             await File.WriteAllTextAsync(fixture, JsonSerializer.Serialize(new
             {
                 origin, topic = editable.Id, running = running.Id, archive = archive.Id, review = review.Id,
+                readyUrl = PresenterLinks.Topic(new Uri(origin), editable.Id).AbsoluteUri,
+                reviewUrl = PresenterLinks.Topic(new Uri(origin), review.Id).AbsoluteUri,
+                missingUrl = PresenterLinks.Topic(new Uri(origin), MissingTopic).AbsoluteUri,
                 attachment = editable.Attachments.Single().Id, sha256 = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(),
                 savedTitle = "Cloud browser saved title", savedContent = "## Browser article\nDurable **cloud** notes.", evidence = root
             }));
@@ -125,7 +132,7 @@ public static class CloudConsoleTests
             // Only a private file rendezvous drives a second writer/readback; no test HTTP routes or auth bypass.
             while (!process.HasExited)
             {
-                foreach (var action in new[] { "embedding-outage", "assert-saved", "concurrent-save", "assert-conflict", "assert-order", "assert-final" })
+                foreach (var action in new[] { "assert-opened", "embedding-outage", "assert-saved", "concurrent-save", "assert-conflict", "assert-order", "assert-final" })
                 {
                     var signal = Path.Combine(root, action);
                     if (!File.Exists(signal)) continue;
@@ -134,6 +141,9 @@ public static class CloudConsoleTests
                     var reopened = AzureWorkspace.FromConnectionString(connection, name, "radiomanagertests");
                     var reader = new CloudTopicService(reopened);
                     var actual = await reader.GetAsync(editable.Id, deadline.Token) ?? throw new Exception("Fixture Topic missing.");
+                    if (action == "assert-opened")
+                        Require(actual.Revision == editable.Revision && actual.Location == editable.Location && actual.Title == editable.Title
+                            && actual.FinalContent == editable.FinalContent, "opening the approved ready link leaves its Topic unchanged");
                     if (action == "embedding-outage") embeddingTransport.Unavailable = true;
                     if (action == "assert-saved")
                         Require(actual.Title == "Cloud browser saved title" && actual.FinalContent == "## Browser article\nDurable **cloud** notes."
@@ -173,7 +183,7 @@ public static class CloudConsoleTests
             Console.Write(await stdout); Console.Error.Write(await stderr);
             Require(process.ExitCode == 0, "real Chromium qualification (see ignored evidence directory)");
             Require((await keys.ExistsAsync()).Value && (await keys.DownloadContentAsync()).Value.Content.ToString().Contains("<key"), "Blob Data Protection key ring persisted");
-            Require(factory.Transport.Calls == 2 && embeddingTransport.DocumentCalls > 0 && embeddingTransport.SemanticQueryCalls > 0 && embeddingTransport.RejectedCalls > 0,
+            Require(factory.Transport.Calls == 4 && embeddingTransport.DocumentCalls > 0 && embeddingTransport.SemanticQueryCalls > 0 && embeddingTransport.RejectedCalls > 0,
                 "actual Google and deterministic embedding HTTP backchannels exercised");
             Console.WriteLine("PASS cloud console: real Chromium hydration, Storage editorial conflict/durability, semantic/text independence, episode order/air/moves and private attachment hashes; Production host, actual OAuth cookie and Blob keys. No MySQL, live identity or inference.");
             Console.WriteLine("Evidence: " + root);
@@ -217,17 +227,21 @@ public static class CloudConsoleTests
     private sealed class ControlledGoogleTransport : HttpMessageHandler
     {
         public int Calls { get; private set; }
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Calls++;
+            var code = request.Content is null ? null : QueryHelpers.ParseQuery(await request.Content.ReadAsStringAsync(cancellationToken))["code"].ToString();
             var body = request.RequestUri!.AbsoluteUri switch
             {
-                "https://oauth2.googleapis.com/token" => "{\"access_token\":\"controlled-token\",\"token_type\":\"Bearer\",\"expires_in\":3600}",
+                "https://oauth2.googleapis.com/token" when code == "outsider" => "{\"access_token\":\"outsider-token\",\"token_type\":\"Bearer\",\"expires_in\":3600}",
+                "https://oauth2.googleapis.com/token" when code == "controlled-code" => "{\"access_token\":\"controlled-token\",\"token_type\":\"Bearer\",\"expires_in\":3600}",
                 "https://www.googleapis.com/oauth2/v3/userinfo" when request.Headers.Authorization?.Parameter == "controlled-token"
                     => "{\"sub\":\"cloud-console-user\",\"email\":\"team@example.test\",\"email_verified\":true,\"name\":\"Cloud Presenter\"}",
+                "https://www.googleapis.com/oauth2/v3/userinfo" when request.Headers.Authorization?.Parameter == "outsider-token"
+                    => "{\"sub\":\"cloud-console-outsider\",\"email\":\"outsider@example.test\",\"email_verified\":true}",
                 _ => throw new InvalidOperationException("Unexpected provider request in offline OAuth test.")
             };
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") });
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
         }
     }
 

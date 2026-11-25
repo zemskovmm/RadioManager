@@ -91,7 +91,7 @@ public sealed partial class CloudProcessingService(AzureWorkspace workspace) : I
         ArgumentNullException.ThrowIfNull(result.FinalContent);
         if (string.IsNullOrWhiteSpace(result.FinalContent)) throw new ArgumentException("A successful preparation requires article content.", nameof(result));
         if (!Enum.IsDefined(result.Disposition)) throw new ArgumentOutOfRangeException(nameof(result));
-        return Owned(attempt, (tx, topic, work, _) =>
+        return Owned(attempt, async (tx, topic, work, token) =>
         {
             var folder = result.Disposition switch
             {
@@ -111,9 +111,10 @@ public sealed partial class CloudProcessingService(AzureWorkspace workspace) : I
             {
                 AttemptId = null, LeaseUntilUtc = null, RetryAtUtc = null, Stage = ProcessingStage.Completed, UpdatedAtUtc = now
             });
-            CaptureCompletion(tx, attempt, published, now);
+            var completion = CaptureCompletion(tx, attempt, published, now);
+            await BindReadyAsync(tx, completion, token);
             tx.Delete(PrepareSignalKey(attempt.TopicId));
-            return Task.FromResult(published);
+            return published;
         }, ct);
     }
 
@@ -151,12 +152,27 @@ public sealed partial class CloudProcessingService(AzureWorkspace workspace) : I
         }, ct);
     }
 
-    private static void CaptureCompletion(WorkspaceTransaction tx, ProcessingAttempt attempt, Topic topic, DateTime now)
+    private static CloudCompletionRecord CaptureCompletion(WorkspaceTransaction tx, ProcessingAttempt attempt, Topic topic, DateTime now)
     {
         var folder = topic.Location.Folder ?? throw new InvalidDataException("A processing completion requires a system folder.");
-        tx.Set(CloudRecords.CompletionKey(attempt.AttemptId), new CloudCompletionRecord(attempt.AttemptId, topic.Id,
-            topic.SourceUniqueId, topic.Title, folder, now, folder == SystemFolder.Review ? Guid.NewGuid().ToString("N") : null, topic.Revision));
-        CloudRecords.Signal(tx, "delivery", attempt.AttemptId.ToString("D"));
+        var completion = new CloudCompletionRecord(attempt.AttemptId, topic.Id, topic.SourceUniqueId, topic.Title, folder, now,
+            folder == SystemFolder.Review ? Guid.NewGuid().ToString("N") : null, topic.Revision);
+        tx.Set(CloudRecords.CompletionKey(attempt.AttemptId), completion);
+        return completion;
+    }
+
+    private static async Task BindReadyAsync(WorkspaceTransaction tx, CloudCompletionRecord completion, CancellationToken ct)
+    {
+        if (completion.FinalFolder is not (SystemFolder.Inbox or SystemFolder.Review) || completion.SourceUniqueId is not { } source) return;
+        var origin = await CloudTelegramRecords.BoundOriginAsync(tx, source, completion.TopicId, ct);
+        if (origin is null) return;
+        var id = CloudTelegramRecords.AcceptedId(origin.BotId, origin.ChatId, origin.MessageId);
+        var key = CloudTelegramRecords.DeliveryKey(origin.BotId, id);
+        var receipt = await tx.GetAsync<CloudTelegramDelivery>(key, ct);
+        if (receipt is not { Kind: "accepted", ReadyAttemptId: null } || receipt.Id != id || receipt.SourceUniqueId != source ||
+            !CloudTelegramRecords.MatchesOrigin(receipt, origin)) return;
+        tx.Set(key, receipt with { ReadyAttemptId = completion.AttemptId });
+        if (receipt.State != "Denied") CloudRecords.Signal(tx, "delivery", completion.AttemptId.ToString("D"));
     }
 
     private async Task<T> Owned<T>(ProcessingAttempt attempt, Func<WorkspaceTransaction, Topic, ProcessingDiagnostics, CancellationToken, Task<T>> action, CancellationToken ct)

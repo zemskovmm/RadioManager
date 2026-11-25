@@ -104,7 +104,7 @@ static class FidelityTests
         using (var http = new HttpClient(handler))
         {
             var outcome = await PreparationTests.Service(cs, root, http).PrepareAsync(shortAttempt);
-            Check(outcome.PublishedTopic?.Title == "Unconfirmed: " + shortTitle && outcome.PublishedTopic.FinalContent == "Unconfirmed lead: " + longSource && handler.Calls["Fidelity"] == 1, "short entailed headline independently reviewed against longer unconfirmed lead");
+            Check(outcome.PublishedTopic?.Title == shortTitle && outcome.PublishedTopic.FinalContent == "Unconfirmed lead: " + longSource && handler.Calls["Fidelity"] == 1, "short entailed headline independently reviewed against longer unconfirmed lead");
         }
         pass("grounded MySQL short headline from longer certain statement without whole-fact token equality");
 
@@ -172,7 +172,7 @@ static class FidelityTests
             using (var http = new HttpClient(handler))
             {
                 var result = await PreparationTests.Service(cs, root, http).PrepareAsync(legacyAttempt);
-                Check(result.PublishedTopic?.Title == "Unconfirmed: " + legacy.OriginalContent && handler.Calls["Extraction"] == 1 && handler.Calls["Headline"] == 1 && handler.Calls["Editorial"] == 1, "old validated contracts cannot bypass upgraded checks");
+                Check(result.PublishedTopic?.Title == legacy.OriginalContent && handler.Calls["Extraction"] == 1 && handler.Calls["Headline"] == 1 && handler.Calls["Editorial"] == 1, "old validated contracts cannot bypass upgraded checks");
             }
         }
         pass("grounded contract upgrade invalidates actual previous model/source dependency identities and cached unsupported results");

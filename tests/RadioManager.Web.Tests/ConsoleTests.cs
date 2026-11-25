@@ -40,6 +40,8 @@ internal static class ConsoleTests
         {
             await SchemaMigrator.ApplyAsync(connection);
             var topics = new TopicService(connection, new ManagedAttachmentStore(root));
+            var missingTopic = new Guid("11111111-1111-4111-8111-111111111111");
+            if (await topics.GetAsync(missingTopic) is not null) throw new Exception("The negative link requires an absent Topic ID");
             var composition = new CompositionService(connection); var episodes = new EpisodeService(connection);
             foreach (var folder in Enum.GetValues<SystemFolder>()) if ((await composition.GetFolderAsync(folder)).Count != 0) throw new Exception("Empty folder read");
             var virtualCurrent = await composition.GetCurrentAsync();
@@ -66,6 +68,7 @@ internal static class ConsoleTests
             await composition.AppendToCurrentAsync(currentTopic.Id, currentTopic.Revision, aired.Current);
             // Read-only UI exercises historical ordering even when aired is subsequently unset.
             await episodes.SaveAsync(aired.HistoricalEpisode.Id, new(aired.HistoricalEpisode.Revision, new DateOnly(2026,11,1), "November stories", false));
+            var historicalBeforeOpen = (await topics.GetAsync(historicalTopic.Id))!;
             foreach(var pair in config) Environment.SetEnvironmentVariable(pair.Key,pair.Value);
             if (qdrant is not null)
             {
@@ -89,13 +92,27 @@ internal static class ConsoleTests
             factory.UseKestrel(o=>o.Listen(IPAddress.Loopback,7459,l=>l.UseHttps(cert)));
             using var client = factory.CreateClient(new() { BaseAddress=new Uri(origin), AllowAutoRedirect=false });
             var fixture = Path.Combine(root,"fixture.json");
-            await File.WriteAllTextAsync(fixture,JsonSerializer.Serialize(new { origin, hybrid=qdrant is not null,topic=editable.Id, active=active.Id, historyTopic=historicalTopic.Id, image=editable.Attachments.Single(a=>a.Kind==AttachmentKind.OriginalImage).Id, unsafeFile=editable.Attachments.Single(a=>a.MediaType=="text/html").Id, historical=aired.HistoricalEpisode.Id, screenshot=Path.GetFullPath(".local/presenter-console.png") }));
+            var evidence = Environment.GetEnvironmentVariable("RADIOMANAGER_UI_EVIDENCE") ?? ".local";
+            await File.WriteAllTextAsync(fixture,JsonSerializer.Serialize(new { origin, hybrid=qdrant is not null,topic=editable.Id, active=active.Id, historyTopic=historicalTopic.Id, image=editable.Attachments.Single(a=>a.Kind==AttachmentKind.OriginalImage).Id, unsafeFile=editable.Attachments.Single(a=>a.MediaType=="text/html").Id, historical=aired.HistoricalEpisode.Id, screenshot=Path.GetFullPath(Path.Combine(evidence, "presenter-console.png")),
+                readyUrl = PresenterLinks.Topic(new Uri(origin), historicalTopic.Id).AbsoluteUri,
+                inboxUrl = PresenterLinks.Topic(new Uri(origin), editable.Id).AbsoluteUri,
+                missingUrl = PresenterLinks.Topic(new Uri(origin), missingTopic).AbsoluteUri }));
             var process = Process.Start(new ProcessStartInfo("node") { ArgumentList = { "tests/RadioManager.Web.Tests/console-browser.cjs", fixture }, UseShellExecute=false })!;
             ProcessingAttempt? regenerationAttempt = null;
             var paginationIds = new List<Guid>();
             // Browser requests a concurrent writer through a private file signal, never an application endpoint.
             while (!process.HasExited)
             {
+                var opened = Path.Combine(root, "assert-opened");
+                if (File.Exists(opened))
+                {
+                    File.Delete(opened);
+                    var actual = (await topics.GetAsync(historicalTopic.Id))!;
+                    if (actual.Revision != historicalBeforeOpen.Revision || actual.Location != historicalBeforeOpen.Location
+                        || actual.Title != historicalBeforeOpen.Title || actual.FinalContent != historicalBeforeOpen.FinalContent)
+                        throw new Exception("Opening the approved ready link changed the stored Topic");
+                    await File.WriteAllTextAsync(opened + "-done", "verified");
+                }
                 var signal = Path.Combine(root,"concurrent-save");
                 if (File.Exists(signal)) { File.Delete(signal); var latest=(await topics.GetAsync(editable.Id))!; await topics.SaveAsync(latest.Id,new(latest.Revision,latest.OriginalContent,"Concurrent title",latest.FinalContent)); await File.WriteAllTextAsync(Path.Combine(root,"concurrent-done"),""); }
                 var bulk = Path.Combine(root, "bulk-create");
@@ -105,9 +122,25 @@ internal static class ConsoleTests
                 var stale = Path.Combine(root, "stale-edit");
                 if (File.Exists(stale)) { File.Delete(stale); var latest = (await topics.GetAsync(staleTopic!.Id))!; await topics.SaveAsync(latest.Id, new(latest.Revision, "changed evidence", "Changed stale fixture", "")); await File.WriteAllTextAsync(stale + "-done", ""); }
                 var searchMove = Path.Combine(root,"search-move");
-                if (File.Exists(searchMove)) { File.Delete(searchMove); var latest=(await topics.GetAsync(historicalTopic.Id))!; var ep=await episodes.GetAsync(latest.Location.EpisodeId!.Value); await composition.MoveToFolderAsync(latest.Id,latest.Revision,SystemFolder.Review,ep!.Revision); await File.WriteAllTextAsync(Path.Combine(root,"search-move-done"),""); }
+                if (File.Exists(searchMove))
+                {
+                    File.Delete(searchMove);
+                    var latest = (await topics.GetAsync(historicalTopic.Id))!;
+                    var ep = (await episodes.GetAsync(latest.Location.EpisodeId!.Value))!;
+                    latest = await composition.MoveToFolderAsync(latest.Id, latest.Revision, SystemFolder.Review, ep.Revision);
+                    await topics.SaveAsync(latest.Id, new(latest.Revision, latest.OriginalContent, "Renamed programme item", latest.FinalContent));
+                    await File.WriteAllTextAsync(searchMove + "-done", "");
+                }
                 var searchRestore = Path.Combine(root,"search-restore");
-                if (File.Exists(searchRestore)) { File.Delete(searchRestore); var latest=(await topics.GetAsync(historicalTopic.Id))!; var ep=await episodes.GetAsync(aired.HistoricalEpisode.Id); await composition.MoveToEpisodeAsync(latest.Id,latest.Revision,ep!); await File.WriteAllTextAsync(Path.Combine(root,"search-restore-done"),""); }
+                if (File.Exists(searchRestore))
+                {
+                    File.Delete(searchRestore);
+                    var latest = (await topics.GetAsync(historicalTopic.Id))!;
+                    var ep = (await episodes.GetAsync(aired.HistoricalEpisode.Id))!;
+                    latest = await composition.MoveToEpisodeAsync(latest.Id, latest.Revision, ep);
+                    await topics.SaveAsync(latest.Id, new(latest.Revision, latest.OriginalContent, historicalTopic.Title, latest.FinalContent));
+                    await File.WriteAllTextAsync(searchRestore + "-done", "");
+                }
                 var move = Path.Combine(root,"processing-move");
                 if (File.Exists(move)) { File.Delete(move); var latest=(await topics.GetAsync(editable.Id))!; await composition.MoveToFolderAsync(latest.Id,latest.Revision,SystemFolder.RawInput); latest=(await topics.GetAsync(editable.Id))!; await topics.SaveAsync(latest.Id,new(latest.Revision,latest.OriginalContent,latest.Title,"")); latest=(await topics.GetAsync(editable.Id))!; await composition.MoveToFolderAsync(latest.Id,latest.Revision,SystemFolder.AiProcessing); await File.WriteAllTextAsync(Path.Combine(root,"processing-done"),""); }
                 var rollover = Path.Combine(root,"rollover");

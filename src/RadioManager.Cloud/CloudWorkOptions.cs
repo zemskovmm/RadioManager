@@ -13,8 +13,6 @@ public sealed class CloudWorkOptions
     public required PreparationModelOptions Model { get; init; }
     public required CloudTelegramOptions Telegram { get; init; }
     internal TeamAccess? TelegramSeed { get; init; }
-    public PreparationModelOptions? ClassifierModel { get; init; }
-    public PreparationModelOptions? QueryModel { get; init; }
     public PreparationModelOptions? ResearchModel { get; init; }
     public ImagePreparationOptions? Images { get; init; }
     public VoicePreparationOptions? Speech { get; init; }
@@ -58,8 +56,9 @@ public sealed class CloudWorkOptions
         var embeddings = CloudVectorServices.ReadConfiguration(read);
         return new()
         {
-            Model = main, Telegram = new(bot, username, token, () => users), TelegramSeed = new([], users),
-            ClassifierModel = Override("RADIOMANAGER_CLASSIFIER"), QueryModel = Override("RADIOMANAGER_QUERY"),
+            Model = main, Telegram = new(bot, username, token, () => users,
+                PresenterLinks.ReadOrigin(Need("RadioManager__PublicOrigin")) ?? throw new ArgumentException("CloudConfigurationInvalid")),
+            TelegramSeed = new([], users),
             ResearchModel = Flag("RADIOMANAGER_RESEARCH_ENABLED", true) ? Override("RADIOMANAGER_RESEARCH") ?? main : null,
             Images = Flag("RADIOMANAGER_IMAGE_ENABLED") ? new(Model("RADIOMANAGER_IMAGE")) : null,
             Speech = Flag("RADIOMANAGER_VOICE_ENABLED") ? new(Endpoint("RADIOMANAGER_VOICE_ENDPOINT"), Need("RADIOMANAGER_VOICE_KEY"),

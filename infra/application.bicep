@@ -213,6 +213,7 @@ var googleEmailSecrets = [for (email, i) in approvedEmails.values: { name: 'goog
 var googleEmailEnvironment = [for (_, i) in approvedEmails.values: { name: 'Google__ApprovedEmails__${i}', secretRef: 'google-email-${i}' }]
 var workerEnvironment = concat(storageEnvironment, modelEnvironment, embeddingEnvironment, mediaEnvironment, [
   { name: 'AZURE_CLIENT_ID', value: workerIdentity.properties.clientId }
+  { name: 'RadioManager__PublicOrigin', value: publicOrigin }
   { name: 'RADIOMANAGER_TELEGRAM_TOKEN', secretRef: 'telegram-token' }
   { name: 'RADIOMANAGER_TELEGRAM_USERNAME', secretRef: 'telegram-username' }
   { name: 'RADIOMANAGER_TELEGRAM_USERS', secretRef: 'telegram-users' }

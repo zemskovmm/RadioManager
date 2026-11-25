@@ -1,4 +1,5 @@
 using System.Data;
+using System.Text.Json;
 using MySqlConnector;
 
 namespace RadioManager.Backend;
@@ -7,7 +8,37 @@ public sealed class TopicService(string connectionString, ManagedAttachmentStore
 {
     internal static readonly string[] FolderNames = ["Raw Input", "AI Processing", "Inbox", "Review", "Duplicates", "Parsing Errors"];
 
-    public async Task<IntakeResult> CreateAsync(CreateTopic request, CancellationToken cancellationToken = default)
+    public sealed record TelegramOrigin(long BotId, long ChatId, long MessageId, long SenderId, string InternalUser)
+    {
+        public string SourceUniqueId => FormattableString.Invariant($"telegram:{ChatId}:{MessageId}");
+        public SubmissionAddressing? Addressing { get; init; }
+    }
+    public sealed class TelegramOriginConflictException() : UnauthorizedAccessException("Conflicting or unbound Telegram source.");
+
+    public Task<IntakeResult> CreateAsync(CreateTopic request, CancellationToken cancellationToken = default)
+        => Create(request, null, false, cancellationToken);
+
+    public Task<IntakeResult> CreateAsync(CreateTopic request, TelegramOrigin origin, bool recordAcceptance, CancellationToken cancellationToken = default)
+    {
+        if (origin.BotId <= 0 || origin.ChatId == 0 || origin.MessageId <= 0 || origin.SenderId <= 0 ||
+            string.IsNullOrWhiteSpace(origin.InternalUser) || origin.InternalUser.Length > 128 || request.SourceUniqueId != origin.SourceUniqueId)
+            throw new ArgumentException("Invalid Telegram origin.");
+        return Create(request, origin, recordAcceptance, cancellationToken);
+    }
+
+    // An authenticated replay can recover an already committed Topic before fetching its media again.
+    public async Task<Guid?> FindTelegramSubmissionAsync(TelegramOrigin origin, CancellationToken ct = default)
+    {
+        await using var connection = await Connect(ct);
+        await using var tx = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+        await using var lookup = Command(connection, tx, "SELECT Id FROM Topics WHERE SourceUniqueId=@sourceId", ("sourceId", origin.SourceUniqueId));
+        var value = await lookup.ExecuteScalarAsync(ct);
+        var hasOrigin = await CheckTelegramOrigin(connection, tx, origin, ct);
+        if (value is not null && !hasOrigin) throw new TelegramOriginConflictException();
+        return value switch { null => null, Guid id => id, _ => Guid.Parse((string)value) };
+    }
+
+    private async Task<IntakeResult> Create(CreateTopic request, TelegramOrigin? origin, bool recordAcceptance, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request.OriginalContent);
         ArgumentNullException.ThrowIfNull(request.FinalContent);
@@ -36,8 +67,11 @@ public sealed class TopicService(string connectionString, ManagedAttachmentStore
             await using var lookup = Command(connection, null, "SELECT Id FROM Topics WHERE SourceUniqueId=@sourceId", ("sourceId", sourceId));
             var value = await lookup.ExecuteScalarAsync(cancellationToken) ?? throw new InvalidOperationException("Duplicate Topic disappeared.");
             var existing = value is Guid guid ? guid : Guid.Parse((string)value);
+            if (origin is not null && !await CheckTelegramOrigin(connection, null, origin, cancellationToken))
+                throw new TelegramOriginConflictException();
             return new(await ReadTopic(connection, existing, cancellationToken) ?? throw new InvalidOperationException("Duplicate Topic disappeared."), false);
         }
+        var knownOrigin = origin is not null && await CheckTelegramOrigin(connection, transaction, origin, cancellationToken);
         await using (var location = Command(connection, transaction, "INSERT INTO TopicLocations (TopicId,Folder) VALUES (@id,'Raw Input')", ("id", id.ToString())))
             await location.ExecuteNonQueryAsync(cancellationToken);
         foreach (var input in request.Attachments ?? [])
@@ -50,15 +84,58 @@ public sealed class TopicService(string connectionString, ManagedAttachmentStore
                 ("kind", info.Kind.ToString()), ("length", info.ByteLength), ("hash", info.Sha256));
             await insert.ExecuteNonQueryAsync(cancellationToken);
         }
+        if (origin is not null && !knownOrigin)
+        {
+            await using (var bind = Command(connection, transaction,
+                "INSERT INTO TelegramOrigins (SourceUniqueId,BotId,ChatId,MessageId,SenderId,InternalUser) VALUES (@source,@bot,@chat,@message,@sender,@user)",
+                ("source", sourceId), ("bot", origin.BotId), ("chat", origin.ChatId), ("message", origin.MessageId), ("sender", origin.SenderId), ("user", origin.InternalUser)))
+                await bind.ExecuteNonQueryAsync(cancellationToken);
+            // A legacy origin predates this atomic path; completing one must not invent an acceptance send.
+            if (recordAcceptance)
+            {
+                await using var receipt = Command(connection, transaction,
+                    "INSERT INTO TelegramSubmissionReceipts (BotId,ChatId,MessageId,TopicId,SubmissionAddressing) VALUES (@bot,@chat,@message,@topic,@addressing)",
+                    ("bot", origin.BotId), ("chat", origin.ChatId), ("message", origin.MessageId), ("topic", id.ToString()),
+                    ("addressing", origin.Addressing is null ? null : JsonSerializer.Serialize(origin.Addressing)));
+                await receipt.ExecuteNonQueryAsync(cancellationToken);
+            }
+        }
         // Never delete files after a commit exception: the server may already have committed.
         await transaction.CommitAsync(cancellationToken);
         return new(await ReadTopic(connection, id, cancellationToken) ?? throw new InvalidOperationException("Created Topic unavailable."), true);
+    }
+
+    private static async Task<bool> CheckTelegramOrigin(MySqlConnection connection, MySqlTransaction? transaction, TelegramOrigin origin, CancellationToken ct)
+    {
+        await using var lookup = Command(connection, transaction,
+            "SELECT BotId,ChatId,MessageId,SenderId,InternalUser FROM TelegramOrigins WHERE SourceUniqueId=@source", ("source", origin.SourceUniqueId));
+        await using var row = await lookup.ExecuteReaderAsync(ct);
+        if (!await row.ReadAsync(ct)) return false;
+        if (row.GetInt64(0) != origin.BotId || row.GetInt64(1) != origin.ChatId || row.GetInt64(2) != origin.MessageId ||
+            row.GetInt64(3) != origin.SenderId || !string.Equals(row.GetString(4), origin.InternalUser, StringComparison.Ordinal))
+            throw new TelegramOriginConflictException();
+        return true;
     }
 
     public async Task<Topic?> GetAsync(Guid id, CancellationToken cancellationToken = default)
     {
         await using var connection = await Connect(cancellationToken);
         return await ReadTopic(connection, id, cancellationToken);
+    }
+
+    public async Task<(Topic? Topic, SubmissionAddressing? Addressing)> GetForPreparationAsync(Guid topicId, CancellationToken ct = default)
+    {
+        await using var connection = await Connect(ct);
+        await using var tx = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+        var topic = await ReadTopic(connection, tx, topicId, ct);
+        SubmissionAddressing? addressing = null;
+        if (topic?.SourceUniqueId?.StartsWith("telegram:", StringComparison.Ordinal) == true)
+        {
+            await using var command = Command(connection, tx, "SELECT SubmissionAddressing FROM TelegramSubmissionReceipts WHERE TopicId=@id", ("id", topicId.ToString()));
+            if (await command.ExecuteScalarAsync(ct) is string json) addressing = JsonSerializer.Deserialize<SubmissionAddressing>(json);
+        }
+        await tx.CommitAsync(ct);
+        return (topic, addressing);
     }
 
     private static async Task<Topic?> ReadTopic(MySqlConnection connection, Guid id, CancellationToken cancellationToken)

@@ -61,9 +61,25 @@ static class ImagePreparationTests
         using (var th = new ControlledModel()) using (var textHttp = new HttpClient(th)) using (var service = Service(textHttp, imageHttp))
         {
             var generated = await service.PrepareAsync(await Claim(untitled));
-            Check(generated.PublishedTopic?.Title == "Unconfirmed: The bridge may open Tuesday." && th.Calls["Headline"] == 1 && th.Calls["Fidelity"] == 1, "empty image title generated with uncertainty/fidelity");
+            Check(generated.PublishedTopic?.Title == "The bridge may open Tuesday." && th.Calls["Headline"] == 1 && th.Calls["Fidelity"] == 1, "empty image title generated with uncertainty/fidelity");
         }
         pass("image-only/caption preparation through real AF/MySQL/managed files, actual PNG format, uncertainty, ownership and original/human title preservation");
+
+        const string attachmentCaption = "@radio_test\nAttachment: bridge.png";
+        var imageLead = await New(attachmentCaption);
+        imageLead = await topics.SaveAsync(imageLead.Id, new(imageLead.Revision, attachmentCaption, null, ""));
+        using (var ih = new ImageModel()) using (var imageHttp = new HttpClient(ih))
+        using (var th = new ControlledModel { Override = (step, _) => step == "Extraction" ? "{}" : null })
+        using (var textHttp = new HttpClient(th)) using (var service = Service(textHttp, imageHttp))
+        {
+            var outcome = await service.PrepareAsync(await Claim(imageLead));
+            var saved = (await topics.GetAsync(imageLead.Id))!;
+            Check(outcome.Error is null && saved.Location.Folder == SystemFolder.Inbox && saved.Title == "The bridge may open Tuesday."
+                && saved.OriginalContent == attachmentCaption && saved.Attachments.SequenceEqual(imageLead.Attachments)
+                && saved.FinalContent.StartsWith("Unconfirmed submitted note:"), "image fallback names the interpreted subject, not the attachment");
+            Check(ih.Calls == 1 && th.Calls["Extraction"] == 1 && !th.Calls.ContainsKey("Headline") && !th.Calls.ContainsKey("Fidelity"), "image fallback adds no model work");
+        }
+        pass("ready lead: image-derived fallback title keeps the subject and qualifier, not the attachment label");
 
         var multiple = await New("Caption. http://example.com/news", [png, jpeg]);
         using (var ih = new ImageModel()) using (var imageHttp = new HttpClient(ih))

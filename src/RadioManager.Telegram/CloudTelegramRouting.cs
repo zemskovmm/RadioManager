@@ -14,64 +14,24 @@ public sealed partial class CloudTelegramRuntime
         {
             if (CloudTelegramRecords.Hash(source.Payload) != source.PayloadHash) throw new TelegramFailure("source-integrity-rejected", permanent: true);
             using var document = JsonDocument.Parse(source.Payload); var update = document.RootElement; var message = update.GetProperty("message");
+            if (!TelegramAccess.TrySender(message, out var sender) || !TryMessageIdentity(message, out var chat, out var messageId) ||
+                source.BotId != BotId || source.Key != SourceKey(chat, messageId) || source.SenderId != sender || source.ChatId != chat || source.MessageId != messageId)
+                throw new TelegramFailure("source-integrity-rejected", permanent: true);
             if (TelegramMessageEligibility.IgnoreGroupMessage(message, BotId, options.Username))
             { await CompleteSourceAsync(source, "ignored-group-message", stop); return "ignored-group-message"; }
             if (!await access.IsCurrentAsync(source.SenderId, source.InternalUser, stop)) { await CompleteSourceAsync(source, "routing-unauthorized", stop); return "routing-unauthorized"; }
             var text = Text(message, "text") ?? Text(message, "caption") ?? "";
             var explicitNews = Explicit(text);
-            if (!explicitNews && source.Route is null)
-            {
-                string route;
-                // A previous process may have finished inference without recording its result. Never charge again.
-                if (source.ModelWorkStarted is not null) route = "ambiguous";
-                else
-                {
-                    var derived = HasMedia(message) ? await MeaningAsync(source, update, stop) : null;
-                    if (HasMedia(message) && !await access.IsCurrentAsync(source.SenderId, source.InternalUser, stop)) { await CompleteSourceAsync(source, "routing-unauthorized", stop); return "routing-unauthorized"; }
-                    if (HasMedia(message) && derived is null || string.IsNullOrWhiteSpace(text) && !HasMedia(message) || text.Length > 16384 ||
-                        message.TryGetProperty("forward_origin", out var origin) && origin.GetRawText().Length > 4096) route = "ambiguous";
-                    else
-                    {
-                        source = await ChangeSourceAsync(source, r => r with { ModelWorkStarted = "classifier" }, stop);
-                        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop); deadline.CancelAfter(TimeSpan.FromSeconds(30));
-                        try
-                        {
-                            route = await classifier.Classify(JsonSerializer.Serialize(new { Text = text,
-                                Attribution = message.TryGetProperty("forward_origin", out var attribution) ? attribution.GetRawText() : null,
-                                DerivedMedia = derived, HasImage = message.TryGetProperty("photo", out _), HasVoice = message.TryGetProperty("voice", out _) }), deadline.Token).WaitAsync(deadline.Token);
-                            if (route is not ("news" or "query" or "ambiguous")) throw new TelegramFailure("classifier-contract-rejected");
-                        }
-                        catch (OperationCanceledException) { throw; }
-                        catch
-                        {
-                            source = await ChangeSourceAsync(source, r => r with { ModelWorkStarted = null }, stop);
-                            throw new TelegramFailure("classifier-unavailable");
-                        }
-                    }
-                }
-                source = await ChangeSourceAsync(source, r => r with { Route = route, ModelWorkStarted = null }, stop);
-            }
-            if (source.TopicId is not null) { await CompleteSourceAsync(source, "persisted", stop); return "persisted"; }
-            if (source.Route == "query") return await AnswerQueryAsync(source, update, stop);
-            if (source.Decision == "declined") { await ReleaseMediaAsync(source, stop); await CompleteSourceAsync(source, "clarification-declined", stop); return "clarification-declined"; }
-            if (explicitNews || source.Route == "news" || source.Decision == "confirmed")
-            {
-                var end = 0; while (end < text.Length && !char.IsWhiteSpace(text[end])) end++;
-                if (string.IsNullOrWhiteSpace(explicitNews ? text[end..] : text) && !HasMedia(message))
-                { await CompleteSourceAsync(source, "empty-submission", stop); return "empty-submission"; }
-                return await CreateTopicAsync(source, update, stop);
-            }
-            var snapshot = await workspace.ReadAsync(stop);
-            if (source.CreatedAtUtc.AddHours(24) < snapshot.UtcNowLowerBound)
-            { await ReleaseMediaAsync(source, stop); await CompleteSourceAsync(source, "clarification-expired", stop); return "clarification-expired"; }
-            await AddSourceDeliveryAsync(source, "clarification", $"Is message {source.MessageId} a news submission?", source.Token, stop);
-            await CompleteSourceAsync(source, "clarification-pending", stop); return "clarification-pending";
+            var outcome = source.TopicId is not null ? "persisted" : LegacyOutcome(source, explicitNews);
+            var start = 0;
+            if (explicitNews) while (start < text.Length && !char.IsWhiteSpace(text[start])) start++;
+            if (outcome is null && text.AsSpan(start).IsWhiteSpace() && !HasMedia(message))
+                outcome = "empty-submission";
+            if (outcome is null) return await CreateTopicAsync(source, update, stop);
+            await CompleteSourceAsync(source, outcome, stop);
+            return outcome;
         }
-        catch (OperationCanceledException)
-        {
-            // Durable Started + claim survive an interrupted model. Reconciliation will not rerun it.
-            throw;
-        }
+        catch (OperationCanceledException) { throw; }
         catch (WorkspaceLeaseExpiredException) { throw; }
         catch (Exception error)
         {
@@ -85,7 +45,8 @@ public sealed partial class CloudTelegramRuntime
                         throw new WorkspaceLeaseExpiredException();
                     await tx.FenceAsync(until, token);
                     row = error is TelegramFailure { Permanent: true }
-                        ? row with { State = "Done", Outcome = "attachment-rejected", Owner = null, LeaseUntilUtc = null, RetryAtUtc = null }
+                        ? row with { State = "Done", Outcome = error.Message == "routing-unauthorized" ? "routing-unauthorized" : "attachment-rejected",
+                            Owner = null, LeaseUntilUtc = null, RetryAtUtc = null }
                         : row with { State = "Pending", Owner = null, LeaseUntilUtc = null,
                             RetryAtUtc = tx.UtcNow.AddSeconds(error is TelegramFailure f ? f.DelaySeconds : 5) };
                     tx.Set(row.Key, row); CloudTelegramRecovery.SignalSource(tx, row); return true;
@@ -95,41 +56,16 @@ public sealed partial class CloudTelegramRuntime
             throw;
         }
     }
-    private async Task<string> AnswerQueryAsync(CloudTelegramSource source, JsonElement update, CancellationToken ct)
+    private static string? LegacyOutcome(CloudTelegramSource source, bool explicitNews)
     {
-        var message = update.GetProperty("message");
-        if (source.QueryRequest is null)
-        {
-            if (source.ModelWorkStarted is not null)
-            { await CompleteSourceAsync(source, "query-uncertain", ct); return "query-uncertain"; }
-            var derived = HasMedia(message) ? await MeaningAsync(source, update, ct) : null;
-            if (HasMedia(message) && derived is null) throw new TelegramFailure("query-media-unavailable");
-            if (!await access.IsCurrentAsync(source.SenderId, source.InternalUser, ct)) { await CompleteSourceAsync(source, "query-unauthorized", ct); return "query-unauthorized"; }
-            source = await ChangeSourceAsync(source, r => r with { ModelWorkStarted = "query" }, ct);
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct); deadline.CancelAfter(TimeSpan.FromSeconds(30));
-            RadioQuery request;
-            try
-            {
-                request = await queryInterpreter.Interpret(JsonSerializer.Serialize(new { Text = Text(message, "text") ?? Text(message, "caption") ?? "", DerivedMedia = derived }), deadline.Token).WaitAsync(deadline.Token);
-                request = RadioQuery.Parse(request.ToJson());
-            }
-            catch (OperationCanceledException) { throw; }
-            catch
-            {
-                await ChangeSourceAsync(source, r => r with { ModelWorkStarted = null }, ct);
-                throw new TelegramFailure("query-interpreter-unavailable");
-            }
-            source = await ChangeSourceAsync(source, r => r with { QueryRequest = request.ToJson(), ModelWorkStarted = null }, ct);
-        }
-        await ReleaseMediaAsync(source, ct);
-        if (!await access.IsCurrentAsync(source.SenderId, source.InternalUser, ct)) { await CompleteSourceAsync(source, "query-unauthorized", ct); return "query-unauthorized"; }
-        if (source.Answer is null)
-        {
-            var answer = await queries.AnswerAsync(RadioQuery.Parse(source.QueryRequest!), ct);
-            source = await ChangeSourceAsync(source, r => r with { Answer = answer }, ct);
-        }
-        await AddSourceDeliveryAsync(source, "query", source.Answer!, null, ct);
-        await CompleteSourceAsync(source, "query-pending", ct); return "query-pending";
+        if (source.Outcome is { } previous) return previous;
+        if (source.Decision == "declined") return "clarification-declined";
+        if (source.Route == "query" || source.QueryRequest is not null || source.Answer is not null || source.ModelWorkStarted == "query")
+            return "query-retired";
+        if (source.Decision == "confirmed" || source.Route == "news") return null;
+        if (source.Route == "ambiguous" || source.Decision is not null || source.ModelWorkStarted is not null || !source.DirectSubmission && !explicitNews)
+            return "clarification-retired";
+        return null;
     }
     private async Task<string> CreateTopicAsync(CloudTelegramSource source, JsonElement update, CancellationToken ct)
     {
@@ -143,24 +79,40 @@ public sealed partial class CloudTelegramRuntime
         if (message.TryGetProperty("forward_origin", out var forwarded)) attribution += "; forwarded context: " + forwarded.GetRawText();
         var originals = HasMedia(message) ? await StageAsync(source, update, ct) : null;
         if (originals is { Available: false }) throw new TelegramFailure("media-original-unavailable", permanent: true);
-        var sourceId = $"telegram:{source.ChatId}:{source.MessageId}";
+        var sourceId = FormattableString.Invariant($"telegram:{source.ChatId}:{source.MessageId}");
+        var addressing = TelegramMessageEligibility.HeadlineAddressing(message, BotId, options.Username, original);
         // The prepared source, verified original references, origin and editorial creation are one commit.
         // No inference, download, or Telegram send occurs under this gate.
         await CloudTelegramIntakeCommit.CommitAsync(workspace, original, attribution, sourceId, originals?.Originals ?? [],
             new(sourceId, BotId, source.ChatId, source.MessageId, source.SenderId, source.InternalUser),
             async (tx, token) =>
             {
-                var current = await tx.GetAsync<CloudTelegramSource>(source.Key, token) ?? throw new InvalidDataException("Missing source.");
-                if (current.State != "Working" || current.Owner != source.Owner || current.LeaseUntilUtc is not DateTime until || until <= tx.UtcNowLowerBound) throw new WorkspaceLeaseExpiredException();
-                await tx.FenceAsync(until, token);
-                if (!await access.IsCurrentAsync(source.SenderId, source.InternalUser, token)) throw new TelegramFailure("routing-unauthorized", permanent: true);
+                await RequireOwnerAsync(tx, source, token);
+                if (originals is not null)
+                {
+                    var retained = await tx.GetAsync<CloudTelegramMediaRecord>(MediaKey(source), token);
+                    if (retained is not { Available: true } || retained.SourceHash != source.PayloadHash ||
+                        retained.CreatedAtUtc.AddHours(24) <= tx.UtcNowLowerBound || !retained.Originals.SequenceEqual(originals.Originals))
+                        throw new TelegramFailure("media-original-unavailable", permanent: true);
+                }
             },
-            async (tx, topic, token) =>
+            async (tx, topic, created, token) =>
             {
-                var current = (await tx.GetAsync<CloudTelegramSource>(source.Key, token))!;
-                var completed = current with { TopicId = topic.Id, State = "Done", Outcome = "persisted", Owner = null, LeaseUntilUtc = null, RetryAtUtc = null };
+                var completed = source with { TopicId = topic.Id, State = "Done", Outcome = "persisted", Owner = null, LeaseUntilUtc = null, RetryAtUtc = null };
                 tx.Set(source.Key, completed); CloudTelegramRecovery.SignalSource(tx, completed);
                 if (originals is not null) tx.Set(MediaKey(source), originals with { Available = false });
+                if (created && source.DirectSubmission)
+                {
+                    if (addressing is not null) tx.Set(SubmissionAddressing.Key(topic.Id), addressing);
+                    var id = CloudTelegramRecords.AcceptedId(BotId, source.ChatId, source.MessageId);
+                    var key = CloudTelegramRecords.DeliveryKey(BotId, id);
+                    if (await tx.GetAsync<CloudTelegramDelivery>(key, token) is not null)
+                        throw new InvalidDataException("Acceptance receipt already exists for a new Topic.");
+                    var receipt = new CloudTelegramDelivery(id, BotId, "accepted", source.ChatId, source.SenderId, source.InternalUser,
+                        TelegramSubmission.Accepted, null, tx.UtcNow) { SourceUniqueId = sourceId };
+                    tx.Set(key, receipt);
+                    await CloudTelegramRecovery.SignalSendAsync(tx, receipt, await tx.GetAsync<CloudTelegramPacing>(PacingKey, token), token);
+                }
             }, ct);
         return "persisted";
     }

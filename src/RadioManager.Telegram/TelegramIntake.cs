@@ -3,7 +3,8 @@ using RadioManager.Backend;
 
 namespace RadioManager.Telegram;
 
-internal sealed class TelegramIntake(TelegramSettings settings, TelegramApi api, TopicService topics, Action<string>? diagnostic = null, Func<IReadOnlyDictionary<long, string>>? currentUsers = null, ITelegramClassifier? classifier = null, ITelegramQueryInterpreter? queryInterpreter = null, HybridSearchService? retrieval = null, SubmissionMedia? mediaUnderstanding = null, ITeamAccessStore? teamAccess = null)
+internal sealed class TelegramIntake(TelegramSettings settings, TelegramApi api, TopicService topics, Action<string>? diagnostic = null,
+    Func<IReadOnlyDictionary<long, string>>? currentUsers = null, ITeamAccessStore? teamAccess = null)
 {
     private readonly TelegramAccess access = teamAccess is null ? new(currentUsers ?? (() => settings.Approved)) : new(teamAccess);
     private string? username;
@@ -53,14 +54,12 @@ internal sealed class TelegramIntake(TelegramSettings settings, TelegramApi api,
     public async Task Drain(TelegramInbox inbox, CancellationToken stop)
     {
         if (username is null) throw new InvalidOperationException("Bot identity is not initialized.");
-        await Media.Cleanup(stop);
-        var implicitBudget = 2;
-        foreach (var item in (await inbox.Pending(stop)).OrderBy(item => Priority(item.Json)))
+        foreach (var item in await inbox.Pending(stop))
         {
-            if (Priority(item.Json) != 0 && implicitBudget-- <= 0) continue;
             try
             {
                 using var doc = JsonDocument.Parse(item.Json);
+                await inbox.EnsureOwned(stop);
                 var result = await Handle(doc.RootElement, stop);
                 await inbox.Finish(item.Id, result.Outcome, result.User, result.Topic, stop);
             }
@@ -78,33 +77,35 @@ internal sealed class TelegramIntake(TelegramSettings settings, TelegramApi api,
             }
         }
     }
-    private TelegramMedia Media => new(settings, mediaUnderstanding, DownloadFiles);
-    private TelegramRouting Routing => new(settings, api, classifier, access, (original, user, ct) => Handle(original, ct, true, user), queryInterpreter, retrieval, Media);
-    internal async Task<(string Outcome, string? User, Guid? Topic)> Handle(JsonElement update, CancellationToken stop, bool confirmed = false, string? expectedUser = null)
+    internal async Task<(string Outcome, string? User, Guid? Topic)> Handle(JsonElement update, CancellationToken stop)
     {
+        if (update.ValueKind != JsonValueKind.Object) return ("unsupported-update", null, null);
+        var legacy = new TelegramRouting(settings, access, Save);
         if (update.TryGetProperty("callback_query", out var callback))
-            return callback.ValueKind == JsonValueKind.Object && callback.TryGetProperty("data", out var callbackData) && callbackData.ValueKind == JsonValueKind.String && callbackData.GetString()!.StartsWith("cl:", StringComparison.Ordinal)
-                ? await Routing.Callback(callback, stop) : await new TelegramReviewCallbacks(settings, api, access, diagnostic).Handle(callback, stop);
+            return Text(callback, "data")?.StartsWith("cl:", StringComparison.Ordinal) == true
+                ? await legacy.Callback(callback, stop) : await new TelegramReviewCallbacks(settings, api, access, diagnostic).Handle(callback, stop);
         if (!update.TryGetProperty("message", out var message) || !TelegramAccess.TrySender(message, out var identity)) return ("unauthorized-or-unsupported", null, null);
-        if (!confirmed && IgnoreGroupMessage(message)) return ("ignored-group-message", null, null);
+        if (!TrySource(message, out _, out var chatId, out var messageId)) return ("unsupported-update", null, null);
+        if (TelegramMessageEligibility.IgnoreGroupMessage(message, settings.BotId, username!)) return ("ignored-group-message", null, null);
         var user = await access.UserAsync(identity, stop);
         if (user is null) return ("unauthorized-or-unsupported", null, null);
-        if (expectedUser is not null && expectedUser != user) return ("routing-unauthorized", expectedUser, null);
+        if (await legacy.Replay(chatId, messageId, identity, user, stop) is { } recorded) return recorded;
+        return await Save(update, identity, user, false, null, stop);
+    }
+
+    private async Task<(string Outcome, string? User, Guid? Topic)> Save(JsonElement update, long identity, string user, bool legacy, Guid? expectedTopic, CancellationToken stop)
+    {
+        var message = update.GetProperty("message");
+        if (!TrySource(message, out var chat, out var chatId, out var messageId)) return ("unsupported-update", user, null);
+        if (TelegramMessageEligibility.IgnoreGroupMessage(message, settings.BotId, username!)) return ("ignored-group-message", null, null);
         var sender = message.GetProperty("from");
-        var chat = message.GetProperty("chat");
-        var chatId = chat.GetProperty("id").GetInt64(); var messageId = message.GetProperty("message_id").GetInt64();
-        if (messageId <= 0) return ("unsupported-update", user, null);
         var text = Text(message, "text") ?? Text(message, "caption") ?? "";
         var end = 0; while (end < text.Length && !char.IsWhiteSpace(text[end])) end++;
         var command = text[..end];
-        var explicitNews = command == "/add_news" || command.Equals("/add_news@" + username, StringComparison.OrdinalIgnoreCase);
-        if (!explicitNews && !confirmed)
-        {
-            if (text.StartsWith('/') || (text.Length == 0 && !message.TryGetProperty("photo", out _) && !message.TryGetProperty("voice", out _))) return ("unsupported-input", user, null);
-            return await Routing.Route(update, identity, user, stop);
-        }
-        var hasImage = message.TryGetProperty("photo", out var photos) && photos.ValueKind == JsonValueKind.Array && photos.GetArrayLength() > 0;
-        var hasVoice = message.TryGetProperty("voice", out var voice);
+        var explicitNews = command == "/add_news" || username is not null && command.Equals("/add_news@" + username, StringComparison.OrdinalIgnoreCase);
+        var hasImage = message.TryGetProperty("photo", out _);
+        var hasVoice = message.TryGetProperty("voice", out _);
+        if (!explicitNews && text.Length == 0 && !hasImage && !hasVoice) return ("unsupported-input", user, null);
         if (string.IsNullOrWhiteSpace(explicitNews ? text[end..] : text) && !hasImage && !hasVoice) return ("empty-submission", user, null);
         // Original command/caption survives exactly; hidden text_link URLs are also retained.
         var original = text;
@@ -115,60 +116,35 @@ internal sealed class TelegramIntake(TelegramSettings settings, TelegramApi api,
         var source = $"Telegram sender {Text(sender, "first_name")} {Text(sender, "last_name")} (id {identity}; internal user {user}); {Text(chat, "type")} chat {Text(chat, "title")} (id {chatId}); message {messageId}";
         if (message.TryGetProperty("forward_origin", out var forwarded)) source += "; forwarded context: " + forwarded.GetRawText();
         var files = new List<IncomingAttachment>();
+        var origin = new TopicService.TelegramOrigin(settings.BotId, chatId, messageId, identity, user)
+        { Addressing = TelegramMessageEligibility.HeadlineAddressing(message, settings.BotId, username, original) };
         try
         {
-            files = await Media.Originals(update, stop) ?? await DownloadFiles(message, stop);
+            var existing = await topics.FindTelegramSubmissionAsync(origin, stop);
+            if (expectedTopic is not null && existing != expectedTopic) return ("routing-unauthorized", user, null);
+            if (existing is not null)
+                return await access.IsCurrentAsync(identity, user, stop) ? ("persisted", user, existing) : ("routing-unauthorized", user, null);
+            var media = new TelegramMedia(settings, api);
+            if (hasImage || hasVoice)
+                files = (legacy ? await media.Originals(update, origin, stop) : null) ?? await media.Download(message, explicitNews, stop);
             if (!await access.IsCurrentAsync(identity, user, stop)) return ("routing-unauthorized", user, null);
-            // Written before Topic creation: completion may race the inbox Finish bookkeeping.
-            await TelegramNotifications.RegisterOrigin(settings, chatId, messageId, identity, user, stop);
-            var result = await topics.CreateAsync(new(original, null, "", source, $"telegram:{chatId}:{messageId}", files), stop);
+            var result = await topics.CreateAsync(new(original, null, "", source, origin.SourceUniqueId, files), origin, !legacy, stop);
             return ("persisted", user, result.Topic.Id);
         }
+        catch (TopicService.TelegramOriginConflictException)
+        { return ("routing-unauthorized", user, null); }
         finally { foreach (var file in files) await file.Content.DisposeAsync(); }
     }
-    private async Task<List<IncomingAttachment>> DownloadFiles(JsonElement message, CancellationToken stop)
+    private static bool TrySource(JsonElement message, out JsonElement chat, out long chatId, out long messageId)
     {
-        var hasImage = message.TryGetProperty("photo", out var photos) && photos.ValueKind == JsonValueKind.Array && photos.GetArrayLength() > 0;
-        var hasVoice = message.TryGetProperty("voice", out var voice);
-        var files = new List<IncomingAttachment>();
-        try
-        {
-            if (hasImage)
-            {
-                if (photos.GetArrayLength() > 20) throw new TelegramFailure("photo-renditions-rejected", permanent: true);
-                var photo = photos.EnumerateArray().OrderByDescending(p => (long)p.GetProperty("width").GetInt32() * p.GetProperty("height").GetInt32()).First();
-                files.Add(await Download(photo, "image.jpg", "image/jpeg", AttachmentKind.OriginalImage, stop));
-            }
-            if (hasVoice)
-            {
-                var (name, media) = Text(voice, "mime_type") switch
-                {
-                    "audio/mpeg" => ("voice.mp3", "audio/mpeg"),
-                    "audio/mp4" => ("voice.m4a", "audio/mp4"),
-                    _ => ("voice.ogg", "audio/ogg")
-                };
-                files.Add(await Download(voice, name, media, AttachmentKind.OriginalVoice, stop));
-            }
-            return files;
-        }
-        catch { foreach (var file in files) await file.Content.DisposeAsync(); throw; }
+        chatId = messageId = 0;
+        return message.TryGetProperty("chat", out chat) && Text(chat, "type") is ("private" or "group" or "supergroup") &&
+            Number(chat, "id", out chatId) && chatId != 0 && Number(message, "message_id", out messageId) && messageId > 0;
     }
-    private async Task<IncomingAttachment> Download(JsonElement file, string name, string media, AttachmentKind kind, CancellationToken stop)
+    internal static string? Text(JsonElement element, string field) => element.ValueKind == JsonValueKind.Object && element.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+    internal static bool Number(JsonElement element, string field, out long number)
     {
-        if (file.TryGetProperty("file_size", out var size) && (!size.TryGetInt64(out var length) || length > TelegramApi.FileLimit || length < 0)) throw new TelegramFailure("attachment-size-rejected", permanent: true);
-        var id = file.GetProperty("file_id").GetString();
-        if (string.IsNullOrWhiteSpace(id) || id.Length > 512) throw new TelegramFailure("attachment-id-rejected", permanent: true);
-        return new(name, media, kind, new MemoryStream(await api.Download(id, stop), writable: false));
+        number = 0;
+        return element.ValueKind == JsonValueKind.Object && element.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out number);
     }
-    // Telegram entity offsets/lengths and .NET strings both use UTF-16 code units.
-    private bool IgnoreGroupMessage(JsonElement message)
-        => TelegramMessageEligibility.IgnoreGroupMessage(message, settings.BotId, username!);
-    private int Priority(string json)
-    {
-        using var doc = JsonDocument.Parse(json); var update = doc.RootElement;
-        if (update.TryGetProperty("callback_query", out _)) return 0;
-        if (update.TryGetProperty("message", out var message) && (IgnoreGroupMessage(message) || (Text(message, "text") ?? Text(message, "caption") ?? "").StartsWith("/add_news", StringComparison.Ordinal))) return 0;
-        return 1;
-    }
-    private static string? Text(JsonElement element, string field) => element.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 }

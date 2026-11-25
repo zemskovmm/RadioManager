@@ -32,7 +32,7 @@ public sealed record CloudMigrationGate(bool Ready, IReadOnlyList<CloudMigration
 
 /// <summary>Trusted, schema-specific conversion hook. Each nonempty Telegram/unknown operational table
 /// needs per-row runtime mappings. Archiving a row alone never satisfies this gate. Implementations must
-/// preserve callback/query tokens, origin identity, pending deliveries, retry state and staged originals;
+/// preserve callback/query history, origin identity, supported pending deliveries, retry state and staged originals;
 /// refuse ambiguous external effects. This does not grant permission to replay Telegram requests.</summary>
 public interface ICloudMySqlOperationalConverter
 {
@@ -333,12 +333,25 @@ public static class CloudMigration
 
     private static async Task VerifySchema(CloudLegacySnapshot snapshot, CancellationToken ct)
     {
+        if (!snapshot.Columns.TryGetValue("SchemaVersions", out var historyColumns) ||
+            !new HashSet<string>(StringComparer.Ordinal) { "Version", "Sha256" }.SetEquals(historyColumns.Select(column => column.Name)))
+            throw new InvalidDataException("Source column schema differs from the supported migrations.");
         var versions = new Dictionary<long, string>();
         await foreach (var row in snapshot.RowsAsync("SchemaVersions", ct)) versions.Add(row.Number("Version"), row.Required("Sha256"));
+        const long receiptVersion = 15;
+        var hasReceiptVersion = versions.ContainsKey(receiptVersion);
+        if (hasReceiptVersion != snapshot.Columns.ContainsKey("TelegramSubmissionReceipts"))
+            throw new InvalidDataException("Source submission receipt schema and migration history disagree.");
         var assembly = typeof(SchemaMigrator).Assembly; var expected = new HashSet<long>();
-        foreach (var resource in assembly.GetManifestResourceNames().Where(n => n.EndsWith(".sql", StringComparison.Ordinal)))
+        var scripts = assembly.GetManifestResourceNames().Where(n => n.EndsWith(".sql", StringComparison.Ordinal))
+            .Select(name => (Name: name, Version: long.Parse(name.Split('.')[^2].Split('_')[0], CultureInfo.InvariantCulture))).ToArray();
+        // Only the exact pre-receipt history is also supported. Validate all earlier migrations and
+        // require physical absence of the additive table, even if an interrupted 015 left it empty.
+        var predecessor = !hasReceiptVersion && scripts.Max(s => s.Version) == receiptVersion;
+        foreach (var (resource, number) in scripts)
         {
-            var number = long.Parse(resource.Split('.')[^2].Split('_')[0], CultureInfo.InvariantCulture); expected.Add(number);
+            if (predecessor && number == receiptVersion && resource.EndsWith(".015_telegram_submission_receipts.sql", StringComparison.Ordinal)) continue;
+            expected.Add(number);
             await using var stream = assembly.GetManifestResourceStream(resource)!; using var reader = new StreamReader(stream);
             var sql = await reader.ReadToEndAsync(ct); var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sql)));
             if (!versions.TryGetValue(number, out var saved) || saved != hash) throw new InvalidDataException("Source migration history is missing or differs from the supported schema.");

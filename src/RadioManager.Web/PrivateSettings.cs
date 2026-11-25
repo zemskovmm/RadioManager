@@ -3,6 +3,7 @@ using System.Net.Mail;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using MySqlConnector;
+using RadioManager.Backend;
 
 namespace RadioManager.Web;
 
@@ -35,9 +36,8 @@ internal sealed record PrivateSettings(string ClientId, string ClientSecret, str
                 throw new InvalidOperationException("Provision absolute private attachment and key directories.");
             local = new(connection, attachments, keys);
         }
-        var origin = new Uri(Required("RadioManager:PublicOrigin"), UriKind.Absolute);
-        if (origin.Scheme != "https" || origin.AbsolutePath != "/" || origin.UserInfo != "" || origin.Query != "" || origin.Fragment != "")
-            throw new InvalidOperationException("PublicOrigin must be an HTTPS origin without path, query or credentials.");
+        var origin = PresenterLinks.ReadOrigin(Required("RadioManager:PublicOrigin"))
+            ?? throw new InvalidOperationException("PublicOrigin must be an HTTPS origin without path, query or credentials.");
         return new(id, secret, emails, local, origin, azureStorage, azureContainerApps);
 
         bool Mode(string name, string localValue, string cloudValue) => configuration[name] switch

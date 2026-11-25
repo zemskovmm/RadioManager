@@ -30,13 +30,20 @@ public static class TelegramMigrationTests
         try
         {
             settings.Database = name;
-            await SchemaMigrator.ApplyAsync(settings.ConnectionString);
             await using var source = new MySqlConnection(settings.ConnectionString); await source.OpenAsync();
             async Task Sql(string sql, params (string Name, object? Value)[] values)
             {
                 await using var command = new MySqlCommand(sql, source);
                 foreach (var (key, value) in values) command.Parameters.AddWithValue(key, value ?? DBNull.Value);
                 await command.ExecuteNonQueryAsync();
+            }
+            // Build the real predecessor forward from its embedded SQL; never remove an applied migration.
+            await Sql("CREATE TABLE SchemaVersions (Version INT PRIMARY KEY, Sha256 CHAR(64) NOT NULL) ENGINE=InnoDB");
+            for (var version = 1; version <= 14; version++)
+            {
+                var script = Migration(version);
+                foreach (var statement in script.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)) await Sql(statement);
+                await Sql("INSERT INTO SchemaVersions VALUES (@version,@hash)", ("version", version), ("hash", CloudTelegramRecords.Hash(script)));
             }
             async Task<AzureWorkspace> Empty()
             {
@@ -53,7 +60,7 @@ public static class TelegramMigrationTests
             var info = new AttachmentInfo(Guid.NewGuid(), "voice.ogg", "audio/ogg", AttachmentKind.OriginalVoice,
                 originals.LongLength, Convert.ToHexString(SHA256.HashData(originals)));
             var update = 1L;
-            async Task Topic(Guid topic, Guid attempt, long message, string folder, string? token, long revision, long report)
+            async Task Topic(Guid topic, Guid attempt, long message, string folder, string? token, long revision, long? report, string? delivery = "Sent")
             {
                 await Sql("INSERT INTO Topics VALUES (@id,'Original legacy news','Legacy title','Prepared legacy text','Editor / Telegram',@source,@revision)",
                     ("id", topic.ToString("D")), ("source", "telegram:71:" + message), ("revision", revision));
@@ -65,8 +72,15 @@ public static class TelegramMigrationTests
                     ("attempt", attempt.ToString("D")), ("topic", topic.ToString("D")), ("source", "telegram:71:" + message), ("folder", token is null ? "Inbox" : "Review"));
                 if (token is not null)
                     await Sql("INSERT INTO TelegramReviewContexts VALUES (@attempt,@token,1)", ("attempt", attempt.ToString("D")), ("token", token));
-                await Sql("INSERT INTO TelegramCompletionDelivery (AttemptId,BotId,State,ResponseMessageId,ResponseChatId) VALUES (@attempt,900,'Sent',@report,71)",
-                    ("attempt", attempt.ToString("D")), ("report", report));
+                if (delivery is not null)
+                    await Sql("INSERT INTO TelegramCompletionDelivery (AttemptId,BotId,State,ResponseMessageId,ResponseChatId) VALUES (@attempt,900,@state,@report,@chat)",
+                        ("attempt", attempt.ToString("D")), ("state", delivery), ("report", report), ("chat", report is null ? null : 71));
+            }
+            async Task LaterAttempt(Guid topic, Guid attempt, long message, string folder)
+            {
+                await Sql("INSERT INTO ProcessingCompletions VALUES (@attempt,@topic,@source,'Later edited snapshot',@folder,TIMESTAMPADD(SECOND,1,UTC_TIMESTAMP(6)))",
+                    ("attempt", attempt.ToString("D")), ("topic", topic.ToString("D")), ("source", "telegram:71:" + message), ("folder", folder));
+                await Sql("INSERT INTO TelegramCompletionDelivery (AttemptId,BotId) VALUES (@attempt,900)", ("attempt", attempt.ToString("D")));
             }
             async Task Routing(long message, string? route, string? decision, string token, string delivery, long? report, string text, bool voice = false)
             {
@@ -77,6 +91,23 @@ public static class TelegramMigrationTests
             await Topic(review, reviewAttempt, 10, "Review", reviewToken, 1, 5010);
             await Topic(delivered, deliveredAttempt, 11, "Inbox", null, 1, 5011);
             await Topic(previouslyAccepted, previousAttempt, 12, "Inbox", previousToken, 2, 5012);
+            var queued = Guid.NewGuid(); var queuedAttempt = Guid.NewGuid(); var laterAttempt = Guid.NewGuid(); var afterSent = Guid.NewGuid();
+            var undiscovered = Guid.NewGuid(); var undiscoveredAttempt = Guid.NewGuid(); var nonReadyAttempt = Guid.NewGuid();
+            var afterUndiscovered = Guid.NewGuid();
+            await Topic(queued, queuedAttempt, 15, "Review", null, 9, null, "Pending");
+            await Topic(undiscovered, undiscoveredAttempt, 16, "Inbox", null, 1, null, delivery: null);
+            await LaterAttempt(undiscovered, afterUndiscovered, 16, "Inbox");
+            await LaterAttempt(queued, laterAttempt, 15, "Review");
+            await Sql("INSERT INTO TelegramReviewContexts VALUES (@attempt,@token,3)",
+                ("attempt", laterAttempt.ToString("D")), ("token", Guid.NewGuid().ToString("N")));
+            await LaterAttempt(delivered, afterSent, 11, "Inbox");
+            await LaterAttempt(queued, nonReadyAttempt, 15, "Duplicates");
+            var tiedTopic = Guid.NewGuid(); var tiedInbox = Guid.NewGuid(); var tiedReview = Guid.NewGuid();
+            await Topic(tiedTopic, tiedInbox, 17, "Review", null, 9, null, "Pending");
+            await LaterAttempt(tiedTopic, tiedReview, 17, "Review");
+            await Sql("INSERT INTO TelegramReviewContexts VALUES (@attempt,@token,3)",
+                ("attempt", tiedReview.ToString("D")), ("token", Guid.NewGuid().ToString("N")));
+            await Sql("UPDATE ProcessingCompletions SET CompletedAt=TIMESTAMP('2025-01-01 00:00:00.123456') WHERE TopicId=@topic", ("topic", tiedTopic.ToString("D")));
             async Task<Guid> FailPreparation(Guid id, long message)
             {
                 var sourceId = "telegram:71:" + message;
@@ -102,12 +133,30 @@ public static class TelegramMigrationTests
             await Routing(21, "ambiguous", "confirmed", recoveryToken, "Sent", 6021, "A confirmed orphan lead");
             await Routing(22, "news", null, Guid.NewGuid().ToString("N"), "Pending", null, "Known news awaiting durable creation");
             await Routing(23, "ambiguous", "declined", declinedToken, "Sent", 6023, "Declined lead");
+            await Routing(24, "ambiguous", null, Guid.NewGuid().ToString("N"), "Pending", null, "Unsent old prompt");
+            await Sql("INSERT INTO TelegramUpdates (BotId,UpdateId,Payload) VALUES (900,124,@prompt),(900,125,@unhandled)",
+                ("prompt", Payload(124, 24, "Unsent old prompt")), ("unhandled", Payload(125, 25, "Uncommitted old message")));
             await Routing(44, "news", null, Guid.NewGuid().ToString("N"), "Pending", null, "Permanently rejected old attachment");
             await Routing(45, "query", null, Guid.NewGuid().ToString("N"), "Pending", null, "Old unauthorized query");
             foreach (var (message, outcome) in new[] { (44L, "attachment-rejected"), (45L, "query-unauthorized") })
                 await Sql("INSERT INTO TelegramUpdates (BotId,UpdateId,Payload,Outcome) VALUES (900,@update,@payload,@outcome)",
                     ("update", 100 + message), ("payload", Payload(100 + message, message, message == 44 ? "Permanently rejected old attachment" : "Old unauthorized query")),
                     ("outcome", outcome));
+            // MySQL intake can settle a replay without a query interpretation or clarification decision.
+            const string retiredQuery = "Retired query without interpretation", retiredPrompt = "Retired clarification before classification";
+            await Routing(46, "query", null, Guid.NewGuid().ToString("N"), "Pending", null, retiredQuery);
+            await Routing(47, null, null, Guid.NewGuid().ToString("N"), "Pending", null, retiredPrompt);
+            var retiredUpdates = new (long Id, string Payload, string Outcome, string? User, long? Message)[]
+            {
+                (146, Payload(146, 46, retiredQuery), "query-retired", "editor", 46),
+                (147, Payload(147, 47, retiredPrompt), "clarification-retired", "editor", 47),
+                (247, Callback(247, "old-retired", "cl:" + clarificationToken + ":a", 6020), "clarification-retired", null, null)
+            };
+            foreach (var (id, payload, outcome, user, _) in retiredUpdates)
+                await Sql("INSERT INTO TelegramUpdates (BotId,UpdateId,Payload,Outcome,InternalUser,Attempts) VALUES (900,@id,@payload,@outcome,@user,2)",
+                    ("id", id), ("payload", payload), ("outcome", outcome), ("user", user));
+            await Sql("INSERT INTO TelegramUpdates (BotId,UpdateId,Payload) VALUES (900,346,@query),(900,347,@prompt)",
+                ("query", Payload(346, 46, retiredQuery)), ("prompt", Payload(347, 47, retiredPrompt)));
             await Sql("INSERT INTO TelegramRoutingMedia (BotId,ChatId,MessageId,SourceHash,Originals) VALUES (900,71,20,@hash,@bytes)",
                 ("hash", CloudTelegramRecords.Hash(Payload(120, 20, "A preserved spoken lead", voice: true))),
                 ("bytes", JsonSerializer.SerializeToUtf8Bytes(new[] { new SubmissionOriginal(info, originals) })));
@@ -141,11 +190,35 @@ public static class TelegramMigrationTests
 
             var converter = new CloudTelegramMigration();
             await using var plan = await CloudMigration.PrepareAsync(settings.ConnectionString, root, converter);
-            check(plan.Report.CutoverAllowed && converter.Gaps.Count == 0, "actual legacy Telegram fixture has complete per-row runtime conversion receipts" +
+            check(!converter.Gaps.Any(g => g.Table == "TelegramUpdates" && g.Code == "unsupported-update-outcome"),
+                "MySQL intake's query-retired and clarification-retired are supported terminal migration values");
+            check(plan.Report.CutoverAllowed && converter.Gaps.Count == 0 && plan.Report.SourceRows["SchemaVersions"] == 14 &&
+                !plan.Report.SourceRows.ContainsKey("TelegramSubmissionReceipts"), "populated exact 014 Telegram fixture has complete per-row runtime conversion receipts" +
                 (plan.Report.CutoverAllowed ? "" : ": " + string.Join(", ", converter.Gaps.Select(g => g.Table + "/" + g.Code)) + "; " +
                     string.Join(", ", plan.Report.Gaps.Select(g => g.Table + "/" + g.Condition))));
             var target = await Empty(); await plan.ImportIntoEmptyAsync(target);
             var snapshot = await target.ReadAsync();
+            var firstReady = await snapshot.GetAsync<CloudCompletionRecord>(CloudRecords.CompletionKey(queuedAttempt));
+            var laterReady = await snapshot.GetAsync<CloudCompletionRecord>(CloudRecords.CompletionKey(laterAttempt));
+            check(firstReady is { TopicRevision: 9, FinalFolder: SystemFolder.Inbox } && laterReady is { TopicRevision: 3, FinalFolder: SystemFolder.Review } &&
+                firstReady.CreatedAtUtc < laterReady.CreatedAtUtc, "migration produces the immutable earlier Inbox despite its larger import-time revision");
+            check(!snapshot.Keys("telegram-legacy-ready:" + CloudTelegramRecords.Hash("telegram:71:17")).Any() &&
+                await snapshot.GetAsync<CloudTelegramDelivery>(CompletionKey(tiedInbox)) is { State: "Rejected" } &&
+                await snapshot.GetAsync<CloudTelegramDelivery>(CompletionKey(tiedReview)) is { State: "Rejected" } &&
+                !snapshot.Keys("signal:telegram:" + CompletionKey(tiedInbox)).Any() && !snapshot.Keys("signal:telegram:" + CompletionKey(tiedReview)).Any(),
+                "014 refuses to reserve a send when historical Inbox and Review share the exact timestamp and their revisions are not comparable");
+            check(await snapshot.GetAsync<CloudTelegramDelivery>(CompletionKey(afterUndiscovered)) is { State: "Rejected" } &&
+                await snapshot.GetAsync<CloudWorkSignal>("signal:telegram:" + CompletionKey(afterUndiscovered)) is null,
+                "014 does not substitute a later queued report for a first ready snapshot that had no delivery intent");
+            check(!snapshot.Keys("telegram-send:900:accepted~").Any() &&
+                (await snapshot.GetAsync<LegacyReadyReadback>("telegram-legacy-ready:" + CloudTelegramRecords.Hash("telegram:71:15")))?.AttemptId == queuedAttempt &&
+                await snapshot.GetAsync<CloudTelegramDelivery>(CompletionKey(queuedAttempt)) is { State: "Pending" } &&
+                await snapshot.GetAsync<CloudTelegramDelivery>(CompletionKey(laterAttempt)) is { State: "Rejected", Diagnostic: "superseded-ready-attempt" } &&
+                await snapshot.GetAsync<CloudTelegramDelivery>(CompletionKey(afterSent)) is { State: "Rejected", Diagnostic: "superseded-ready-attempt" } &&
+                await snapshot.GetAsync<CloudTelegramDelivery>(CompletionKey(nonReadyAttempt)) is { State: "Rejected", Diagnostic: "not-ready-outcome" } &&
+                await snapshot.GetAsync<CloudCompletionRecord>(CloudRecords.CompletionKey(undiscoveredAttempt)) is { FinalFolder: SystemFolder.Inbox } &&
+                await snapshot.GetAsync<CloudTelegramDelivery>(CompletionKey(undiscoveredAttempt)) is null,
+                "014 imports only its once-only eligible pending ready report; no retrospective receipts or undiscovered sends");
             var sentKey = CloudTelegramRecords.DeliveryKey(900, deliveredAttempt.ToString("D"));
             check((await snapshot.GetAsync<CloudTelegramDelivery>(sentKey)) is { State: "Sent", ResponseMessageId: 5011, ResponseChatId: 71 } &&
                 await snapshot.GetAsync<CloudWorkSignal>("signal:telegram:" + sentKey) is null,
@@ -162,11 +235,14 @@ public static class TelegramMigrationTests
                 "old Sending becomes Uncertain without a retry or external-effect replay");
             var retry = (await snapshot.GetAsync<CloudTelegramDelivery>(DeliveryKey(30, "query")))!;
             var pace = (await snapshot.GetAsync<CloudTelegramPacing>("telegram-pacing:900"))!;
-            var due = retry.RetryAtUtc > pace.NotBeforeUtc ? retry.RetryAtUtc : pace.NotBeforeUtc;
-            check(retry.Text == "Exact old answer" && retry.State == "Pending" &&
-                (await snapshot.GetAsync<CloudWorkSignal>("signal:telegram:" + DeliveryKey(30, "query")))?.DueAtUtc == due &&
+            check(retry.Text == "Exact old answer" && retry.State == "Rejected" && pace.NotBeforeUtc > plan.Report.SnapshotUtc &&
+                await snapshot.GetAsync<CloudWorkSignal>("signal:telegram:" + DeliveryKey(30, "query")) is null &&
                 (await snapshot.GetAsync<CloudTelegramSource>(SourceKey(30)))?.QueryRequest == request,
-                "legacy query snapshots, pacing and future delivery retries retain exact durable wake deadlines");
+                "legacy query snapshots and pacing survive, but an unsent obsolete query has no wake");
+            check(await snapshot.GetAsync<CloudTelegramDelivery>(DeliveryKey(24, "clarification")) is { State: "Rejected", Diagnostic: "legacy-clarification-retired" } &&
+                await snapshot.GetAsync<CloudWorkSignal>("signal:telegram:" + DeliveryKey(24, "clarification")) is null &&
+                await snapshot.GetAsync<CloudTelegramUpdate>(UpdateKey(125)) is { Outcome: "legacy-update-retired" },
+                "an old prompt or uncommitted old update cannot become a post-cutover submission");
             check(await snapshot.GetAsync<CloudWorkSignal>("signal:telegram:" + SourceKey(22)) is not null &&
                 await snapshot.GetAsync<CloudWorkSignal>("signal:telegram:" + SourceKey(21)) is not null,
                 "known pending news and committed orphan confirmation reconstruct independent source work intents");
@@ -175,6 +251,19 @@ public static class TelegramMigrationTests
                 await snapshot.GetAsync<CloudWorkSignal>("signal:telegram:" + SourceKey(44)) is null &&
                 await snapshot.GetAsync<CloudWorkSignal>("signal:telegram:" + SourceKey(45)) is null,
                 "completed permanent failures and authorization denials do not awaken or invent a missing query interpretation");
+            foreach (var (id, payload, outcome, user, message) in retiredUpdates)
+                check(await snapshot.GetAsync<CloudTelegramUpdate>(UpdateKey(id)) is { } saved && saved.Outcome == outcome && saved.Payload == payload &&
+                    await snapshot.GetAsync<CloudTelegramMigratedUpdateMetadata>("telegram-update-metadata:900:" + id.ToString("D20", CultureInfo.InvariantCulture)) is { Attempts: 2 } detail &&
+                    detail.Outcome == outcome && detail.InternalUser == user && detail.TopicId is null &&
+                    !snapshot.Keys("signal:telegram:" + UpdateKey(id)).Any() && (message is not long m ||
+                        await snapshot.GetAsync<CloudTelegramSource>(SourceKey(m)) is { State: "Done", TopicId: null, RetryAtUtc: null } retainedSource &&
+                        retainedSource.Outcome == outcome && !snapshot.Keys("signal:telegram:" + SourceKey(m)).Any()),
+                    $"populated update {id} retains exact {outcome} history with no post-cutover wake");
+            foreach (var (id, outcome) in new[] { (346L, "query-retired"), (347L, "clarification-retired") })
+                check(await snapshot.GetAsync<CloudTelegramUpdate>(UpdateKey(id)) is { RetryAtUtc: null } replay && replay.Outcome == outcome &&
+                    !snapshot.Keys("signal:telegram:" + UpdateKey(id)).Any() &&
+                    await snapshot.GetAsync<CloudTelegramMigratedUpdateMetadata>("telegram-update-metadata:900:" + id.ToString("D20", CultureInfo.InvariantCulture)) is { Outcome: null },
+                    $"pending replay {id} preserves its raw ledger and inherits the settled source retirement without a wake");
             var staged = (await snapshot.GetAsync<CloudTelegramMediaRecord>("telegram-media:900:71:20"))!;
             await using (var physical = await target.OpenAttachmentAsync(info.Id))
             {
@@ -183,11 +272,9 @@ public static class TelegramMigrationTests
                     "SQL binary staging imports exact original bytes and metadata into immutable Blob storage");
             }
             using var transport = new OfflineTelegram(); using var http = new HttpClient(transport);
-            using var models = new ForbiddenModel(); using var modelHttp = new HttpClient(models);
-            using var runtime = new CloudTelegramRuntime(target, new CloudTopicService(target), new ForbiddenAnswers(),
-                new(900, "radio_test", "synthetic", () => new Dictionary<long, string> { [71] = "editor", [72] = "other" }),
-                new(new Uri("https://model.invalid/v1/"), "synthetic", "unused"), telegramTransport: http,
-                classifierTransport: modelHttp, queryTransport: modelHttp, imageTransport: modelHttp, speechTransport: modelHttp);
+            var options = new CloudTelegramOptions(900, "radio_test", "synthetic", () => new Dictionary<long, string> { [71] = "editor", [72] = "other" },
+                new Uri("https://console.example.test"));
+            using var runtime = new CloudTelegramRuntime(target, options, http);
             await runtime.DrainAsync();
             var topics = await (await target.ReadAsync()).ListAsync<CloudTopicRecord>("topic:");
             check(topics.Count(t => t.SourceUniqueId == "telegram:71:21") == 1 && topics.Count(t => t.SourceUniqueId == "telegram:71:22") == 1,
@@ -197,7 +284,7 @@ public static class TelegramMigrationTests
             await runtime.AcceptAsync(900, 10001, Payload(10001, 10, "/add_news Original legacy news"));
             await runtime.AcceptAsync(900, 10002, Payload(10002, 31, "Count prepared news"));
             await runtime.DrainAsync();
-            check((await (await target.ReadAsync()).ListAsync<CloudTopicRecord>("topic:")).Count == count && transport.Sends == 0 && models.Calls == 0,
+            check((await (await target.ReadAsync()).ListAsync<CloudTopicRecord>("topic:")).Count == count && transport.Bodies.Count == 0,
                 "duplicate old update and new update for old source cannot recreate content, rerun classification or resend delivered output");
             await runtime.AcceptAsync(900, 10003, Callback(10003, "new-review", "rv:" + reviewToken + ":a", 5010));
             await runtime.DrainAsync();
@@ -218,13 +305,27 @@ public static class TelegramMigrationTests
             await runtime.AcceptAsync(900, 10009, Callback(10009, "new-clarification", "cl:" + clarificationToken + ":a", 6020));
             await runtime.AcceptAsync(900, 10010, pendingCallback.Replace("\"update_id\":221", "\"update_id\":10010", StringComparison.Ordinal));
             await runtime.AcceptAsync(900, 10011, declinedCallback.Replace("\"update_id\":223", "\"update_id\":10011", StringComparison.Ordinal));
+            await runtime.AcceptAsync(900, 10012, Payload(10012, 24, "Unsent old prompt"));
+            await runtime.AcceptAsync(900, 10013, Payload(10013, 30, "Count prepared news"));
+            await runtime.AcceptAsync(900, 10014, Payload(10014, 23, "Declined lead"));
+            await runtime.AcceptAsync(900, 10015, Payload(10015, 46, retiredQuery));
+            await runtime.AcceptAsync(900, 10016, Payload(10016, 47, retiredPrompt));
+            await runtime.AcceptAsync(900, 10017, Callback(10017, "old-retired", "cl:" + clarificationToken + ":a", 6020));
             await runtime.DrainAsync();
             topics = await (await target.ReadAsync()).ListAsync<CloudTopicRecord>("topic:");
-            var promoted = topics.Single(t => t.SourceUniqueId == "telegram:71:20");
-            check(promoted.Attachments.Single() == info && promoted.OriginalContent == "A preserved spoken lead" &&
-                topics.Count(t => t.SourceUniqueId == "telegram:71:21") == 1 && !topics.Any(t => t.SourceUniqueId == "telegram:71:23") &&
-                transport.Downloads == 0 && transport.Sends == 0 && models.Calls == 0,
-                "old cl buttons, completed/pending receipt replay and staged originals remain faithful without redownload, AI or resends");
+            var retiredSourceIds = new[] { "telegram:71:20", "telegram:71:23", "telegram:71:24", "telegram:71:25", "telegram:71:30", "telegram:71:46", "telegram:71:47" };
+            check(topics.Count(t => t.SourceUniqueId == "telegram:71:21") == 1 && !topics.Any(t => retiredSourceIds.Contains(t.SourceUniqueId)) &&
+                transport.Downloads == 0 && transport.Bodies.Count == 0,
+                "obsolete cl buttons, uncommitted prompts, old queries and declines remain silent on replay; committed news survives");
+            await Unthrottle(target);
+            await runtime.DrainAsync();
+            using (var restarted = new CloudTelegramRuntime(target, options, http)) await restarted.DrainAsync();
+            var resumed = await target.ReadAsync();
+            check(transport.Bodies.Count == 1 && ReadyBody(transport.Bodies.Single(), 15, queued, "Inbox") &&
+                !resumed.Keys("telegram-send:900:accepted~").Any() &&
+                await resumed.GetAsync<CloudTelegramDelivery>(CompletionKey(undiscoveredAttempt)) is null &&
+                await resumed.GetAsync<CloudTelegramDelivery>(CompletionKey(queuedAttempt)) is { State: "Sent", ResponseChatId: 71 },
+                "only the queued 014 ready report reaches the original message, once across restart and without retrospective acceptance");
 
             var historicalAttempt = await FailPreparation(historicalFailure, 14);
             await Sql("UPDATE ProcessingCompletions SET FinalFolder='Parsing Errors' WHERE AttemptId=@attempt", ("attempt", historicalAttempt.ToString("D")));
@@ -234,9 +335,8 @@ public static class TelegramMigrationTests
                 var restored = await Empty(); await historical.ImportIntoEmptyAsync(restored);
                 var records = await restored.ReadAsync(); var key = CloudTelegramRecords.DeliveryKey(900, historicalAttempt.ToString("D"));
                 check(await records.GetAsync<CloudCompletionRecord>(CloudRecords.CompletionKey(historicalAttempt)) is { FinalFolder: SystemFolder.ParsingErrors } &&
-                    await records.GetAsync<CloudTelegramDelivery>(key) is { State: "Pending", Text: "Untitled news\nFinal location: Parsing Errors", Token: null } &&
-                    await records.GetAsync<CloudWorkSignal>("signal:telegram:" + key) is not null,
-                    "historical Parsing Errors without a delivery row reconstructs a typed completion and durable pending notification");
+                    await records.GetAsync<CloudTelegramDelivery>(key) is null && await records.GetAsync<CloudWorkSignal>("signal:telegram:" + key) is null,
+                    "historical Parsing Errors without a delivery row restores only the typed snapshot");
             }
             foreach (var invalidFolder in new[] { "RawInput", "Mystery", "parsingerrors", "Parsing Errors ", "5" })
             {
@@ -266,6 +366,130 @@ public static class TelegramMigrationTests
                 check(package.Manifest.Records.Any(r => r.Key!.StartsWith("telegram-mapping-gap:", StringComparison.Ordinal)),
                     "staging archive retains structured mapping-gap evidence: " + code);
             }
+            async Task RejectSchema(string message, string scenario)
+            {
+                try
+                {
+                    await using var rejected = await CloudMigration.PrepareAsync(settings.ConnectionString, root, new CloudTelegramMigration());
+                    throw new Exception("FAILED schema admission: " + scenario);
+                }
+                catch (InvalidDataException error) when (error.Message == message) { check(true, scenario); }
+            }
+            await Sql("UPDATE SchemaVersions SET Sha256=REPEAT('0',64) WHERE Version=14");
+            await RejectSchema("Source migration history is missing or differs from the supported schema.", "014 with a mismatched recorded checksum is refused");
+            await Sql("UPDATE SchemaVersions SET Sha256=@hash WHERE Version=14", ("hash", CloudTelegramRecords.Hash(Migration(14))));
+            await Sql("ALTER TABLE TelegramOrigins ADD ExtraField INT NULL");
+            await RejectSchema("Source column schema differs from the supported migrations.", "014 with a changed column inventory is refused");
+            await Sql("ALTER TABLE TelegramOrigins DROP COLUMN ExtraField");
+            await Sql(Migration(15));
+            await RejectSchema("Source submission receipt schema and migration history disagree.", "interrupted 015 DDL without recorded history is refused even when empty");
+            await SchemaMigrator.ApplyAsync(settings.ConnectionString);
+            await Sql("ALTER TABLE TelegramSubmissionReceipts ADD ExtraField INT NULL");
+            await RejectSchema("Source column schema differs from the supported migrations.", "015 receipt columns are checked, not treated as optional");
+            await Sql("ALTER TABLE TelegramSubmissionReceipts DROP COLUMN ExtraField");
+
+            var pendingTopic = Guid.NewGuid(); var pendingReady = Guid.NewGuid(); var pendingLater = Guid.NewGuid();
+            var receiptSentTopic = Guid.NewGuid(); var receiptSentReady = Guid.NewGuid();
+            var receiptUnknownTopic = Guid.NewGuid(); var receiptUnknownReady = Guid.NewGuid();
+            var receiptDeniedTopic = Guid.NewGuid(); var receiptDeniedReady = Guid.NewGuid();
+            var pendingReviewToken = Guid.NewGuid().ToString("N");
+            await Topic(pendingTopic, pendingReady, 51, "Review", pendingReviewToken, 1, null, delivery: null);
+            await LaterAttempt(pendingTopic, pendingLater, 51, "Inbox");
+            await Topic(receiptSentTopic, receiptSentReady, 52, "Inbox", null, 1, 7052);
+            await Topic(receiptUnknownTopic, receiptUnknownReady, 53, "Inbox", null, 1, null, "Pending");
+            await Topic(receiptDeniedTopic, receiptDeniedReady, 54, "Inbox", null, 1, null, "Pending");
+            async Task Submission(long message, Guid topic, Guid attempt, string state, long? report = null)
+                => await Sql("INSERT INTO TelegramSubmissionReceipts (BotId,ChatId,MessageId,TopicId,ReadyAttemptId,State,ResponseMessageId,ResponseChatId,RetryAt,Diagnostic) VALUES (900,71,@message,@topic,@attempt,@state,@report,@chat,CASE WHEN @state='Pending' THEN TIMESTAMPADD(HOUR,1,UTC_TIMESTAMP(6)) END,CASE WHEN @state='Pending' THEN 'remote-rate-limited' END)",
+                    ("message", message), ("topic", topic.ToString("D")), ("attempt", attempt.ToString("D")), ("state", state), ("report", report), ("chat", report is null ? null : 71));
+            await Submission(51, pendingTopic, pendingReady, "Pending");
+            await Submission(52, receiptSentTopic, receiptSentReady, "Sent", 6052);
+            await Submission(53, receiptUnknownTopic, receiptUnknownReady, "Sending");
+            await Submission(54, receiptDeniedTopic, receiptDeniedReady, "Unauthorized");
+            const string addressed = "@radio_test According to @river_reporter, the ferry may not sail.";
+            await Sql("UPDATE Topics SET OriginalContent=@text WHERE Id=@id", ("text", addressed), ("id", pendingTopic.ToString("D")));
+            await Sql("UPDATE TelegramSubmissionReceipts SET SubmissionAddressing=@value WHERE TopicId=@id",
+                ("value", JsonSerializer.Serialize(SubmissionAddressing.Capture(addressed, [new(0, "@radio_test".Length)]))), ("id", pendingTopic.ToString("D")));
+            var current = new CloudTelegramMigration();
+            await using var currentPlan = await CloudMigration.PrepareAsync(settings.ConnectionString, root, current);
+            check(currentPlan.Report.CutoverAllowed && current.Gaps.Count == 0 && currentPlan.Report.SourceRows["SchemaVersions"] == 15 &&
+                currentPlan.Report.SourceRows["TelegramSubmissionReceipts"] == 4, "populated 015 accounts for each real SQL receipt");
+            var currentTarget = await Empty(); await currentPlan.ImportIntoEmptyAsync(currentTarget);
+            var imported = await currentTarget.ReadAsync();
+            var importedTopics = new CloudTopicService(currentTarget);
+            var (addressedTopic, addressing) = await importedTopics.GetForPreparationAsync(pendingTopic);
+            var importedOriginal = addressedTopic!.OriginalContent;
+            const string edited = "@local_reporter says no decision was made.";
+            check(importedOriginal == addressed && addressing?.WithoutAddress(importedOriginal) == "According to @river_reporter, the ferry may not sail." &&
+                addressing.WithoutAddress(edited) == edited && (await importedTopics.GetForPreparationAsync(receiptSentTopic)).Addressing is null,
+                "015 keeps the validated routing span with its original only; an edited original and receipts without metadata remain untouched");
+            var pendingKey = AcceptedKey(51); var readyKey = CompletionKey(pendingReady);
+            var delayed = await imported.GetAsync<CloudTelegramDelivery>(pendingKey);
+            check(imported.Keys("legacy-sql:TelegramSubmissionReceipts:").Count() == 4 &&
+                delayed is { Kind: "accepted", State: "Pending", SourceUniqueId: "telegram:71:51", ReadyAttemptId: var reserved, ChatId: 71,
+                    SenderId: 71, InternalUser: "editor", Diagnostic: "remote-rate-limited", RetryAtUtc: DateTime retryAt, Text: "Submission accepted.", Token: null } &&
+                reserved == pendingReady && (await imported.GetAsync<CloudWorkSignal>("signal:telegram:" + pendingKey))?.DueAtUtc == retryAt &&
+                (await imported.GetAsync<CloudWorkSignal>("signal:telegram:" + readyKey))?.DueAtUtc == retryAt &&
+                await imported.GetAsync<CloudTelegramDelivery>(readyKey) is { State: "Pending", Text: "Legacy title\nFinal location: Review" } &&
+                await imported.GetAsync<CloudTelegramDelivery>(CompletionKey(pendingLater)) is { State: "Rejected" },
+                "015 binds both phases to the exact origin and already reserved Review attempt, retaining immutable base text and the receipt retry deadline");
+            check(await imported.GetAsync<CloudTelegramDelivery>(AcceptedKey(52)) is { State: "Sent", ResponseMessageId: 6052, ResponseChatId: 71 } &&
+                await imported.GetAsync<CloudTelegramDelivery>(AcceptedKey(53)) is { State: "Uncertain", Diagnostic: "remote-outcome-unknown", ResponseMessageId: null } &&
+                await imported.GetAsync<CloudTelegramDelivery>(AcceptedKey(54)) is { State: "Denied" } &&
+                await imported.GetAsync<CloudTelegramDelivery>(CompletionKey(receiptDeniedReady)) is { State: "Denied" } &&
+                await imported.GetAsync<CloudWorkSignal>("signal:telegram:" + AcceptedKey(52)) is null &&
+                await imported.GetAsync<CloudWorkSignal>("signal:telegram:" + AcceptedKey(53)) is null,
+                "015 retains sent response identities, normalizes interrupted sends to uncertain, and does not revive denied send bindings");
+
+            using var currentTransport = new OfflineTelegram(); using var currentHttp = new HttpClient(currentTransport);
+            async Task DrainUntil(int messages)
+            {
+                for (var batch = 0; batch < 4 && currentTransport.Bodies.Count < messages; batch++)
+                {
+                    // Release only the synthetic bot-wide pace between restarted workers, not receipt-specific retry state.
+                    await Unthrottle(currentTarget);
+                    using var worker = new CloudTelegramRuntime(currentTarget, options, currentHttp);
+                    await worker.DrainAsync();
+                }
+            }
+            await DrainUntil(2);
+            check(currentTransport.Bodies.Count == 2 && ReadyBody(currentTransport.Bodies.Single(body => Thread(body, 15)), 15, queued, "Inbox") &&
+                ReadyBody(currentTransport.Bodies.Single(body => Thread(body, 53)), 53, receiptUnknownTopic, "Inbox"),
+                "the delayed receipt blocks its own ready reply, not an older queued report or a ready reply after an uncertain receipt (sends: " +
+                currentTransport.Bodies.Count + ")");
+            await currentTarget.MutateAsync(async (tx, ct) =>
+            {
+                var row = (await tx.GetAsync<CloudTelegramDelivery>(pendingKey, ct))!;
+                tx.Set(pendingKey, row with { RetryAtUtc = null }); return true;
+            });
+            await DrainUntil(4);
+            using (var worker = new CloudTelegramRuntime(currentTarget, options, currentHttp))
+            {
+                await worker.AcceptAsync(900, 10015, Payload(10015, 51, "/add_news Original legacy news"));
+                await worker.DrainAsync();
+            }
+            var receiptThread = currentTransport.Bodies.Where(body => Thread(body, 51)).ToArray();
+            check(currentTransport.Bodies.Count == 4 && receiptThread.Length == 2 &&
+                receiptThread[0].GetProperty("text").GetString() == "Submission accepted." && !receiptThread[0].TryGetProperty("reply_markup", out _) &&
+                ReadyBody(receiptThread[1], 51, pendingTopic, "Review") &&
+                receiptThread[1].GetProperty("reply_markup").GetProperty("inline_keyboard")[0][0].GetProperty("callback_data").GetString() == "rv:" + pendingReviewToken + ":a" &&
+                await (await currentTarget.ReadAsync()).GetAsync<CloudTelegramDelivery>(readyKey) is { State: "Sent", Text: "Legacy title\nFinal location: Review", ResponseChatId: 71 },
+                "migrated acceptance and exact linked Review report send in order once across replay and worker restart");
+
+            await Sql("UPDATE TelegramSubmissionReceipts SET BotId=901 WHERE MessageId=51");
+            await Gap("TelegramSubmissionReceipts", "submission-receipt-origin-mismatch");
+            await Sql("UPDATE TelegramSubmissionReceipts SET BotId=900,TopicId=@topic WHERE MessageId=51", ("topic", review.ToString("D")));
+            await Gap("TelegramSubmissionReceipts", "submission-receipt-topic-mismatch");
+            await Sql("UPDATE TelegramSubmissionReceipts SET TopicId=@topic,ReadyAttemptId=@attempt WHERE MessageId=51",
+                ("topic", pendingTopic.ToString("D")), ("attempt", queuedAttempt.ToString("D")));
+            await Gap("TelegramSubmissionReceipts", "submission-receipt-ready-binding-mismatch");
+            await Sql("UPDATE TelegramSubmissionReceipts SET ReadyAttemptId=@attempt WHERE MessageId=51", ("attempt", pendingReady.ToString("D")));
+            await Sql("UPDATE TelegramSubmissionReceipts SET ResponseChatId=72 WHERE MessageId=52");
+            await Gap("TelegramSubmissionReceipts", "sent-response-binding-missing-or-conflicting");
+            await Sql("UPDATE TelegramSubmissionReceipts SET ResponseChatId=71 WHERE MessageId=52");
+
+            await Sql("UPDATE TelegramUpdates SET Outcome='clarification-retired-unknown' WHERE UpdateId=247");
+            await Gap("TelegramUpdates", "unsupported-update-outcome");
+            await Sql("UPDATE TelegramUpdates SET Outcome='clarification-retired' WHERE UpdateId=247");
             await Sql("UPDATE TelegramRouting SET Route='unsupported' WHERE MessageId=22");
             await Gap("TelegramRouting", "unsupported-route");
             await Sql("UPDATE TelegramRouting SET Route=NULL WHERE MessageId=22");
@@ -302,29 +526,46 @@ public static class TelegramMigrationTests
     private static string SourceKey(long message) => "telegram-source:900:71:" + message;
     private static string UpdateKey(long update) => "telegram-update:900:" + update.ToString("D20", CultureInfo.InvariantCulture);
     private static string DeliveryKey(long message, string kind) => CloudTelegramRecords.DeliveryKey(900, kind + "~" + CloudTelegramRecords.Hash(SourceKey(message)));
-    private sealed class ForbiddenAnswers : IRadioQueryService
+    private static string CompletionKey(Guid attempt) => CloudTelegramRecords.DeliveryKey(900, attempt.ToString("D"));
+    private static string AcceptedKey(long message) => CloudTelegramRecords.DeliveryKey(900, CloudTelegramRecords.AcceptedId(900, 71, message));
+    private static Task<bool> Unthrottle(AzureWorkspace workspace) => workspace.MutateAsync((tx, _) =>
     {
-        public Task<string> AnswerAsync(RadioQuery query, CancellationToken ct = default)
-            => throw new InvalidOperationException("A retained answer must not be regenerated.");
-    }
-    private sealed class ForbiddenModel : HttpMessageHandler
+        tx.Set("telegram-pacing:900", new CloudTelegramPacing(DateTime.UnixEpoch)); return Task.FromResult(true);
+    });
+    private static string Migration(int version)
     {
-        internal int Calls;
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
-        { Calls++; throw new InvalidOperationException("Migration/recovery must not rerun external AI."); }
+        var assembly = typeof(SchemaMigrator).Assembly;
+        var resource = assembly.GetManifestResourceNames().Single(name => name.Contains($".{version:D3}_", StringComparison.Ordinal) && name.EndsWith(".sql", StringComparison.Ordinal));
+        using var stream = assembly.GetManifestResourceStream(resource)!;
+        using var reader = new StreamReader(stream); return reader.ReadToEnd();
     }
+    private static bool Thread(JsonElement body, long message) => body.GetProperty("chat_id").GetInt64() == 71 &&
+        body.TryGetProperty("reply_parameters", out var reply) && reply.GetProperty("message_id").GetInt64() == message &&
+        !reply.GetProperty("allow_sending_without_reply").GetBoolean();
+    private static bool ReadyBody(JsonElement body, long message, Guid topic, string folder) => Thread(body, message) &&
+        body.GetProperty("text").GetString() == $"Legacy title\nFinal location: {folder}\nOpen lead: https://console.example.test/?topic={topic:D}" &&
+        body.GetProperty("link_preview_options").GetProperty("is_disabled").GetBoolean() && !body.TryGetProperty("parse_mode", out _);
+    private sealed record LegacyReadyReadback(Guid AttemptId);
     private sealed class OfflineTelegram : HttpMessageHandler
     {
-        internal int Sends; internal int Downloads;
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        internal List<JsonElement> Bodies { get; } = [];
+        internal int Downloads;
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath;
-            if (path.EndsWith("/sendMessage", StringComparison.Ordinal)) { Sends++; throw new InvalidOperationException("Old sends must not replay."); }
+            if (path.EndsWith("/sendMessage", StringComparison.Ordinal))
+            {
+                using var doc = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+                Bodies.Add(doc.RootElement.Clone());
+                var chat = doc.RootElement.GetProperty("chat_id").GetInt64();
+                return Response(JsonSerializer.Serialize(new { ok = true, result = new { message_id = 8000 + Bodies.Count, chat = new { id = chat } } }));
+            }
             if (path.EndsWith("/getFile", StringComparison.Ordinal) || path.Contains("/file/", StringComparison.Ordinal))
             { Downloads++; throw new InvalidOperationException("Originals must come from migrated physical bytes."); }
             if (!path.EndsWith("/answerCallbackQuery", StringComparison.Ordinal) && !path.EndsWith("/editMessageReplyMarkup", StringComparison.Ordinal))
                 throw new InvalidOperationException("Unexpected Telegram operation.");
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"ok\":true,\"result\":true}", Encoding.UTF8, "application/json") });
+            return Response("{\"ok\":true,\"result\":true}");
         }
+        private static HttpResponseMessage Response(string json) => new(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
     }
 }

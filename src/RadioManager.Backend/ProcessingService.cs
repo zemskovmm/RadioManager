@@ -104,6 +104,12 @@ public sealed partial class ProcessingService(string connectionString) : IProces
         if (folder == SystemFolder.Review)
             await Execute(c, tx, "INSERT INTO TelegramReviewContexts (AttemptId,CallbackToken,TopicRevision) VALUES (@attempt,@token,@revision)", ct,
                 ("attempt", attempt.AttemptId.ToString()), ("token", Guid.NewGuid().ToString("N")), ("revision", topic.Revision));
+        if (folder is SystemFolder.Inbox or SystemFolder.Review && topic.SourceUniqueId?.StartsWith("telegram:", StringComparison.Ordinal) == true)
+            await Execute(c, tx, """
+                UPDATE TelegramSubmissionReceipts r JOIN TelegramOrigins o ON o.SourceUniqueId=@source
+                    AND o.BotId=r.BotId AND o.ChatId=r.ChatId AND o.MessageId=r.MessageId
+                SET r.ReadyAttemptId=@attempt WHERE r.TopicId=@topic AND r.ReadyAttemptId IS NULL
+                """, ct, ("source", topic.SourceUniqueId), ("topic", topic.Id.ToString()), ("attempt", attempt.AttemptId.ToString()));
     }
 
     public async Task<ProcessingDiagnostics?> GetDiagnosticsAsync(Guid id, CancellationToken ct = default)

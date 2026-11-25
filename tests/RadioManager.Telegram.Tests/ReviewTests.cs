@@ -6,6 +6,12 @@ using RadioManager.Telegram;
 
 internal static class ReviewTests
 {
+    private static JsonElement Submission(long id, string text) => JsonSerializer.SerializeToElement(new
+    {
+        update_id = id, message = new { message_id = id, chat = new { id = -100, type = "supergroup" }, from = new { id = 42, is_bot = false },
+            caption = "/add_news@test_bot " + text, photo = new[] { new { file_id = "image", width = 24, height = 24 } } }
+    });
+
     internal static async Task<int> Run(string mysql, string root, ControlledTelegram server, TelegramApi api)
     {
         var count = 0; long sequence = 3000;
@@ -13,7 +19,7 @@ internal static class ReviewTests
         async Task Sql(string sql) { await using var c = new MySqlConnection(mysql); await c.OpenAsync(); await new MySqlCommand(sql, c).ExecuteNonQueryAsync(); }
         async Task<long> Number(string sql) { await using var c = new MySqlConnection(mysql); await c.OpenAsync(); return Convert.ToInt64(await new MySqlCommand(sql, c).ExecuteScalarAsync()); }
         var users = new Dictionary<long, string> { [42] = "editor-one", [43] = "editor-two" };
-        var settings = new TelegramSettings(ControlledTelegram.Token, 123456, mysql, root, users);
+        var settings = new TelegramSettings(ControlledTelegram.Token, 123456, mysql, root, users, new Uri("https://console.example.test"));
         var topics = new TopicService(mysql, new ManagedAttachmentStore(root)); var processing = new ProcessingService(mysql);
         var composition = new CompositionService(mysql); var service = new TelegramReviewService(mysql, settings.BotId);
         var diagnostics = new List<string>();
@@ -21,16 +27,20 @@ internal static class ReviewTests
         var intake = Intake(); await intake.Initialize(default);
         var notification = new TelegramNotifications(settings, api, () => users, diagnostics.Add);
         string? User(long sender) => users.GetValueOrDefault(sender);
-        async Task Unthrottle() => await Sql("UPDATE TelegramNotificationState SET NotBefore=NULL; UPDATE TelegramCompletionDelivery SET RetryAt=NULL WHERE State='Pending'");
+        async Task Unthrottle() => await Sql("UPDATE TelegramNotificationState SET NotBefore=NULL WHERE BotId=123456");
         TelegramInbox? owner = null;
         async Task<(Topic Topic, TelegramReviewAction Action)> Create(bool accept = true, bool send = true)
         {
             var n = ++sequence;
-            await TelegramNotifications.RegisterOrigin(settings, -100, n, 42, "editor-one", default);
-            var created = (await topics.CreateAsync(new("Original Review material " + n, "Original title", "", "Editable source, not authorization", $"telegram:-100:{n}",
-                [new("original.jpg", "image/jpeg", AttachmentKind.OriginalImage, new MemoryStream(Encoding.UTF8.GetBytes("original-image")))]))).Topic;
-            var attempt = (await processing.TryClaimAsync(created.Id, TimeSpan.FromMinutes(2)))!;
-            var topic = await processing.PublishAsync(attempt, new("Final article with [source](https://source.test)", "Ignored generated title", PreparationDisposition.Review));
+            var created = (await intake.Handle(Submission(n, "Original Review material " + n), default)).Topic!.Value;
+            for (var i = 0; i < 10 && TelegramTestMessages.Thread(server, -100, n).Length == 0; i++)
+            {
+                await Unthrottle(); await notification.Drain(await owner!.OwnerId(default), default);
+            }
+            Check(TelegramTestMessages.Thread(server, -100, n) is [var receipt] && TelegramTestMessages.IsReceipt(receipt),
+                "Review fixture first receives its acceptance on the original media message: " + n);
+            var attempt = (await processing.TryClaimAsync(created, TimeSpan.FromMinutes(2)))!;
+            var topic = await processing.PublishAsync(attempt, new("Final article with [source](https://source.test)", "Prepared Review title", PreparationDisposition.Review));
             if (send) { await Unthrottle(); await notification.Drain(await owner!.OwnerId(default), default); }
             await using var c = new MySqlConnection(mysql); await c.OpenAsync();
             await using var cmd = new MySqlCommand("SELECT r.CallbackToken,d.ResponseMessageId FROM TelegramReviewContexts r LEFT JOIN TelegramCompletionDelivery d ON d.AttemptId=r.AttemptId WHERE r.AttemptId=@id", c);
@@ -67,12 +77,17 @@ internal static class ReviewTests
                 markup.GetProperty("inline_keyboard")[0][0].GetProperty("callback_data").GetString() == "rv:" + first.Action.Token + ":a");
             var buttons = report.GetProperty("reply_markup").GetProperty("inline_keyboard").EnumerateArray().SelectMany(r => r.EnumerateArray()).ToArray();
             Check(buttons.Select(b => b.GetProperty("text").GetString()).SequenceEqual(new[] { "Accept news", "Reject as duplicate" }) &&
+                buttons.Select(b => b.GetProperty("callback_data").GetString()).SequenceEqual(new[] { "rv:" + first.Action.Token + ":a", "rv:" + first.Action.Token + ":r" }) &&
                 buttons.All(b => Encoding.UTF8.GetByteCount(b.GetProperty("callback_data").GetString()!) <= 64), "Review report has exactly the two approved controls within Telegram data bounds");
-            Check(server.Sent.Where(s => !s.GetProperty("text").GetString()!.EndsWith("Final location: Review")).All(s => !s.TryGetProperty("reply_markup", out _)),
+            Check(server.Sent.Where(s => !s.GetProperty("text").GetString()!.Split('\n').Contains("Final location: Review")).All(s => !s.TryGetProperty("reply_markup", out _)),
                 "non-Review completion reports have no controls");
+            var sendsBeforeReviewAction = server.SendCalls;
             var accepted = await intake.Handle(Callback(first.Action), default);
             Check(accepted.Outcome == "review-accepted", "actual callback path accepts Review news through shared backend");
             await Preserve(first.Topic, SystemFolder.Inbox);
+            await Unthrottle(); await notification.Drain(await owner.OwnerId(default), default);
+            Check(server.SendCalls == sendsBeforeReviewAction && TelegramTestMessages.Thread(server, -100, 3001).Length == 2,
+                "accepting Review changes the live folder but sends no third chat message");
             var second = await Create(false); var rejected = await intake.Handle(Callback(second.Action), default);
             Check(rejected.Outcome == "review-rejected", "actual callback path rejects Review duplicate through shared backend");
             await Preserve(second.Topic, SystemFolder.Duplicates);
@@ -222,9 +237,8 @@ internal static class ReviewTests
         }
         finally { if (owner is not null) await owner.DisposeAsync(); }
         // Exercise the production poll path requesting callbacks and using its existing persisted checkpoint.
-        var polledTopic = (await topics.CreateAsync(new("Polled Review", "Polled title", "", "Source", "telegram:-100:99999"))).Topic;
-        await TelegramNotifications.RegisterOrigin(settings, -100, 99999, 42, "editor-one", default);
-        var polledAttempt = (await processing.TryClaimAsync(polledTopic.Id, TimeSpan.FromMinutes(2)))!;
+        var polledTopic = (await intake.Handle(Submission(99999, "Polled Review"), default)).Topic!.Value;
+        var polledAttempt = (await processing.TryClaimAsync(polledTopic, TimeSpan.FromMinutes(2)))!;
         await processing.PublishAsync(polledAttempt, new("Polled article", null, PreparationDisposition.Review));
         await Unthrottle();
         using (var stop = new CancellationTokenSource(TimeSpan.FromSeconds(20)))
@@ -238,7 +252,7 @@ internal static class ReviewTests
             await using (var r = await cmd.ExecuteReaderAsync()) { await r.ReadAsync(); token = r.GetString(0); reportId = r.GetInt64(1); }
             var action = new TelegramReviewAction(settings.BotId, "production-poll-callback", 42, settings.BotId, -100, reportId, token, false);
             var update = Callback(action, 100000); server.PollBatches.Enqueue(JsonSerializer.SerializeToElement(new[] { update }));
-            await Wait(async () => (await topics.GetAsync(polledTopic.Id))!.Location.Folder == SystemFolder.Duplicates);
+            await Wait(async () => (await topics.GetAsync(polledTopic))!.Location.Folder == SystemFolder.Duplicates);
             await Wait(async () => await Number("SELECT COUNT(*) FROM TelegramUpdates WHERE UpdateId=100000 AND Outcome='review-rejected'") == 1);
             Check(server.PollRequests.Any(p => p.GetProperty("allowed_updates").EnumerateArray().Select(x => x.GetString()).SequenceEqual(new[] { "message", "callback_query" })) &&
                 await Number("SELECT NextOffset FROM TelegramPollState WHERE BotId=123456") == 100001, "production host polls callbacks through existing durable inbox and atomic checkpoint");

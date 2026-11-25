@@ -46,7 +46,7 @@ internal sealed class CloudTelegramApi : IDisposable
         catch { throw new TelegramFailure("telegram-transport-unavailable"); }
     }
     // A send cannot use the retryable read-call contract: transport loss may follow remote acceptance.
-    internal async Task<CloudTelegramSendResult> Send(long chat, string text, CancellationToken stop, string? reviewToken = null, bool clarification = false, TimeSpan? timeout = null)
+    internal async Task<CloudTelegramSendResult> Send(long chat, string text, CancellationToken stop, string? reviewToken = null, bool clarification = false, TimeSpan? timeout = null, long? replyTo = null)
     {
         stop.ThrowIfCancellationRequested();
         try
@@ -54,6 +54,7 @@ internal sealed class CloudTelegramApi : IDisposable
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop); deadline.CancelAfter(timeout ?? TimeSpan.FromSeconds(40));
             using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(origin, "./bot" + token + "/sendMessage"))
             { Content = JsonContent.Create(new { chat_id = chat, text, link_preview_options = new { is_disabled = true },
+                reply_parameters = replyTo is long idToReplyTo ? new { message_id = idToReplyTo, allow_sending_without_reply = false } : null,
                 reply_markup = reviewToken is null ? null : new { inline_keyboard = new[] { new[] {
                     new { text = clarification ? "Yes, save news" : "Accept news", callback_data = (clarification ? "cl:" : "rv:") + reviewToken + ":a" },
                     new { text = clarification ? "No, discard" : "Reject as duplicate", callback_data = (clarification ? "cl:" : "rv:") + reviewToken + ":r" } } } } }, options: SendJsonOptions) };

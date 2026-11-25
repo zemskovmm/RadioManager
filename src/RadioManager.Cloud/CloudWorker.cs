@@ -12,8 +12,6 @@ public sealed class CloudWorkerTransports
 {
     public HttpClient? Preparation { get; init; }
     public HttpClient? Telegram { get; init; }
-    public HttpClient? Classifier { get; init; }
-    public HttpClient? Query { get; init; }
     public HttpClient? Images { get; init; }
     public HttpClient? Speech { get; init; }
     public HttpClient? Research { get; init; }
@@ -51,9 +49,7 @@ public sealed class CloudWorker : IDisposable
             options.ResearchModel is { } research ? new AzureNewsResearch(research, transports.Research) : null);
         dispatcher = new(processing, preparation, options.Dispatch, options.Preparation, preparationDiagnostic);
         var teamAccess = options.TelegramSeed is { } seed ? new CloudTeamAccessStore(workspace, seed) : null;
-        telegram = new(workspace, topics, new CloudRadioQueryService(workspace, retrieval), options.Telegram,
-            options.ClassifierModel ?? options.Model, options.QueryModel, options.Images, options.Speech,
-            transports.Telegram, transports.Classifier, transports.Query, transports.Images, transports.Speech, teamAccess);
+        telegram = new(workspace, options.Telegram, transports.Telegram, teamAccess);
     }
 
     public Task<QueueRunResult> RunOnceAsync(CancellationToken ct = default)
@@ -65,8 +61,14 @@ public sealed class CloudWorker : IDisposable
         var vectorBatch = MaintainVectorsAsync(ct);
         try
         {
-            await Stage(telegram.DrainAsync, TimeSpan.FromSeconds(120), CloudDiagnostic.TelegramUnavailable, ct);
-            await Stage(dispatcher.DispatchAsync, TimeSpan.FromSeconds(600), CloudDiagnostic.PreparationUnavailable, ct);
+            await Stage(token => telegram.DrainAsync(token, waitForPacing: true), TimeSpan.FromSeconds(120), CloudDiagnostic.TelegramUnavailable, ct);
+            await Stage(async token =>
+            {
+                // If the bounded pass ran out of time with sendable receipts, return to
+                // delivery rather than parking this single worker behind a slow model call.
+                // A remote throttle or retry deadline does not block editorial work.
+                if (!await telegram.HasPendingReceiptsAsync(token)) await dispatcher.DispatchAsync(token);
+            }, TimeSpan.FromSeconds(600), CloudDiagnostic.PreparationUnavailable, ct);
             await Stage(telegram.DrainAsync, TimeSpan.FromSeconds(120), CloudDiagnostic.TelegramUnavailable, ct);
         }
         finally { await vectorBatch; }

@@ -32,19 +32,74 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     check((await context.request.get(f.origin + attachmentPath, {maxRedirects: 0})).status() === 302, 'anonymous Blob attachment must require sign-in');
     const anonymous = await context.request.get(f.origin + '/', {maxRedirects: 0});
     check(anonymous.status() === 302, 'anonymous presenter console must require sign-in');
-    const start = await context.request.get(f.origin + '/auth/sign-in', {maxRedirects: 0});
-    check(start.status() === 302, 'actual Google challenge redirect');
-    const challenge = new URL(start.headers().location);
-    check(challenge.hostname === 'accounts.google.com' && challenge.searchParams.get('redirect_uri') === f.origin + '/signin-google', 'real Google middleware challenge with exact TLS callback');
-    const state = challenge.searchParams.get('state');
-    check(state && state.length > 20, 'real protected OAuth state');
-    await page.goto(f.origin + '/signin-google?code=controlled-code&state=' + encodeURIComponent(state));
+    const leadUrl = f.readyUrl;
+    check(leadUrl === new URL('/?topic=' + f.topic, f.origin).href, 'generated ready link targets the fixture Web host and exact Topic');
+    async function startLeadSignIn(session, code) {
+      const entry = await session.request.get(leadUrl, {maxRedirects: 0});
+      check(entry.status() === 302 && !(await entry.text()).includes('Cloud editable item'), 'anonymous lead link challenges without Topic data');
+      const login = new URL(entry.headers().location, f.origin);
+      check(login.origin === f.origin && login.pathname === '/auth/sign-in' && login.searchParams.get('ReturnUrl') === leadUrl.slice(f.origin.length), 'same-origin sign-in preserves the exact lead return query');
+      const start = await session.request.get(login.href, {maxRedirects: 0});
+      check(start.status() === 302, 'actual Google challenge redirect');
+      const challenge = new URL(start.headers().location);
+      check(challenge.hostname === 'accounts.google.com' && challenge.searchParams.get('redirect_uri') === f.origin + '/signin-google', 'real Google middleware challenge with exact TLS callback');
+      const state = challenge.searchParams.get('state');
+      check(state && state.length > 20, 'real protected OAuth state');
+      return f.origin + '/signin-google?' + new URLSearchParams({code, state});
+    }
+    const outsider = await browser.newContext({ignoreHTTPSErrors: true});
+    try {
+      const denied = await outsider.request.get(await startLeadSignIn(outsider, 'outsider'), {maxRedirects: 0});
+      check(denied.status() === 302 && denied.headers().location === '/auth/denied', 'unapproved Google identity is denied even with exact link');
+      check(!(await outsider.cookies(f.origin)).some(c => c.name === '__Host-RadioManager'), 'denied identity gets no console session');
+      const retried = await outsider.request.get(leadUrl, {maxRedirects: 0});
+      check(retried.status() === 302 && !(await retried.text()).includes('Cloud editable item'), 'denied identity still gets no Topic data on the exact link');
+    } finally { await outsider.close(); }
+    await page.goto(await startLeadSignIn(context, 'controlled-code'));
     await page.waitForSelector('.console[data-interactive="true"]');
     const cookie = (await context.cookies(f.origin)).find(c => c.name === '__Host-RadioManager');
     check(cookie?.secure && cookie.httpOnly && cookie.sameSite === 'Lax', 'real secure approved session cookie, not browser-injected auth');
     check((await page.locator('.topbar .profile').innerText()).includes('Cloud Presenter'), 'Google user-info profile rendered');
-    check(await page.locator(`.topic-card[data-topic-id="${f.running}"]`).count() === 1, 'current episode loaded from Cloud store');
-    passed.push('Production HTTPS host: real Google challenge/callback/cookie and hydrated Blazor circuit');
+    check(page.url() === leadUrl, 'approved callback returns to the generated link');
+    const linkedCard = page.locator(`.topic-card.selected[data-topic-id="${f.topic}"]`);
+    await linkedCard.waitFor();
+    check(await page.locator('#topic-title').inputValue() === 'Cloud editable item' &&
+      await page.locator('.location-header h1').innerText() === 'Inbox', 'approved callback selects exactly that lead in Inbox');
+    await signal('assert-opened');
+    passed.push('Generated lead link: anonymous challenge, denied identity, approved callback and exact hydrated Inbox selection, no stored change');
+
+    await page.locator('#topic-title').fill('Keep this lead draft');
+    await page.locator('#final-content').fill('Unfinished editor notes');
+    await page.getByRole('button', {name: 'Discard changes', exact: true}).waitFor();
+    await page.evaluate(url => Blazor.navigateTo(url), f.reviewUrl);
+    await page.getByRole('status').filter({hasText: 'Finish the current action or discard edits'}).waitFor();
+    check(page.url() === leadUrl && await linkedCard.count() === 1 && await page.locator('#topic-title').inputValue() === 'Keep this lead draft' &&
+      await page.locator('#final-content').inputValue() === 'Unfinished editor notes', 'interactive query navigation cannot replace an unsaved draft or selection');
+    await page.getByRole('button', {name: 'Discard changes', exact: true}).click();
+    await page.getByText(/Changes discarded/).waitFor();
+    check(await linkedCard.count() === 1 && await page.locator('#topic-title').inputValue() === 'Cloud editable item', 'discard does not automatically reapply the blocked link');
+    await page.evaluate(url => Blazor.navigateTo(url), f.reviewUrl);
+    await page.locator(`.topic-card.selected[data-topic-id="${f.review}"]`).waitFor();
+    check(page.url() === f.reviewUrl && await page.locator('#topic-title').inputValue() === 'Cloud review item', 'deliberately reopening after discard selects the other exact lead');
+
+    const invalid = 'This lead link is invalid.';
+    for (const [url, notice] of [
+      [new URL('/?topic=not-a-guid', f.origin).href, invalid],
+      [new URL('/?topic=', f.origin).href, invalid],
+      [new URL('/?topic=00000000-0000-0000-0000-000000000000', f.origin).href, invalid],
+      [leadUrl + '&topic=' + f.review, invalid],
+      [f.missingUrl, 'This topic no longer exists. Search again.']
+    ]) {
+      await page.goto(url);
+      await page.getByText(notice, {exact: true}).waitFor();
+      check(await page.locator('.topic-card.selected, #topic-title').count() === 0, 'bad link cannot select or show an unrelated Topic: ' + notice);
+    }
+    await page.goto(f.origin);
+    await page.waitForSelector('.console[data-interactive="true"]');
+    await page.locator(`.feed[aria-busy="false"] .topic-card[data-topic-id="${f.running}"]`).waitFor();
+    check(await page.locator(`.topic-card[data-topic-id="${f.running}"]`).count() === 1 && await page.locator('.topic-card.selected').count() === 0 &&
+      await page.locator('.location-header h1').innerText() === 'Current episode', 'plain root opens the Cloud current episode with no selected Topic');
+    passed.push('Interactive query change preserves draft and selection; malformed/missing links never substitute; plain root still opens Current episode');
 
     async function location(name) {
       await page.getByRole('button', {name, exact: true}).click();
@@ -134,6 +189,12 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     await page.getByRole('button', {name: /12 Nov 2026/}).click();
     await page.waitForFunction(id => document.querySelector(`.topic-card[data-topic-id="${id}"]`) !== null && document.querySelector('.feed')?.getAttribute('aria-busy') === 'false', f.topic);
     check((await ids()).join(',') === [f.topic, f.running].join(',') && await page.getByLabel('Episode aired').isChecked(), 'aired historical identity preserves running order');
+    await page.goto(leadUrl);
+    await page.waitForSelector('.console[data-interactive="true"]');
+    await linkedCard.waitFor();
+    check(await page.locator('#topic-title').inputValue() === 'Other presenter title' && (await page.locator('.topic-meta').innerText()).includes('12 Nov 2026') &&
+      (await ids()).join(',') === [f.topic, f.running].join(','), 'same generated link resolves renamed Topic in its current historical location');
+    passed.push('Same generated link selects the renamed Topic after Inbox-to-historical move');
     await page.getByRole('button', {name: 'Remove Other presenter title to Inbox', exact: true}).click();
     await page.getByText('Topic moved to Inbox.', {exact: true}).waitFor();
     check((await ids()).join(',') === f.running, 'historical removal does not copy or retain the moved Topic');
@@ -143,7 +204,8 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     check(hash(await (await context.request.get(f.origin + attachmentPath)).body()) === f.sha256, 'original attachment remains intact after editorial moves');
     await page.getByRole('button', {name: 'Sign out', exact: true}).click();
     await page.getByText('Signed out.', {exact: false}).waitFor();
-    check((await context.request.get(f.origin + attachmentPath, {maxRedirects: 0})).status() === 302 && (await context.request.get(f.origin + '/', {maxRedirects: 0})).status() === 302, 'real antiforgery sign-out revokes access to console and private attachments');
+    check((await context.request.get(f.origin + attachmentPath, {maxRedirects: 0})).status() === 302 && (await context.request.get(leadUrl, {maxRedirects: 0})).status() === 302 &&
+      (await context.request.get(f.origin + '/', {maxRedirects: 0})).status() === 302, 'real antiforgery sign-out revokes access to the lead, console and private attachments');
     passed.push('DOM attachment download SHA-256, Topic ownership and anonymous/signed-out access protection');
     check(errors.length === 0, 'no browser exceptions: ' + errors.join('; '));
     check(unexpectedNetwork.length === 0, 'no live identity/inference/third-party requests');

@@ -4,7 +4,7 @@ using RadioManager.Storage;
 
 namespace RadioManager.Telegram;
 
-public sealed record CloudTelegramOptions(long BotId, string Username, string Token, Func<IReadOnlyDictionary<long, string>> CurrentApproved);
+public sealed record CloudTelegramOptions(long BotId, string Username, string Token, Func<IReadOnlyDictionary<long, string>> CurrentApproved, Uri PublicOrigin);
 public sealed record CloudTelegramSource(string Key, long BotId, long ChatId, long MessageId, long SenderId, string InternalUser,
     string Payload, string PayloadHash, string Token, DateTime CreatedAtUtc)
 {
@@ -19,41 +19,34 @@ public sealed record CloudTelegramSource(string Key, long BotId, long ChatId, lo
     public string? Answer { get; init; }
     public Guid? TopicId { get; init; }
     public string? Outcome { get; init; }
+    // Absent on predecessor sources. Recovery may finish committed news without minting a receipt.
+    public bool DirectSubmission { get; init; }
 }
 
 /// <summary>One bounded event-driven worker batch; all authority and recovery state is in Storage.</summary>
 public sealed partial class CloudTelegramRuntime : ITelegramUpdateAcceptor, IDisposable
 {
     private readonly AzureWorkspace workspace;
-    private readonly ITopicService topics;
-    private readonly IRadioQueryService queries;
     private readonly CloudTelegramOptions options;
     private readonly TelegramAccess access;
     private readonly CloudTelegramUpdateStore admission;
     private readonly CloudTelegramApi api;
-    private readonly TelegramClassifier classifier;
-    private readonly TelegramQueryInterpreter queryInterpreter;
-    private readonly SubmissionMedia media;
-    private readonly bool hasMediaUnderstanding;
+
     public long BotId => options.BotId;
-    public CloudTelegramRuntime(AzureWorkspace workspace, ITopicService topics, IRadioQueryService queries, CloudTelegramOptions options,
-        PreparationModelOptions model, PreparationModelOptions? queryModel = null, ImagePreparationOptions? images = null, VoicePreparationOptions? speech = null,
-        HttpClient? telegramTransport = null, HttpClient? classifierTransport = null, HttpClient? queryTransport = null,
-        HttpClient? imageTransport = null, HttpClient? speechTransport = null, ITeamAccessStore? teamAccess = null)
+    public CloudTelegramRuntime(AzureWorkspace workspace, CloudTelegramOptions options,
+        HttpClient? telegramTransport = null, ITeamAccessStore? teamAccess = null)
     {
         if (options.BotId <= 0 || string.IsNullOrWhiteSpace(options.Username) || string.IsNullOrWhiteSpace(options.Token)) throw new ArgumentException("Configure verified Telegram identity.");
-        this.workspace = workspace; this.topics = topics; this.queries = queries; this.options = options;
+        this.workspace = workspace; this.options = options;
         access = teamAccess is null ? new(options.CurrentApproved) : new(teamAccess);
         admission = new(workspace, options.BotId, options.Username, access);
-        api = new(options.Token, telegramTransport); classifier = new(model, classifierTransport);
-        queryInterpreter = new(queryModel ?? model, queryTransport); media = new(images, speech, imageTransport, speechTransport);
-        hasMediaUnderstanding = images is not null || speech is not null;
+        api = new(options.Token, telegramTransport);
     }
     public Task AcceptAsync(long botId, long updateId, string payload, CancellationToken ct = default) => admission.AcceptAsync(botId, updateId, payload, ct);
     private string UpdatePrefix => "telegram-update:" + BotId + ":";
     private string SourcePrefix => "telegram-source:" + BotId + ":";
     private string SendPrefix => "telegram-send:" + BotId + ":";
-    private string SourceKey(long chat, long message) => SourcePrefix + chat + ":" + message;
+    private string SourceKey(long chat, long message) => FormattableString.Invariant($"telegram-source:{BotId}:{chat}:{message}");
 
     private static string? Text(JsonElement e, string key) => e.ValueKind == JsonValueKind.Object && e.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
     private static bool Number(JsonElement e, string key, out long n) { n = 0; return e.ValueKind == JsonValueKind.Object && e.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out n); }
@@ -71,7 +64,9 @@ public sealed partial class CloudTelegramRuntime : ITelegramUpdateAcceptor, IDis
         return u.TryGetProperty("message", out var m) && (TelegramMessageEligibility.IgnoreGroupMessage(m, BotId, options.Username) ||
             (Text(m, "text") ?? Text(m, "caption") ?? "").StartsWith("/add_news", StringComparison.Ordinal)) ? 0 : 1;
     }
-    public async Task DrainAsync(CancellationToken ct = default)
+    public Task DrainAsync(CancellationToken ct = default) => DrainAsync(ct, waitForPacing: false);
+
+    public async Task DrainAsync(CancellationToken ct, bool waitForPacing)
     {
         await ReconcileAsync(ct);
         var snapshot = await workspace.ReadAsync(ct);
@@ -89,7 +84,7 @@ public sealed partial class CloudTelegramRuntime : ITelegramUpdateAcceptor, IDis
             {
                 if (CloudTelegramRecords.Hash(item.Payload) != item.PayloadHash) throw new InvalidDataException("Accepted update integrity check failed.");
                 using var doc = JsonDocument.Parse(item.Payload);
-                var outcome = await HandleAsync(doc.RootElement, ct);
+                var outcome = await HandleAsync(doc.RootElement, item.DirectSubmission, ct);
                 await FinishUpdateAsync(item.UpdateId, outcome, outcome is null ? 5 : null, ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
@@ -102,8 +97,7 @@ public sealed partial class CloudTelegramRuntime : ITelegramUpdateAcceptor, IDis
                 if (delay > 5) break;
             }
         }
-        // Sources have independent intents: a confirmation or first source claim may have committed
-        // just before the accepting update/callback worker died. Never require a fresh webhook replay.
+        // Source work survives a crash after its first claim (or a pre-cutover confirmation).
         snapshot = await workspace.ReadAsync(ct);
         var sources = new List<CloudTelegramSource>();
         foreach (var signal in snapshot.Keys("signal:telegram:" + SourcePrefix))
@@ -115,13 +109,13 @@ public sealed partial class CloudTelegramRuntime : ITelegramUpdateAcceptor, IDis
             try
             {
                 using var doc = JsonDocument.Parse(source.Payload);
-                var owned = await ClaimSourceAsync(doc.RootElement, source.ChatId, source.MessageId, source.SenderId, source.InternalUser, ct);
+                var owned = await ClaimSourceAsync(doc.RootElement, source.ChatId, source.MessageId, source.SenderId, source.InternalUser, source.DirectSubmission, ct);
                 if (owned is { State: "Working" }) await ProcessSourceAsync(owned, ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception) { /* The owned source retains its retry/lease; another batch recovers it. */ }
         }
-        await DrainSendsAsync(ct);
+        await DrainSendsAsync(ct, waitForPacing);
         await ReconcileAsync(ct);
     }
     private int SourcePriority(CloudTelegramSource source)
@@ -136,28 +130,34 @@ public sealed partial class CloudTelegramRuntime : ITelegramUpdateAcceptor, IDis
         }
         return true;
     }, ct);
-    private async Task<string?> HandleAsync(JsonElement update, CancellationToken ct)
+    private async Task<string?> HandleAsync(JsonElement update, bool directSubmission, CancellationToken ct)
     {
         if (update.TryGetProperty("callback_query", out var callback)) return await CallbackAsync(callback, ct);
         if (!update.TryGetProperty("message", out var message) || !TelegramAccess.TrySender(message, out var sender)) return "unauthorized-or-unsupported";
+        if (!TryMessageIdentity(message, out var chatId, out var messageId)) return "unsupported-update";
         if (TelegramMessageEligibility.IgnoreGroupMessage(message, BotId, options.Username)) return "ignored-group-message";
-        if (!message.TryGetProperty("chat", out var chat) || !Number(chat, "id", out var chatId) || !Number(message, "message_id", out var messageId) || messageId <= 0) return "unsupported-update";
         var user = await access.UserAsync(sender, ct);
         if (user is null) return "unauthorized-or-unsupported";
-        var text = Text(message, "text") ?? Text(message, "caption") ?? "";
-        if (!Explicit(text) && (text.StartsWith('/') || text.Length == 0 && !HasMedia(message))) return "unsupported-input";
-        var source = await ClaimSourceAsync(update, chatId, messageId, sender, user, ct);
+        if (string.IsNullOrEmpty(Text(message, "text") ?? Text(message, "caption")) && !HasMedia(message)) return "unsupported-input";
+        var source = await ClaimSourceAsync(update, chatId, messageId, sender, user, directSubmission, ct);
         if (source is null) return null;
         if (source.State != "Working") return source.Outcome ?? source.State.ToLowerInvariant();
         return await ProcessSourceAsync(source, ct);
     }
-    private Task<CloudTelegramSource?> ClaimSourceAsync(JsonElement update, long chat, long message, long sender, string user, CancellationToken ct)
+    private static bool TryMessageIdentity(JsonElement message, out long chatId, out long messageId)
+    {
+        chatId = messageId = 0;
+        return message.TryGetProperty("chat", out var chat) && Text(chat, "type") is "private" or "group" or "supergroup" &&
+            Number(chat, "id", out chatId) && chatId != 0 && Number(message, "message_id", out messageId) && messageId > 0;
+    }
+    private Task<CloudTelegramSource?> ClaimSourceAsync(JsonElement update, long chat, long message, long sender, string user, bool directSubmission, CancellationToken ct)
         => workspace.MutateAsync<CloudTelegramSource?>(async (tx, token) =>
         {
             var key = SourceKey(chat, message);
             var row = await tx.GetAsync<CloudTelegramSource>(key, token) ?? new(key, BotId, chat, message, sender, user,
-                update.GetRawText(), CloudTelegramRecords.Hash(update.GetRawText()), Guid.NewGuid().ToString("N"), tx.UtcNow);
-            if (row.SenderId != sender || row.InternalUser != user) return row with { State = "Denied", Outcome = "routing-unauthorized" };
+                update.GetRawText(), CloudTelegramRecords.Hash(update.GetRawText()), Guid.NewGuid().ToString("N"), tx.UtcNow) { DirectSubmission = directSubmission };
+            if (row.Key != key || row.BotId != BotId || row.ChatId != chat || row.MessageId != message || row.SenderId != sender || row.InternalUser != user)
+                return row with { State = "Denied", Outcome = "routing-unauthorized" };
             if (row.State is "Done" or "Denied" or "Uncertain") return row;
             // Active owners cannot be displaced, including by a callback or authorization change.
             if (row.State == "Working" && row.LeaseUntilUtc > tx.UtcNowLowerBound) return null;
@@ -180,5 +180,5 @@ public sealed partial class CloudTelegramRuntime : ITelegramUpdateAcceptor, IDis
         }, ct);
     private Task<CloudTelegramSource> CompleteSourceAsync(CloudTelegramSource source, string outcome, CancellationToken ct)
         => ChangeSourceAsync(source, r => r with { State = "Done", Owner = null, LeaseUntilUtc = null, Outcome = outcome }, ct);
-    public void Dispose() { api.Dispose(); classifier.Dispose(); queryInterpreter.Dispose(); media.Dispose(); }
+    public void Dispose() => api.Dispose();
 }

@@ -30,6 +30,20 @@ static class VoicePreparationTests
             Check(retained!.Contains(topic.Attachments[0].Sha256) && retained.Contains("Samples") && retained.Contains("fallible-transcription-v1"), "retained provenance");
         }
         pass("voice-only/captioned actual WAV/Ogg Opus/MP3/MP4 retained media, multipart PCM WAV submission, attribution/uncertainty/fidelity and original/human-title preservation");
+        var voiceLead = await New();
+        voiceLead = await topics.SaveAsync(voiceLead.Id, new(voiceLead.Revision, "", null, ""));
+        using (var vh = new VoiceModel()) using (var voiceHttp = new HttpClient(vh))
+        using (var th = new ControlledModel { Override = (step, _) => step == "Extraction" ? "{}" : null })
+        using (var text = new HttpClient(th)) using (var service = Service(text, voiceHttp))
+        {
+            var outcome = await service.PrepareAsync(await Claim(voiceLead));
+            var saved = (await topics.GetAsync(voiceLead.Id))!;
+            Check(outcome.Error is null && saved.Location.Folder == SystemFolder.Inbox
+                && saved.Title == "The mayor said the bridge may open Tuesday." && saved.OriginalContent == voiceLead.OriginalContent
+                && saved.Attachments.SequenceEqual(voiceLead.Attachments) && saved.FinalContent.StartsWith("Unconfirmed submitted note:"), "voice fallback names the transcribed subject with attribution and uncertainty");
+            Check(vh.Calls == 1 && th.Calls["Extraction"] == 1 && !th.Calls.ContainsKey("Headline") && !th.Calls.ContainsKey("Fidelity"), "voice fallback adds no model work");
+        }
+        pass("ready lead: voice-derived fallback title keeps attribution and uncertainty without another model call");
         var mixed = await New("", wav, true);
         using (var vh = new VoiceModel()) using (var v = new HttpClient(vh)) using (var ih = new ImageModel()) using (var image = new HttpClient(ih)) using (var th = new ControlledModel()) using (var text = new HttpClient(th))
         using (var service = new TextPreparationService(topics, processing, new TextSearchService(cs), new WebSourceService(), PreparationTests.Model, modelTransport: text,

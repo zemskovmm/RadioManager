@@ -63,6 +63,7 @@ static class PreparationTests
             var result = await Service(cs, root, http).PrepareAsync(attempt);
             Check(result.PublishedTopic is { Location.Folder: SystemFolder.Inbox }, "inconclusive fidelity must publish a usable tiny lead to the common pool");
             var saved = (await topics.GetAsync(tiny.Id))!;
+            Check(saved.Title == tinyLead, "tiny fallback names its subject");
             Check(saved.OriginalContent == tinyLead && !string.IsNullOrWhiteSpace(saved.FinalContent), "tiny lead retains original and a usable summary");
             Check(saved.FinalContent.Contains("unconfirmed", StringComparison.OrdinalIgnoreCase)
                 || saved.FinalContent.Contains("unverified", StringComparison.OrdinalIgnoreCase), "inconclusive fidelity cannot masquerade as confirmed reporting");
@@ -116,9 +117,10 @@ static class PreparationTests
         using (var handler = new ControlledModel())
         using (var http = new HttpClient(handler))
         {
-            var item = await New(); var attempt = (await processing.TryClaimAsync(item.Id, TimeSpan.FromSeconds(30)))!;
+            var item = await New("Kittiwakes overwinter offshore."); var attempt = (await processing.TryClaimAsync(item.Id, TimeSpan.FromSeconds(30)))!;
             var result = await Service(cs, root, http).PrepareAsync(attempt);
-            Check(result.PublishedTopic?.Title == "Unconfirmed: " + item.OriginalContent && !handler.Calls.ContainsKey("Similarity"), "missing title and evidence-conditional review");
+            Check(result.PublishedTopic?.Title == item.OriginalContent, "missing title is filled with the submitted claim");
+            Check(!handler.Calls.ContainsKey("Similarity"), "no similarity review without evidence");
         }
         foreach (var relationship in new[] { "ClearRepeat", "Uncertain", "SubstantiveUpdate", "Unrelated" })
         {
@@ -189,18 +191,18 @@ static class PreparationTests
         }
         foreach (var failedStep in new[] { "Headline", "Editorial", "Fidelity", "Similarity" })
         {
-            var item = await New();
+            var item = await New("Alpine meadows bloom.");
             if (failedStep == "Similarity") await topics.CreateAsync(new(item.OriginalContent, null, "earlier", ""));
             var attempt = (await processing.TryClaimAsync(item.Id, TimeSpan.FromSeconds(30)))!;
             using var handler = new ControlledModel { Override = (step, _) => step == failedStep ? "{}" : null };
             using var http = new HttpClient(handler);
             var result = await Service(cs, root, http).PrepareAsync(attempt);
             var saved = (await topics.GetAsync(item.Id))!;
-            Check(result.Error is null && result.PublishedTopic is not null
+            Check(handler.Calls.ContainsKey(failedStep) && result.Error is null && result.PublishedTopic is not null
                 && (failedStep == "Similarity" ? saved.Location.Folder == SystemFolder.Review : saved.FinalContent.StartsWith("Unconfirmed submitted note:")), "atomic safe publication " + failedStep);
         }
 
-        var contradictory = await New();
+        var contradictory = await New("Herons nest upstream.");
         var contradictoryCandidate = (await topics.CreateAsync(new(contradictory.OriginalContent, null, "older news", ""))).Topic;
         using (var handler = new ControlledModel { Override = (step, _) => step == "Similarity"
             ? JsonSerializer.Serialize(new SimilarityReview([new(contradictoryCandidate.Id.ToString(), "ClearRepeat", true, "New facts cannot be a clear repeat")])) : null })
@@ -235,7 +237,7 @@ static class PreparationTests
         pass("voice/image intervention without inference or publication");
 
         // Cancellation after extraction/headline preserves reusable validated stages, without publishing.
-        var interrupted = await New(); var live = (await processing.TryClaimAsync(interrupted.Id, TimeSpan.FromSeconds(30)))!;
+        var interrupted = await New("Icelandic glaciers retreat."); var live = (await processing.TryClaimAsync(interrupted.Id, TimeSpan.FromSeconds(30)))!;
         using (var cancel = new CancellationTokenSource())
         using (var handler = new ControlledModel { BeforeResponse = (step, _, ct) =>
             { if (step == "Editorial") { cancel.Cancel(); return Task.Delay(Timeout.Infinite, ct); } return Task.CompletedTask; } })
@@ -261,7 +263,7 @@ static class PreparationTests
         }
 
         // Force only extraction to rerun. Its changed contract output invalidates dependent headline/editorial stages.
-        var rerun = await New(); var rerunAttempt = (await processing.TryClaimAsync(rerun.Id, TimeSpan.FromSeconds(30)))!;
+        var rerun = await New("Orchards blossom early."); var rerunAttempt = (await processing.TryClaimAsync(rerun.Id, TimeSpan.FromSeconds(30)))!;
         using (var cancel = new CancellationTokenSource())
         using (var handler = new ControlledModel { BeforeResponse = (step, _, ct) =>
             { if (step == "Editorial") { cancel.Cancel(); return Task.Delay(Timeout.Infinite, ct); } return Task.CompletedTask; } })
@@ -321,7 +323,7 @@ static class PreparationTests
         pass("production webpage acquisition and mismatched fetched provenance rejection, refreshed source identity and explicit stage rerun dependency invalidation");
 
 
-        var evidenceSubject = await New();
+        var evidenceSubject = await New("Puffins recolonize Skomer.");
         var mutableEvidence = (await topics.CreateAsync(new(evidenceSubject.OriginalContent, null, "Earlier material", ""))).Topic;
         var evidenceAttempt = (await processing.TryClaimAsync(evidenceSubject.Id, TimeSpan.FromSeconds(30)))!;
         await Exec("CREATE TRIGGER preparation_publish_fail BEFORE UPDATE ON Topics FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='controlled publication interruption'");
@@ -344,7 +346,7 @@ static class PreparationTests
         }
         pass("interrupted publication preserves stages; changed candidate text/revision/location invalidates only similarity evidence");
 
-        var crash = await New();
+        var crash = await New("Capella brightens.");
         var marker = Path.Combine(root, "preparation-ready");
         using (var child = new Process { StartInfo = new(Environment.ProcessPath!) { UseShellExecute = false } })
         {
@@ -382,7 +384,7 @@ static class PreparationTests
             using var freshHandler = new ControlledModel(); using var freshHttp = new HttpClient(freshHandler);
             Check((await Service(cs, root, freshHttp).PrepareAsync(newer)).PublishedTopic is not null, "new attempt publishes without old interference");
         }
-        var verifierRace = await New();
+        var verifierRace = await New("Pelicans roost inland.");
         var oldVerification = (await processing.TryClaimAsync(verifierRace.Id, TimeSpan.FromSeconds(30)))!;
         var verifying = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var finishVerification = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -437,10 +439,71 @@ static class PreparationTests
             Check((await Service(cs, root, http, new() { Lease = TimeSpan.FromSeconds(3) }).PrepareAsync(renewalAttempt)).PublishedTopic is not null, "owned heartbeat renews long graph");
         pass("bounded provider calls, configurable retry budgets, usable model-outage fallback and ownership renewal during graph");
 
-        async Task<Topic> New() => (await topics.CreateAsync(new(Guid.NewGuid().ToString("N"), null, "", ""))).Topic;
+        // Stage-specific tests supply a claim; isolated failure/lease cases need no searchable prose.
+        async Task<Topic> New(string? claim = null) => (await topics.CreateAsync(new(claim ?? Guid.NewGuid().ToString("N"), null, "", ""))).Topic;
         async Task<object?> Scalar(string command, Guid id) { await using var cmd = new MySqlCommand(command, sql); cmd.Parameters.AddWithValue("id", id.ToString()); return await cmd.ExecuteScalarAsync(); }
         async Task Exec(string command) { await using var cmd = new MySqlCommand(command, sql); await cmd.ExecuteNonQueryAsync(); }
     }
+    internal static async Task AcquiredHeadlines(string cs, string root, Action<string> pass)
+    {
+        const string report = "The Nereid ferry may not resume winter crossings.";
+        const string submitted = "Nereid ferry may not resume winter crossings.";
+        const string readable = "http://news.public-site.net/ferry";
+        const string unreadable = "http://broken.public-site.net/unreadable-item";
+        var sockets = 0;
+        var web = new WebSourceService((host, _) => Task.FromResult(new[] { IPAddress.Parse(host.StartsWith("broken.") ? "93.184.215.15" : "93.184.215.14") }),
+            (ip, _, _) =>
+            {
+                sockets++;
+                var response = ip.ToString().EndsWith(".15") ? "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"
+                    : $"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {Encoding.UTF8.GetByteCount(report)}\r\n\r\n{report}";
+                return ValueTask.FromResult<Stream>(new PreparationResponseStream(Encoding.UTF8.GetBytes(response)));
+            }, TimeSpan.FromSeconds(2));
+        var topics = new TopicService(cs, new ManagedAttachmentStore(root));
+        var processing = new ProcessingService(cs);
+        foreach (var (input, sourceId, primaryText) in new[] {
+            (submitted + "\n" + readable, "submission", submitted), (readable, readable, report) })
+        {
+            var topic = (await topics.CreateAsync(new(input, null, "", ""))).Topic;
+            using var model = new ControlledModel { Override = (step, data) => {
+                if (step == "Editorial") return JsonSerializer.Serialize(new NewsArticle(report + "\n\n" + readable));
+                if (step is not ("Headline" or "Fidelity")) return null;
+                using var doc = JsonDocument.Parse(data);
+                var table = doc.RootElement.GetProperty(step == "Headline" ? "ClaimTable" : "HeadlineClaimTable").Deserialize<HeadlineClaim[]>()!;
+                var claim = table.Single(c => c.SourceId == sourceId && c.Text == primaryText);
+                if (step == "Headline") return JsonSerializer.Serialize(new NewsHeadline(primaryText, [claim.ClaimId]));
+                var review = ControlledModel.Verification(doc.RootElement);
+                return JsonSerializer.Serialize(review with {
+                    Article = [review.Article[0] with { Evidence = [new(readable, report)] }],
+                    Headline = [review.Headline[0] with { Evidence = [new(claim.SourceId, claim.Text)] }]
+                });
+            } };
+            using var http = new HttpClient(model);
+            using var service = Service(cs, root, http, web: web);
+            var result = await service.PrepareAsync((await processing.TryClaimAsync(topic.Id, TimeSpan.FromSeconds(30)))!);
+            var saved = (await topics.GetAsync(topic.Id))!;
+            Check(result.Error is null && saved.Location.Folder == SystemFolder.Inbox && saved.Title == primaryText && saved.OriginalContent == input,
+                "reviewed news title from the submission or from a readable link-only story");
+            Check(saved.FinalContent == report + "\n\n" + readable && model.Calls["Headline"] == 1 && model.Calls["Fidelity"] == 1,
+                "an independently supported public article keeps its existing treatment");
+        }
+
+        const string original = "/add_news@radio_test\n" + unreadable + "\n@radio_test";
+        var failed = (await topics.CreateAsync(new(original, null, "", ""))).Topic;
+        using (var model = new ControlledModel { Override = (step, _) => step == "Extraction" ? "{}" : null })
+        using (var http = new HttpClient(model))
+        using (var service = Service(cs, root, http, web: web))
+        {
+            var result = await service.PrepareAsync((await processing.TryClaimAsync(failed.Id, TimeSpan.FromSeconds(30)))!);
+            var saved = (await topics.GetAsync(failed.Id))!;
+            Check(result.Error is null && saved.Location.Folder == SystemFolder.Inbox && saved.Title is null && saved.OriginalContent == original
+                && saved.FinalContent.StartsWith("Unconfirmed submitted note:") && sockets == 3,
+                "unreadable URL, command and bot tag supply no headline; normal publication retains the original");
+            Check(model.Calls["Extraction"] == 1 && !model.Calls.ContainsKey("Headline") && !model.Calls.ContainsKey("Fidelity"), "unreadable source adds no model work");
+        }
+        pass("ready lead: supported headline with public article, readable link-only headline, unreadable link-only lead with no title");
+    }
+
     private static async Task Throws<T>(Func<Task> action) where T : Exception
     { try { await action(); } catch (T) { return; } throw new InvalidOperationException("Expected " + typeof(T).Name); }
     private static void Check(bool value, string message) { if (!value) throw new InvalidOperationException("Assertion failed: " + message); }
@@ -552,7 +615,7 @@ static class LeadResearchTests
                 research: new ControlledResearch("research-v1", NewsResearchStatus.Completed, [new(first)]));
             var result = await service.PrepareAsync(attempt);
             var saved = (await topics.GetAsync(item.Id))!;
-            Check(result.Error is null && saved.Location.Folder == SystemFolder.Inbox && saved.Title == (corruption == "formatted" ? "Human title" : "Unconfirmed lead")
+            Check(result.Error is null && saved.Location.Folder == SystemFolder.Inbox && saved.Title == (corruption == "formatted" ? "Human title" : lead)
                 && saved.Id == item.Id && saved.FinalContent.StartsWith("Unconfirmed submitted note:") && saved.OriginalContent == lead
                 && WebSourceService.ExtractLinks(saved.FinalContent).Count == 0 && !saved.FinalContent.Contains("third sentence"), "safe candidate replacement " + corruption);
             SourceFidelity.Summary(saved.FinalContent);

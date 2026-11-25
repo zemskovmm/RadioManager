@@ -34,7 +34,7 @@ public sealed class CloudReconciler(AzureWorkspace workspace, int batchSize = 10
     {
         if (batchSize is < 1 or > 100) throw new ArgumentOutOfRangeException(nameof(batchSize));
         await CloudTelegramRecovery.ReconcileAsync(workspace, ct);
-        await PruneUnroutableCompletionSignalsAsync(ct);
+        await PruneMalformedCompletionSignalsAsync(ct);
         var repaired = await RepairPreparationAsync(ct);
         await RepairVectorIntentAsync(ct);
         return new(repaired, await ScheduleAsync(scheduleFuture, ct));
@@ -130,19 +130,17 @@ public sealed class CloudReconciler(AzureWorkspace workspace, int batchSize = 10
         return true;
     }
 
-    private Task<bool> PruneUnroutableCompletionSignalsAsync(CancellationToken ct)
-        => workspace.MutateAsync(async (tx, token) =>
+    private async Task PruneMalformedCompletionSignalsAsync(CancellationToken ct)
+    {
+        const string prefix = "signal:delivery:";
+        var snapshot = await workspace.ReadAsync(ct);
+        var keys = snapshot.Keys(prefix).Where(key => !Guid.TryParseExact(key[prefix.Length..], "D", out var id) ||
+            key[prefix.Length..] != id.ToString("D")).Take(batchSize).ToArray();
+        if (keys.Length == 0) return;
+        await workspace.MutateAsync((tx, _) =>
         {
-            foreach (var key in tx.Keys("signal:delivery:").Take(100))
-            {
-                var id = key["signal:delivery:".Length..];
-                var completion = Guid.TryParseExact(id, "D", out var attempt) ? await tx.GetAsync<CloudCompletionRecord>(CloudRecords.CompletionKey(attempt), token) : null;
-                var origin = completion?.SourceUniqueId is { } source
-                    ? await tx.GetAsync<CloudTelegramOrigin>(CloudTelegramRecords.OriginKey(source), token) : null;
-                // Completion remains authoritative if an origin arrives later. Non-Telegram work cannot
-                // retain an eternal due transport hint for a notification that has no destination.
-                if (origin is null || origin.SourceUniqueId != completion?.SourceUniqueId) tx.Delete(key);
-            }
-            return true;
+            foreach (var key in keys) tx.Delete(key);
+            return Task.FromResult(true);
         }, ct);
+    }
 }
