@@ -67,6 +67,8 @@ public static class CloudProcessingTests
         var second = (await processing.TryClaimAsync(original.Id, lease))!;
         await Fenced(first);
         check(await processing.ReadIntermediateAsync(second, PreparationStep.Extraction, hash) == "{\"fact\":\"validated\"}", "cloud preparation: validated dependencies survive attempt replacement");
+        foreach (var step in new[] { PreparationStep.Headline, PreparationStep.Editorial })
+            await processing.SaveIntermediateAsync(second, step, hash, "{\"oldCopy\":true}");
         await processing.RecordPreparationDiagnosticAsync(second, PreparationStep.Editorial, PreparationDiagnosticCode.Reused);
         check((await processing.GetLatestPreparationDiagnosticsAsync(original.Id)).Single().Step == PreparationStep.Editorial
             && (await processing.GetPreparationDiagnosticsAsync(first)).Count == 2, "cloud preparation: latest diagnostics do not mix attempts or erase history");
@@ -86,6 +88,17 @@ public static class CloudProcessingTests
         check(moved.Location.Folder == SystemFolder.Inbox, "cloud processing: manual movement cancels ownership");
         var immutableCompletion = await (await workspace.ReadAsync()).GetAsync<CloudCompletionRecord>(CloudRecords.CompletionKey(first.AttemptId));
         check(immutableCompletion == completion, "cloud processing: completion snapshot survives subsequent topic movement and regeneration");
+
+        var queued = await processing.RegenerateTextAndTitleAsync(moved.Id, moved.Revision);
+        check(queued is { Title: null, FinalContent: "", Location.Folder: SystemFolder.AiProcessing }
+            && queued.Attachments.SequenceEqual(original.Attachments) && queued.OriginalContent == original.OriginalContent
+            && (await workspace.ReadAsync()).Keys("signal:prepare:" + moved.Id.ToString("D")).Any(), "cloud processing: two-field requeue preserves originals and commits a preparation wake");
+        var fresh = (await processing.TryClaimAsync(moved.Id, lease))!;
+        check(await processing.ReadIntermediateAsync(fresh, PreparationStep.Headline, hash) is null && await processing.ReadIntermediateAsync(fresh, PreparationStep.Editorial, hash) is null
+            && await processing.ReadIntermediateAsync(fresh, PreparationStep.Extraction, hash) is not null, "cloud preparation: explicit two-field regeneration invalidates only the requested copy");
+        var rewritten = await processing.PublishAsync(fresh, new("New lead text.", "New headline", PreparationDisposition.Review));
+        check(rewritten is { Title: "New headline", FinalContent: "New lead text.", Location.Folder: SystemFolder.Review } && rewritten.Id == original.Id,
+            "cloud processing: replacement copy and normal disposition publish on the same Topic");
 
         foreach (var disposition in Enum.GetValues<PreparationDisposition>())
         {

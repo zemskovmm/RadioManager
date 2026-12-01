@@ -168,7 +168,7 @@ summary { cursor: pointer; }
 .editor-sticky { position: sticky; top: 0; z-index: 10; padding-top: 12px; background: #fff; }
 .editor-heading { position: relative; display: flex; align-items: center; gap: 7px; margin-bottom: 9px; }
 .editor-heading input { flex: 1; width: 0; min-width: 0; height: 36px; padding: 6px 9px; border-color: #dfe5ef; border-radius: 6px; background: #fbfcff; color: #202b3e; font-size: 17px; line-height: 1.3; font-weight: 650; letter-spacing: -.4px; }
-.editor-heading .primary { flex: 0 0 auto; min-height: 34px; padding: 7px 11px; font-size: 12px; }
+.editor-heading > button { flex: 0 0 auto; min-height: 34px; padding: 7px 11px; font-size: 12px; }
 .primary { border-color: var(--blue); background: var(--blue); color: #fff; box-shadow: 0 2px 4px rgb(36 99 245 / 13%); }
 .primary:hover:not(:disabled) { border-color: #1756e4; background: #1756e4; }
 .primary:disabled { border-color: #bed0fb; background: #dbe6ff; color: #617baa; box-shadow: none; }
@@ -342,8 +342,8 @@ summary { cursor: pointer; }
     .episode-save, .virtual-episode { grid-column: 1 / -1; }
     .episode-save { margin-top: 3px; }
     .editor { min-height: 570px; }
-    .editor-heading { gap: 6px; }
-    .editor-heading input { font-size: 15px; }
+    .editor-heading { flex-wrap: wrap; gap: 6px; }
+    .editor-heading input { flex-basis: 100%; font-size: 15px; }
     .editor-heading .primary { padding-right: 9px; padding-left: 9px; }
     .editor-sticky { padding-top: 12px; }
     .topic-meta { gap: 5px; }

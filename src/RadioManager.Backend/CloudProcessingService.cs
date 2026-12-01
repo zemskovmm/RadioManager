@@ -12,7 +12,9 @@ public sealed partial class CloudProcessingService(AzureWorkspace workspace) : I
     public Task<Topic> RetryAsync(Guid id, long expectedRevision, CancellationToken ct = default)
         => new CloudCompositionService(workspace).MoveAsync(id, expectedRevision, SystemFolder.RawInput, null, null, null, false, ct, requiredSource: SystemFolder.ParsingErrors);
     public Task<Topic> RegenerateAsync(Guid id, long expectedRevision, long? expectedSourceEpisodeRevision = null, CancellationToken ct = default)
-        => new CloudCompositionService(workspace).MoveAsync(id, expectedRevision, SystemFolder.AiProcessing, null, null, expectedSourceEpisodeRevision, false, ct, regenerate: true);
+        => new CloudCompositionService(workspace).MoveAsync(id, expectedRevision, SystemFolder.AiProcessing, null, null, expectedSourceEpisodeRevision, false, ct, Regeneration.TextOnly);
+    public Task<Topic> RegenerateTextAndTitleAsync(Guid id, long expectedRevision, long? expectedSourceEpisodeRevision = null, CancellationToken ct = default)
+        => new CloudCompositionService(workspace).MoveAsync(id, expectedRevision, SystemFolder.AiProcessing, null, null, expectedSourceEpisodeRevision, false, ct, Regeneration.TextAndTitle);
 
     public Task<ProcessingAttempt?> TryClaimAsync(Guid id, TimeSpan lease, CancellationToken ct = default)
     {

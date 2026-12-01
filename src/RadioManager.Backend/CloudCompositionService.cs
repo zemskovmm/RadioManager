@@ -41,7 +41,7 @@ public sealed class CloudCompositionService(AzureWorkspace workspace) : IComposi
     // The frozen integration parameter appendCurrent retains the old Move's requireEpisode
     // semantics: RemoveToInbox sets it; current appends are identified by the current argument.
     internal Task<Topic> MoveAsync(Guid id, long expectedRevision, SystemFolder? folder, Episode? destination, CurrentEpisode? current,
-        long? expectedSourceEpisodeRevision, bool appendCurrent, CancellationToken ct, bool regenerate = false, SystemFolder? requiredSource = null)
+        long? expectedSourceEpisodeRevision, bool appendCurrent, CancellationToken ct, Regeneration regeneration = Regeneration.None, SystemFolder? requiredSource = null)
         => workspace.MutateAsync(async (tx, token) =>
         {
             var slot = await CloudRecords.CurrentAsync(tx, token);
@@ -59,8 +59,8 @@ public sealed class CloudCompositionService(AzureWorkspace workspace) : IComposi
             }
             var topic = await CloudRecords.TopicAsync(tx, id, token) ?? throw new KeyNotFoundException("Topic not found.");
             if (requiredSource is not null && topic.Location.Folder != requiredSource) throw new EditorialConflictException();
-            if (regenerate && topic.Location.Folder == SystemFolder.AiProcessing) throw new EditingProhibitedException();
-            if (folder == SystemFolder.AiProcessing && !regenerate && topic.FinalContent.Length != 0) throw new ProcessingEntryProhibitedException();
+            if (regeneration != Regeneration.None && topic.Location.Folder == SystemFolder.AiProcessing) throw new EditingProhibitedException();
+            if (folder == SystemFolder.AiProcessing && regeneration == Regeneration.None && topic.FinalContent.Length != 0) throw new ProcessingEntryProhibitedException();
             if (topic.Revision != expectedRevision) throw new EditorialConflictException();
             if (appendCurrent && topic.Location.EpisodeId is null) throw new EditorialConflictException();
             if (topic.Location.EpisodeId is Guid source)
@@ -70,16 +70,12 @@ public sealed class CloudCompositionService(AzureWorkspace workspace) : IComposi
             }
             else if (expectedSourceEpisodeRevision is not null) throw new EpisodeConflictException();
             if (current is not null && target is null) target = CloudEpisodeService.InsertCurrent(tx, slot).Id;
+            if (regeneration != Regeneration.None)
+                topic = topic with { FinalContent = "", Title = regeneration == Regeneration.TextAndTitle ? null : topic.Title };
+            if (regeneration == Regeneration.TextAndTitle) CloudProcessingService.ClearHeadlineAndEditorialCache(tx, id);
             if (topic.Location.EpisodeId != target || topic.Location.Folder != folder)
                 await ApplyMovementAsync(tx, topic, folder, target, token);
-            var result = await CloudRecords.TopicAsync(tx, id, token) ?? throw new InvalidDataException("Moved Topic is missing.");
-            if (regenerate)
-            {
-                result = result with { FinalContent = "" };
-                CloudRecords.SetTopic(tx, result);
-                CloudRecords.Signal(tx, "prepare", id.ToString("D"));
-            }
-            return result;
+            return await CloudRecords.TopicAsync(tx, id, token) ?? throw new InvalidDataException("Moved Topic is missing.");
         }, ct);
 
     internal static async Task ApplyMovementAsync(WorkspaceTransaction tx, Topic topic, SystemFolder? folder, Guid? episodeId, CancellationToken ct)

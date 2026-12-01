@@ -108,6 +108,7 @@
                 {
                     <div class="editor-sticky">
                         <div class="editor-heading"><label class="sr-only" for="topic-title">Title</label><input id="topic-title" placeholder="Untitled" @bind="title" @bind:event="oninput" disabled="@ReadOnly" /><button class="primary" disabled="@(ReadOnly || !Dirty)" @onclick="Save"><ConsoleIcon Name="save" />@(saving ? "Saving…" : "Save")</button>
+                            <button type="button" disabled="@(ActionsLocked || selected.Location.Folder == SystemFolder.AiProcessing)" @onclick="RegenerateTextAndTitle" title="Clear the saved lead text and title and immediately send this topic to AI Processing.">Regenerate lead text and title</button>
                             <details class="topic-actions">
                                 <summary aria-label="Topic actions" title="Topic actions"><ConsoleIcon Name="more" /></summary>
                                 <div class="topic-action-menu" aria-label="Topic actions">
@@ -433,6 +434,7 @@
     private Task RetryAi() => Act((t, source) => Processing.RetryAsync(t.Id, t.Revision));
     private Task StopAi() => Act((t, source) => Processing.StopAsync(t.Id, t.Revision));
     private Task Regenerate() => Act((t, source) => Processing.RegenerateAsync(t.Id, t.Revision, source));
+    private Task RegenerateTextAndTitle() => Act((t, source) => Processing.RegenerateTextAndTitleAsync(t.Id, t.Revision, source), "Queued to regenerate the lead text and title.");
     private Task Move()
     {
         var target = destination;
@@ -443,7 +445,7 @@
             return Act((t, source) => Composition.MoveToEpisodeAsync(t.Id, t.Revision, episode, source));
         return Task.CompletedTask;
     }
-    private async Task Act(Func<Topic, long?, Task<Topic>> operation)
+    private async Task Act(Func<Topic, long?, Task<Topic>> operation, string successMessage = "Action completed. The view has been refreshed.")
     {
         if (ActionsLocked || selected is null) return;
         var observed = selected;
@@ -463,7 +465,7 @@
             }
             if (message != "") { message = "Action completed, but refresh failed. Refresh to check the result."; return; }
             if (feed.Any(t => t.Id == observed.Id)) await Select(observed.Id);
-            if (message == "") message = "Action completed. The view has been refreshed.";
+            if (message == "") message = successMessage;
         }
         catch (ProcessingEntryProhibitedException) { message = "Prepared material requires regeneration to clear FinalContent before AI Processing."; }
         catch (Exception ex) when (ex is EditorialConflictException or EpisodeConflictException or EditingProhibitedException or KeyNotFoundException)

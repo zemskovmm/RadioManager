@@ -61,7 +61,7 @@ public sealed class CompositionService(string connectionString) : ICompositionSe
     public Task<Topic> AppendToCurrentAsync(Guid id, long expectedRevision, CurrentEpisode observedCurrent, long? expectedSourceEpisodeRevision = null, CancellationToken cancellationToken = default)
         => Move(id, expectedRevision, null, null, observedCurrent, expectedSourceEpisodeRevision, false, cancellationToken);
 
-    internal async Task<Topic> Move(Guid id, long expectedRevision, SystemFolder? folder, Episode? destination, CurrentEpisode? observedCurrent, long? sourceRevision, bool requireEpisode, CancellationToken ct, bool regenerate = false, SystemFolder? requiredSource = null)
+    internal async Task<Topic> Move(Guid id, long expectedRevision, SystemFolder? folder, Episode? destination, CurrentEpisode? observedCurrent, long? sourceRevision, bool requireEpisode, CancellationToken ct, Regeneration regeneration = Regeneration.None, SystemFolder? requiredSource = null)
     {
         await using var c = await Connect(ct);
         await using var tx = await c.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
@@ -81,8 +81,8 @@ public sealed class CompositionService(string connectionString) : ICompositionSe
         await LockLocation(c, tx, id, ct);
         var topic = await TopicService.ReadTopic(c, tx, id, ct) ?? throw new KeyNotFoundException("Topic not found.");
         if (requiredSource is not null && topic.Location.Folder != requiredSource) throw new EditorialConflictException();
-        if (regenerate && topic.Location.Folder == SystemFolder.AiProcessing) throw new EditingProhibitedException();
-        if (folder == SystemFolder.AiProcessing && !regenerate && topic.FinalContent.Length != 0) throw new ProcessingEntryProhibitedException();
+        if (regeneration != Regeneration.None && topic.Location.Folder == SystemFolder.AiProcessing) throw new EditingProhibitedException();
+        if (folder == SystemFolder.AiProcessing && regeneration == Regeneration.None && topic.FinalContent.Length != 0) throw new ProcessingEntryProhibitedException();
         if (topic.Revision != expectedRevision) throw new EditorialConflictException();
         if (requireEpisode && topic.Location.EpisodeId is null) throw new EditorialConflictException();
         if (topic.Location.EpisodeId is Guid source)
@@ -100,7 +100,11 @@ public sealed class CompositionService(string connectionString) : ICompositionSe
         {
             await ApplyMovement(c, tx, topic, folder, target, ct);
         }
-        if (regenerate) await Execute(c, tx, "UPDATE Topics SET FinalContent='' WHERE Id=@id", ct, ("id", id.ToString()));
+        if (regeneration != Regeneration.None)
+            await Execute(c, tx, "UPDATE Topics SET FinalContent='',Title=@title WHERE Id=@id", ct,
+                ("title", regeneration == Regeneration.TextAndTitle ? null : topic.Title), ("id", id.ToString()));
+        if (regeneration == Regeneration.TextAndTitle)
+            await Execute(c, tx, "DELETE FROM PreparationStages WHERE TopicId=@id AND Stage IN ('Headline','Editorial')", ct, ("id", id.ToString()));
         var result = (await TopicService.ReadTopic(c, tx, id, ct))!;
         await tx.CommitAsync(ct);
         return result;

@@ -38,6 +38,7 @@ public interface IProcessingService
     Task<Topic> StopAsync(Guid id, long expectedRevision, CancellationToken ct = default);
     Task<Topic> RetryAsync(Guid id, long expectedRevision, CancellationToken ct = default);
     Task<Topic> RegenerateAsync(Guid id, long expectedRevision, long? expectedSourceEpisodeRevision = null, CancellationToken ct = default);
+    Task<Topic> RegenerateTextAndTitleAsync(Guid id, long expectedRevision, long? expectedSourceEpisodeRevision = null, CancellationToken ct = default);
     Task<ProcessingAttempt?> TryClaimAsync(Guid id, TimeSpan lease, CancellationToken ct = default);
     Task RenewAsync(ProcessingAttempt attempt, TimeSpan lease, CancellationToken ct = default);
     Task ReportProgressAsync(ProcessingAttempt attempt, ProcessingStage stage, CancellationToken ct = default);

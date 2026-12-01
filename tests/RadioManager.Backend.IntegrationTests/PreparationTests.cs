@@ -121,6 +121,17 @@ static class PreparationTests
             var result = await Service(cs, root, http).PrepareAsync(attempt);
             Check(result.PublishedTopic?.Title == item.OriginalContent, "missing title is filled with the submitted claim");
             Check(!handler.Calls.ContainsKey("Similarity"), "no similarity review without evidence");
+
+            var editedCopy = await topics.SaveAsync(item.Id, new(result.PublishedTopic!.Revision, item.OriginalContent, "Presenter's headline", "Presenter's copy"));
+            var queued = await processing.RegenerateTextAndTitleAsync(item.Id, editedCopy.Revision);
+            Check(queued is { Title: null, FinalContent: "", Location.Folder: SystemFolder.AiProcessing }, "explicit two-field requeue clears the saved draft");
+            var next = (await processing.TryClaimAsync(item.Id, TimeSpan.FromSeconds(30)))!;
+            await Service(cs, root, http).PrepareAsync(next);
+            var saved = (await topics.GetAsync(item.Id))!;
+            Check(saved.Location.Folder == SystemFolder.Inbox && saved.OriginalContent == item.OriginalContent && saved.Title == item.OriginalContent
+                && saved.FinalContent.Contains(item.OriginalContent) && handler.Calls["Headline"] == 2 && handler.Calls["Editorial"] == 2,
+                "unchanged originals get freshly generated headline and lead text, not cached copy or manual edits");
+            pass("two-field regeneration runs headline and editorial again and publishes the same lead to its normal folder");
         }
         foreach (var relationship in new[] { "ClearRepeat", "Uncertain", "SubstantiveUpdate", "Unrelated" })
         {

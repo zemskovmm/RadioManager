@@ -68,9 +68,13 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     await signal('assert-opened');
     passed.push('Generated lead link: anonymous challenge, denied identity, approved callback and exact hydrated Inbox selection, no stored change');
 
+    const regenerate = page.locator('.editor-heading').getByRole('button', {name: 'Regenerate lead text and title', exact: true});
+    check(await regenerate.isVisible() && await regenerate.isEnabled(), 'Regenerate lead text and title is available beside Save without opening Topic actions');
+
     await page.locator('#topic-title').fill('Keep this lead draft');
     await page.locator('#final-content').fill('Unfinished editor notes');
     await page.getByRole('button', {name: 'Discard changes', exact: true}).waitFor();
+    check(await regenerate.isDisabled(), 'regeneration cannot discard a dirty lead');
     await page.evaluate(url => Blazor.navigateTo(url), f.reviewUrl);
     await page.getByRole('status').filter({hasText: 'Finish the current action or discard edits'}).waitFor();
     check(page.url() === leadUrl && await linkedCard.count() === 1 && await page.locator('#topic-title').inputValue() === 'Keep this lead draft' &&
@@ -159,6 +163,8 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     check(await page.locator('#topic-title').inputValue() === 'Unsaved conflicting title' && await page.locator('#final-content').inputValue() === 'Unsaved conflicting note', 'stale save retains both unsaved fields');
     await signal('assert-conflict');
     await page.getByRole('button', {name: 'Discard changes', exact: true}).click();
+    await regenerate.click();
+    await page.getByText('The topic or episode changed elsewhere. Refresh before trying again.', {exact: true}).waitFor();
     await page.getByRole('button', {name: 'Refresh', exact: true}).click();
     await select(f.topic, 'Other presenter title');
     check(await page.locator('#final-content').inputValue() === '## Concurrent article\nOther presenter durable note.', 'discard/refresh retrieves concurrent durable content');
@@ -202,6 +208,15 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     await signal('assert-final');
     passed.push('Current append/reorder, dated airing/virtual rollover and historical-to-Inbox movement persist with one identity');
     check(hash(await (await context.request.get(f.origin + attachmentPath)).body()) === f.sha256, 'original attachment remains intact after editorial moves');
+    await regenerate.click();
+    await page.getByText('Queued to regenerate the lead text and title.', {exact: true}).waitFor();
+    await page.goto(leadUrl);
+    await linkedCard.waitFor();
+    check(await page.locator('.location-header h1').innerText() === 'AI Processing' && await regenerate.isDisabled() &&
+      await page.locator('#topic-title').inputValue() === '' && await page.locator('#final-content').inputValue() === '' &&
+      await page.locator('#original-content').inputValue() === 'Cloud original https://news.example.test/report' &&
+      hash(await (await context.request.get(f.origin + attachmentPath)).body()) === f.sha256, 'same lead reopens queued with both fields cleared and its original text and attachment intact');
+    passed.push('One-click regeneration clears both saved fields, preserves originals and rejects dirty, stale and already-processing actions');
     await page.getByRole('button', {name: 'Sign out', exact: true}).click();
     await page.getByText('Signed out.', {exact: false}).waitFor();
     check((await context.request.get(f.origin + attachmentPath, {maxRedirects: 0})).status() === 302 && (await context.request.get(leadUrl, {maxRedirects: 0})).status() === 302 &&

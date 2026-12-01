@@ -7,6 +7,7 @@ namespace RadioManager.Backend;
 public enum ProcessingStage { Waiting, Acquired, Extracting, Preparing, SimilarityReview, Retrying, Completed, Failed, Cancelled }
 public enum ProcessingError { SourceUnavailable, TranscriptionUnavailable, ModelUnavailable, InvalidResult, SemanticCheckIncomplete, UnexpectedFailure, ImageUnderstandingUnavailable, InputTooLarge, ImageMissing, ImageUnsupported, ImageInvalid, ImageUnusable, VoiceMissing, VoiceUnsupported, VoiceInvalid, VoiceDecodeLimit, TranscriptionRejected }
 public enum PreparationDisposition { Inbox, Review, Duplicates }
+internal enum Regeneration { None, TextOnly, TextAndTitle }
 public sealed record ProcessingAttempt(Guid TopicId, Guid AttemptId);
 public sealed record ProcessingDiagnostics(Guid TopicId, Guid? AttemptId, long AttemptNumber, DateTime? LeaseUntilUtc,
     DateTime? RetryAtUtc, long FailureCount, ProcessingStage Stage, ProcessingError? Error, DateTime UpdatedAtUtc);
@@ -21,7 +22,9 @@ public sealed partial class ProcessingService(string connectionString) : IProces
     public Task<Topic> RetryAsync(Guid id, long expectedRevision, CancellationToken ct = default)
         => new CompositionService(connectionString).Move(id, expectedRevision, SystemFolder.RawInput, null, null, null, false, ct, requiredSource: SystemFolder.ParsingErrors);
     public Task<Topic> RegenerateAsync(Guid id, long expectedRevision, long? expectedSourceEpisodeRevision = null, CancellationToken ct = default)
-        => new CompositionService(connectionString).Move(id, expectedRevision, SystemFolder.AiProcessing, null, null, expectedSourceEpisodeRevision, false, ct, regenerate: true);
+        => new CompositionService(connectionString).Move(id, expectedRevision, SystemFolder.AiProcessing, null, null, expectedSourceEpisodeRevision, false, ct, Regeneration.TextOnly);
+    public Task<Topic> RegenerateTextAndTitleAsync(Guid id, long expectedRevision, long? expectedSourceEpisodeRevision = null, CancellationToken ct = default)
+        => new CompositionService(connectionString).Move(id, expectedRevision, SystemFolder.AiProcessing, null, null, expectedSourceEpisodeRevision, false, ct, Regeneration.TextAndTitle);
 
     // An unowned processing entry, expired lease, or due retry is acquired with a NEW token. No old token is revived.
     // Raw Input with non-empty FinalContent is deliberately ineligible: explicit regeneration must clear it.

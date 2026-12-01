@@ -221,10 +221,10 @@ public static class CloudTelegramTests
         check(legacyMoved.Revision == legacyRevision + 1 && legacyMoved.Location.Folder == SystemFolder.Inbox && telegram.Callbacks > 0 && telegram.Bodies.Count == beforeSends,
             "authorized legacy Review Accept news moves exactly once; callback replay and stale Reject cannot reverse it or send a third message");
         var renamed = await topics.SaveAsync(subject.Id, new(moved.Revision, moved.OriginalContent, "Later headline", moved.FinalContent));
-        await processing.RegenerateAsync(subject.Id, renamed.Revision);
-        var later = await Publish(subject, "Later headline", PreparationDisposition.Inbox);
+        await processing.RegenerateTextAndTitleAsync(subject.Id, renamed.Revision);
+        var later = await Publish(subject, "Regenerated headline", PreparationDisposition.Inbox);
         await Accept(106, 2, "/add_news First lead"); await Drain();
-        check(await Report(later.AttemptId) is null && await Receipt(2) is { ReadyAttemptId: var retained } && retained == review.AttemptId &&
+        check((await topics.GetAsync(subject.Id))?.Title == "Regenerated headline" && await Report(later.AttemptId) is null && await Receipt(2) is { ReadyAttemptId: var retained } && retained == review.AttemptId &&
             telegram.Bodies.Count == beforeSends, "later preparations and Telegram replay never overwrite or resend the first ready notification");
 
         telegram.LoseNext = true;

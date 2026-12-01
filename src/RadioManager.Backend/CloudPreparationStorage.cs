@@ -90,6 +90,11 @@ public sealed partial class CloudProcessingService
         => records.Where(x => Enum.IsDefined(x.Step) && Enum.IsDefined(x.Code))
             .OrderBy(x => x.Step.ToString(), StringComparer.Ordinal).Take(8)
             .Select(x => new PreparationDiagnostic(x.Step, x.Code, x.SemanticCoverageComplete, x.Step == PreparationStep.Similarity ? x.Retrieval : null)).ToArray();
+    internal static void ClearHeadlineAndEditorialCache(WorkspaceTransaction tx, Guid topicId)
+    {
+        tx.Delete(IntermediateKey(topicId, PreparationStep.Headline));
+        tx.Delete(IntermediateKey(topicId, PreparationStep.Editorial));
+    }
     private static string IntermediateKey(Guid topicId, PreparationStep step) => "preparation-stage:" + topicId.ToString("D") + ":" + step;
     private static string LatestDiagnosticKey(Guid topicId) => "preparation-latest:" + topicId.ToString("D");
     private static string DiagnosticPrefix(ProcessingAttempt attempt) => "preparation-diagnostic:" + attempt.TopicId.ToString("D") + ":" + attempt.AttemptId.ToString("D") + ":";
