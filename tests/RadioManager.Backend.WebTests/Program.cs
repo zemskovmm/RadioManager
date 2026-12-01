@@ -33,6 +33,48 @@ var links = WebSourceService.ExtractLinks("Read [story](https://news.site/a) and
 Check(links.SequenceEqual(new[] { "https://news.site/a", "http://other.site/b" }), "link extraction exact distinct source URLs");
 var article = await Service(_ => Reply("<html><nav>junk</nav><article><h1>News &amp; facts</h1><p>Hello <b>world</b>.</p><script>steal()</script><p>Uncertain report.</article></html>")).FetchAsync("http://news.public-site.net/story");
 Check(article.Outcome == WebFetchOutcome.Success && article.ArticleText == "News & facts\nHello world.\nUncertain report." && article.SourceUrl!.AbsolutePath == "/story", "readable article extraction"); passed++;
+var preview = await Service(_ => Reply("<html><head><meta property='og:type' content='article'><meta property='og:title' content='A new estuary crossing'><meta property='og:description' content='The ferry will carry bicycles across the estuary.'></head><body><script>startApp()</script></body></html>"))
+    .FetchAsync("http://news.public-site.net/ferry");
+Check(preview.Outcome == WebFetchOutcome.Success && preview.ArticleText!.Contains("The ferry will carry bicycles"), "publisher metadata supplies story text when the body needs JavaScript"); passed++;
+var masthead = await Service(_ => Reply("<head><meta property='og:title' content='Ferry route opens'></head><body><header><h1>Daily Ledger</h1></header><p>The ferry now serves six islands.</p></body>"))
+    .FetchAsync("http://news.public-site.net/ferry");
+Check(masthead.PageTitle == "Ferry route opens", "a site masthead is not the article headline"); passed++;
+var outsideHeading = await Service(_ => Reply("<title>Ferry route opens | Daily Ledger</title><h1>Ferry route opens</h1><article><p>The ferry now serves six islands.</p></article>"))
+    .FetchAsync("http://news.public-site.net/ferry");
+Check(outsideHeading.PageTitle == "Ferry route opens", "use the matching visible news headline rather than a branded tab title"); passed++;
+var withTools = await Service(_ => Reply("<head><meta property='og:description' content='The ferry will return in Decemb…'></head><article><h1>Ferry operator announces winter route</h1><div>Archive content</div><div>Views</div><button>Copy URL</button><p>The ferry will return in December if the pier passes inspection.</p><p>Tickets will cost five euros.</p></article>"))
+    .FetchAsync("http://news.public-site.net/winter");
+Check(withTools.ArticleText == "Ferry operator announces winter route\nThe ferry will return in December if the pier passes inspection.\nTickets will cost five euros.", "complete article paragraphs take precedence over a clipped preview and toolbar text"); passed++;
+const string conditional = "The estuary ferry will reopen. Only if the pier passes inspection.";
+const string timetable = "The harbour office will publish the timetable in December.";
+var noHeading = await Service(_ => Reply($"<meta name='description' content='The Daily Harbour has all the latest news from the coast.'><article><p>{conditional}</p><p>{timetable}</p></article>"))
+    .FetchAsync("http://news.public-site.net/winter");
+var excerpt = LinkedArticle.Read(noHeading)!.ForPublication();
+Check(excerpt.Title == conditional && excerpt.Markdown.Contains(timetable) && !excerpt.Markdown.Contains("The Daily Harbour"), "without inference or a headline, keep the full qualification and add a real detail rather than site promotion"); passed++;
+var profile = await Service(_ => Reply("<title>Visual Harbour - Videos</title><body><meta property='og:type' content='profile'><meta property='og:title' content='Visual Harbour'><meta property='og:description' content='I make films about estuaries.&#10;&#10;Contact: hello@example.org'><div>InformationPressCopyrightAdvertisingTermsPrivacy</div></body>"))
+    .FetchAsync("http://news.public-site.net/channel");
+Check(profile.PageTitle == "Visual Harbour" && profile.ArticleText == "Visual Harbour\nI make films about estuaries.", "profile link uses its published description, not contact details, footer or an invented event"); passed++;
+static Stream Range(string html, int start = 0)
+{
+    var bytes = Encoding.UTF8.GetBytes(html);
+    return Raw($"HTTP/1.1 206 Partial Content\r\nContent-Type: text/html\r\nContent-Range: bytes {start}-{start + bytes.Length - 1}/9000000\r\nContent-Length: {bytes.Length}\r\n\r\n", bytes);
+}
+var partial = await Service(_ => Range("<title>News</title><article><h1>Ferry enters service</h1><p>The first boat sails on Tuesday.</p></article><script>window.more = '"))
+    .FetchAsync("http://news.public-site.net/large");
+Check(partial.PageTitle == "Ferry enters service" && partial.ArticleText!.Contains("first boat sails"), "an intact article within a bounded initial range is usable"); passed++;
+// Some sites ignore Range. The reader can keep an already closed story but must not depend on the missing tail.
+var firstStory = "<article><h1>Ferry enters service</h1><p>The first boat sails on Tuesday.</p></article><script>";
+var padding = new string(' ', WebSourceService.MaximumResponseBytes);
+foreach (var chunked in new[] { false, true })
+{
+    var ignoredRange = await Service(_ => Reply(firstStory + padding, chunked: chunked)).FetchAsync("http://news.public-site.net/large");
+    Check(ignoredRange.ArticleText == "Ferry enters service\nThe first boat sails on Tuesday.", "complete story when a publisher ignores the bounded range"); passed++;
+}
+await Expect(Service(_ => Reply("<article><p>Service will resume unless" + padding + " the pier closes.</p></article>")), WebFetchOutcome.TooLarge);
+await Expect(Service(_ => Range("<article><p>Service will resume unless")), WebFetchOutcome.TooLarge);
+await Expect(Service(_ => Range("<article><p>Service will resume.</p><script>var example='</article>';")), WebFetchOutcome.TooLarge);
+await Expect(Service(_ => Range("<article>unrelated later bytes</article>", 900)), WebFetchOutcome.InvalidContent);
+await Expect(Service(_ => Reply("<title>Just a moment...</title><main>Enable JavaScript and cookies to continue</main>")), WebFetchOutcome.InvalidContent);
 // The public constructor offers no transport/resolver/proxy/certificate bypass.
 Check(typeof(WebSourceService).GetConstructors().Single().GetParameters().Length == 0, "no public safety bypass");
 foreach (var host in new[] { "localhost", "metadata.google.internal", "thing.local", "one", "127.0.0.1", "127.1", "2130706433", "0x7f000001", "0177.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.0.1", "0.0.0.0", "100.100.100.200", "169.254.169.254", "168.63.129.16", "192.0.0.8", "192.0.2.1", "198.18.0.1", "198.51.100.1", "203.0.113.1", "224.0.0.1", "255.255.255.255", "[::1]", "[::]", "[fc00::1]", "[fe80::1]", "[ff02::1]", "[::ffff:127.0.0.1]", "[64:ff9b::a00:1]", "[2002:0808:0808::1]", "[2001:db8::1]" })

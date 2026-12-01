@@ -101,9 +101,6 @@ public sealed partial class ProcessingService(string connectionString) : IProces
     {
         await Execute(c, tx, "INSERT INTO ProcessingCompletions (AttemptId,TopicId,SourceUniqueId,Title,FinalFolder) VALUES (@attempt,@topic,@source,@title,@folder)", ct,
             ("attempt", attempt.AttemptId.ToString()), ("topic", topic.Id.ToString()), ("source", topic.SourceUniqueId), ("title", topic.Title), ("folder", folder.ToString()));
-        if (folder == SystemFolder.Review)
-            await Execute(c, tx, "INSERT INTO TelegramReviewContexts (AttemptId,CallbackToken,TopicRevision) VALUES (@attempt,@token,@revision)", ct,
-                ("attempt", attempt.AttemptId.ToString()), ("token", Guid.NewGuid().ToString("N")), ("revision", topic.Revision));
         if (folder is SystemFolder.Inbox or SystemFolder.Review && topic.SourceUniqueId?.StartsWith("telegram:", StringComparison.Ordinal) == true)
             await Execute(c, tx, """
                 UPDATE TelegramSubmissionReceipts r JOIN TelegramOrigins o ON o.SourceUniqueId=@source

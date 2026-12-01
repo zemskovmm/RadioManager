@@ -54,8 +54,8 @@ public static class CloudProcessingTests
         var completion = await snapshot.GetAsync<CloudCompletionRecord>(CloudRecords.CompletionKey(first.AttemptId));
         check(completion is not null && completion.AttemptId == first.AttemptId && completion.TopicId == published.Id
             && completion.Title == published.Title && completion.SourceUniqueId == published.SourceUniqueId && completion.FinalFolder == SystemFolder.Review
-            && completion.TopicRevision == published.Revision && completion.ReviewToken is { Length: 32 },
-            "cloud processing: atomic completion snapshots published revision and opaque Review token");
+            && completion.TopicRevision == published.Revision && completion.ReviewToken is null,
+            "cloud processing: atomic completion snapshots the published revision without creating a Telegram action token");
         var delivery = await snapshot.GetAsync<CloudWorkSignal>("signal:delivery:" + first.AttemptId.ToString("D"));
         check(delivery is null, "cloud processing: a Review snapshot without a Telegram submission does not request an outbound notification");
         check((await processing.GetDiagnosticsAsync(original.Id)) is { Stage: ProcessingStage.Completed, AttemptId: null, LeaseUntilUtc: null, RetryAtUtc: null },
@@ -94,8 +94,8 @@ public static class CloudProcessingTests
             var result = await processing.PublishAsync(attempt, new("A news summary.", "Generated title", disposition));
             var outbox = await (await workspace.ReadAsync()).GetAsync<CloudCompletionRecord>(CloudRecords.CompletionKey(attempt.AttemptId));
             check(result.Title == "Generated title" && result.Location.Folder?.ToString() == disposition.ToString(), "cloud processing: empty title and explicit disposition " + disposition);
-            check(outbox?.TopicRevision == result.Revision && (outbox.ReviewToken is not null) == (disposition == PreparationDisposition.Review),
-                "cloud processing: Review context exists only for Review " + disposition);
+            check(outbox?.TopicRevision == result.Revision && outbox.ReviewToken is null,
+                "cloud processing: no new Telegram action token for " + disposition);
         }
         var whitespaceTitle = await New(" ");
         var whitespaceAttempt = (await processing.TryClaimAsync(whitespaceTitle.Id, lease))!;

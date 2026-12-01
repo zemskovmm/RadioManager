@@ -60,7 +60,7 @@ public static class TelegramMigrationTests
             var info = new AttachmentInfo(Guid.NewGuid(), "voice.ogg", "audio/ogg", AttachmentKind.OriginalVoice,
                 originals.LongLength, Convert.ToHexString(SHA256.HashData(originals)));
             var update = 1L;
-            async Task Topic(Guid topic, Guid attempt, long message, string folder, string? token, long revision, long? report, string? delivery = "Sent")
+            async Task Topic(Guid topic, Guid attempt, long message, string folder, string? token, long revision, long? report, string? delivery = "Sent", string? completionFolder = null)
             {
                 await Sql("INSERT INTO Topics VALUES (@id,'Original legacy news','Legacy title','Prepared legacy text','Editor / Telegram',@source,@revision)",
                     ("id", topic.ToString("D")), ("source", "telegram:71:" + message), ("revision", revision));
@@ -69,7 +69,7 @@ public static class TelegramMigrationTests
                 await Sql("INSERT INTO TelegramUpdates (BotId,UpdateId,Payload,Outcome,InternalUser,TopicId) VALUES (900,@update,@payload,'persisted','editor',@topic)",
                     ("update", update), ("payload", Payload(update++, message, "/add_news Original legacy news")), ("topic", topic.ToString("D")));
                 await Sql("INSERT INTO ProcessingCompletions VALUES (@attempt,@topic,@source,'Legacy title',@folder,UTC_TIMESTAMP(6))",
-                    ("attempt", attempt.ToString("D")), ("topic", topic.ToString("D")), ("source", "telegram:71:" + message), ("folder", token is null ? "Inbox" : "Review"));
+                    ("attempt", attempt.ToString("D")), ("topic", topic.ToString("D")), ("source", "telegram:71:" + message), ("folder", completionFolder ?? (token is null ? "Inbox" : "Review")));
                 if (token is not null)
                     await Sql("INSERT INTO TelegramReviewContexts VALUES (@attempt,@token,1)", ("attempt", attempt.ToString("D")), ("token", token));
                 if (delivery is not null)
@@ -396,7 +396,7 @@ public static class TelegramMigrationTests
             await Topic(pendingTopic, pendingReady, 51, "Review", pendingReviewToken, 1, null, delivery: null);
             await LaterAttempt(pendingTopic, pendingLater, 51, "Inbox");
             await Topic(receiptSentTopic, receiptSentReady, 52, "Inbox", null, 1, 7052);
-            await Topic(receiptUnknownTopic, receiptUnknownReady, 53, "Inbox", null, 1, null, "Pending");
+            await Topic(receiptUnknownTopic, receiptUnknownReady, 53, "Review", null, 1, null, "Pending", completionFolder: "Review");
             await Topic(receiptDeniedTopic, receiptDeniedReady, 54, "Inbox", null, 1, null, "Pending");
             async Task Submission(long message, Guid topic, Guid attempt, string state, long? report = null)
                 => await Sql("INSERT INTO TelegramSubmissionReceipts (BotId,ChatId,MessageId,TopicId,ReadyAttemptId,State,ResponseMessageId,ResponseChatId,RetryAt,Diagnostic) VALUES (900,71,@message,@topic,@attempt,@state,@report,@chat,CASE WHEN @state='Pending' THEN TIMESTAMPADD(HOUR,1,UTC_TIMESTAMP(6)) END,CASE WHEN @state='Pending' THEN 'remote-rate-limited' END)",
@@ -453,8 +453,9 @@ public static class TelegramMigrationTests
             }
             await DrainUntil(2);
             check(currentTransport.Bodies.Count == 2 && ReadyBody(currentTransport.Bodies.Single(body => Thread(body, 15)), 15, queued, "Inbox") &&
-                ReadyBody(currentTransport.Bodies.Single(body => Thread(body, 53)), 53, receiptUnknownTopic, "Inbox"),
-                "the delayed receipt blocks its own ready reply, not an older queued report or a ready reply after an uncertain receipt (sends: " +
+                ReadyBody(currentTransport.Bodies.Single(body => Thread(body, 53)), 53, receiptUnknownTopic, "Review") &&
+                !currentTransport.Bodies.Single(body => Thread(body, 53)).TryGetProperty("reply_markup", out _),
+                "the delayed receipt blocks its own ready reply, not an older queued report or a tokenless Review after an uncertain receipt (sends: " +
                 currentTransport.Bodies.Count + ")");
             await currentTarget.MutateAsync(async (tx, ct) =>
             {
@@ -468,12 +469,21 @@ public static class TelegramMigrationTests
                 await worker.DrainAsync();
             }
             var receiptThread = currentTransport.Bodies.Where(body => Thread(body, 51)).ToArray();
+            var plain = await (await currentTarget.ReadAsync()).GetAsync<CloudTelegramDelivery>(readyKey);
             check(currentTransport.Bodies.Count == 4 && receiptThread.Length == 2 &&
                 receiptThread[0].GetProperty("text").GetString() == "Submission accepted." && !receiptThread[0].TryGetProperty("reply_markup", out _) &&
-                ReadyBody(receiptThread[1], 51, pendingTopic, "Review") &&
-                receiptThread[1].GetProperty("reply_markup").GetProperty("inline_keyboard")[0][0].GetProperty("callback_data").GetString() == "rv:" + pendingReviewToken + ":a" &&
-                await (await currentTarget.ReadAsync()).GetAsync<CloudTelegramDelivery>(readyKey) is { State: "Sent", Text: "Legacy title\nFinal location: Review", ResponseChatId: 71 },
-                "migrated acceptance and exact linked Review report send in order once across replay and worker restart");
+                ReadyBody(receiptThread[1], 51, pendingTopic, "Review") && !receiptThread[1].TryGetProperty("reply_markup", out _) &&
+                plain is { State: "Sent", Text: "Legacy title\nFinal location: Review", ResponseChatId: 71, ResponseMessageId: > 0, Token: null },
+                "migrated acceptance and exact linked button-free Review send in order once across replay and worker restart");
+            const long forgedReview = 10020;
+            using (var worker = new CloudTelegramRuntime(currentTarget, options, currentHttp))
+            {
+                await worker.AcceptAsync(900, forgedReview, Callback(forgedReview, "undelivered-review-token", "rv:" + pendingReviewToken + ":a", plain!.ResponseMessageId!.Value));
+                await worker.DrainAsync();
+            }
+            check(await (await currentTarget.ReadAsync()).GetAsync<CloudTelegramUpdate>($"telegram-update:900:{forgedReview:D20}") is { Outcome: "review-invalid" } &&
+                (await importedTopics.GetAsync(pendingTopic))?.Location.Folder == SystemFolder.Review && currentTransport.Bodies.Count == 4,
+                "the formerly queued legacy token cannot authorize the new plain message even with its actual Telegram response identity");
 
             await Sql("UPDATE TelegramSubmissionReceipts SET BotId=901 WHERE MessageId=51");
             await Gap("TelegramSubmissionReceipts", "submission-receipt-origin-mismatch");

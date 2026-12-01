@@ -41,8 +41,8 @@ public static class CloudTelegramRecovery
     private static string LegacyReadyKey(CloudTelegramOrigin origin) => "telegram-legacy-ready:" + CloudTelegramRecords.Hash(origin.SourceUniqueId);
     private const string CompletionSignalPrefix = "signal:delivery:";
     private static bool IsReady(CloudCompletionRecord completion) => completion.AttemptId != Guid.Empty && completion.TopicId != Guid.Empty &&
-        (completion.FinalFolder == SystemFolder.Inbox || completion.FinalFolder == SystemFolder.Review && completion.ReviewToken is { Length: 32 } token &&
-            token.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f'));
+        (completion.FinalFolder == SystemFolder.Inbox || completion.FinalFolder == SystemFolder.Review && (completion.ReviewToken is null ||
+            completion.ReviewToken is { Length: 32 } token && token.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f')));
     internal sealed record ReadyContext(CloudCompletionRecord Completion, CloudTelegramOrigin Origin, CloudTelegramDelivery? Receipt);
     private static async Task<ReadyContext?> ReadReadyAsync(WorkspaceSnapshot snapshot, string id, CancellationToken ct)
     {
@@ -62,7 +62,7 @@ public static class CloudTelegramRecovery
         var ready = await ReadReadyAsync(snapshot, row.Id, ct);
         if (ready is null || !CloudTelegramRecords.MatchesOrigin(row, ready.Origin) ||
             row.SourceUniqueId is not null && row.SourceUniqueId != ready.Origin.SourceUniqueId ||
-            ready.Completion.FinalFolder == SystemFolder.Review && row.Token != ready.Completion.ReviewToken) return null;
+            ready.Completion.FinalFolder == SystemFolder.Review && row.Token is not null && row.Token != ready.Completion.ReviewToken) return null;
         var attempt = ready.Receipt is not null ? ready.Receipt.ReadyAttemptId :
             (await snapshot.GetAsync<LegacyReady>(LegacyReadyKey(ready.Origin), ct))?.AttemptId;
         return attempt == ready.Completion.AttemptId ? ready : null;
@@ -169,7 +169,7 @@ public static class CloudTelegramRecovery
                     }
                 }
                 if (first.Length == 1) firstLegacy[group.Key] = first[0].AttemptId;
-                else if (first.All(c => c.TopicRevision > 0 && (c.FinalFolder == SystemFolder.Review || !imported!.Contains(c.AttemptId))))
+                else if (first.All(c => c.TopicRevision > 0 && (c.FinalFolder == SystemFolder.Review && c.ReviewToken is not null || !imported!.Contains(c.AttemptId))))
                 {
                     // Storage timestamps in the same second are estimates. Only an actual, unique
                     // completion revision can break the tie; a GUID cannot authorize a remote send.
@@ -212,8 +212,7 @@ public static class CloudTelegramRecovery
                 {
                     var completion = ready.Completion;
                     row = new(id, origin.BotId, "completion", origin.ChatId, origin.SenderId, origin.InternalUser,
-                        TelegramNotifications.Format(completion.Title, completion.FinalFolder.ToString()),
-                        completion.FinalFolder == SystemFolder.Review ? completion.ReviewToken : null, tx.UtcNow)
+                        TelegramNotifications.Format(completion.Title, completion.FinalFolder.ToString()), null, tx.UtcNow)
                     { SourceUniqueId = origin.SourceUniqueId };
                     tx.Set(sendKey, row);
                 }

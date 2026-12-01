@@ -446,9 +446,9 @@ public sealed class CloudTelegramMigration : ICloudMySqlOperationalConverter
             var earliest = group.Min(c => c.Time("CompletedAt"));
             var tied = group.Where(c => c.Time("CompletedAt") == earliest).ToArray();
             if (tied.Length == 1) return tied[0].Id("AttemptId").ToString("D");
-            // Only Review has a revision captured at completion. A random attempt ID cannot
-            // resolve an equal-timestamp Inbox snapshot, so leave all such historical work quiet.
-            if (tied.Any(c => c.Required("FinalFolder") != "Review")) return null;
+            // Only historical Review contexts captured a revision. Do not resolve a tie using
+            // a random attempt ID or a revision substituted during import.
+            if (tied.Any(c => c.Required("FinalFolder") != "Review" || !reviewContexts.ContainsKey(c.Id("AttemptId")))) return null;
             var ordered = tied.Select(c => c.Id("AttemptId")).Select(id => (Id: id, reviewContexts.GetValueOrDefault(id).Revision))
                 .OrderBy(c => c.Revision).ToArray();
             return ordered[0].Revision > 0 && ordered[0].Revision < ordered[1].Revision ? ordered[0].Id.ToString("D") : null;
@@ -456,9 +456,10 @@ public sealed class CloudTelegramMigration : ICloudMySqlOperationalConverter
         private static bool IsReady(string folder) => folder is "Inbox" or "Review";
         private static CloudTelegramDelivery Retire(CloudTelegramDelivery row, string diagnostic)
             => row with { State = "Rejected", Diagnostic = diagnostic, RetryAtUtc = null };
-        private string ReviewToken(Guid attempt)
+        private string? ReviewToken(Guid attempt)
         {
-            var token = reviewContexts.GetValueOrDefault(attempt).Token;
+            if (!reviewContexts.TryGetValue(attempt, out var context)) return null;
+            var token = context.Token;
             Need(token is { Length: 32 } && token.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f'), "invalid-review-token");
             return token;
         }

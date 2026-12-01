@@ -47,6 +47,7 @@ static class HeadlineTests
         await Exercise("Unconfirmed: Alderwick opens library", opening, false);
         await Exercise("Review: Alderwick opens library", opening, false);
         await Exercise("Unconfirmed lead", opening, false);
+        await Exercise("Unconfirmed title", opening, false);
         await Exercise("Alderwick opens\nlibrary", opening, false);
         var sources = new[] { new PreparationSource("submission", original) };
         var table = HeadlineClaims.Create(sources);

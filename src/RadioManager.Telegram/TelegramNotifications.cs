@@ -80,7 +80,6 @@ internal sealed class TelegramNotifications(TelegramSettings settings, TelegramA
 
         // Leave already-settled historical rows/snapshots untouched. Suppress only unsent rows that cannot be ready work.
         await Execute("UPDATE " + ReadyBinding + " " + """
-            LEFT JOIN TelegramReviewContexts r ON r.AttemptId=e.AttemptId
             LEFT JOIN ProcessingCompletions other ON s.TopicId IS NULL AND other.SourceUniqueId=e.SourceUniqueId AND other.TopicId=e.TopicId
                 AND other.FinalFolder IN ('Inbox','Review') AND other.AttemptId<>e.AttemptId
             LEFT JOIN TelegramCompletionDelivery settled ON settled.AttemptId=other.AttemptId AND settled.BotId=d.BotId
@@ -90,7 +89,6 @@ internal sealed class TelegramNotifications(TelegramSettings settings, TelegramA
                 d.RetryAt=NULL,d.UpdatedAt=UTC_TIMESTAMP(6)
             WHERE d.BotId=@bot AND d.State='Pending' AND (
                 e.AttemptId IS NULL OR o.SourceUniqueId IS NULL OR t.Id IS NULL OR e.FinalFolder NOT IN ('Inbox','Review') OR
-                (e.FinalFolder='Review' AND r.CallbackToken IS NULL) OR
                 (s.TopicId IS NOT NULL AND (s.BotId<>o.BotId OR s.ChatId<>o.ChatId OR s.MessageId<>o.MessageId OR
                     NOT (s.ReadyAttemptId<=>e.AttemptId) OR s.State='Unauthorized')) OR
                 (s.TopicId IS NULL AND (settled.AttemptId IS NOT NULL OR EXISTS (
@@ -104,16 +102,14 @@ internal sealed class TelegramNotifications(TelegramSettings settings, TelegramA
 
         var items = new List<Delivery>();
         await using (var select = Command("""
-            SELECT NULL AS AttemptId,s.TopicId,NULL AS Title,NULL AS Folder,o.ChatId,o.MessageId,o.SenderId,o.InternalUser,NULL AS Token,s.UpdatedAt AS SortAt
+            SELECT NULL AS AttemptId,s.TopicId,NULL AS Title,NULL AS Folder,o.ChatId,o.MessageId,o.SenderId,o.InternalUser,s.UpdatedAt AS SortAt
             """ + " " + ReceiptBinding + " " + """
             WHERE s.BotId=@bot AND s.State='Pending' AND (s.RetryAt IS NULL OR s.RetryAt<=UTC_TIMESTAMP(6))
             UNION ALL
-            SELECT e.AttemptId,e.TopicId,e.Title,e.FinalFolder,o.ChatId,o.MessageId,o.SenderId,o.InternalUser,r.CallbackToken,e.CompletedAt FROM
+            SELECT e.AttemptId,e.TopicId,e.Title,e.FinalFolder,o.ChatId,o.MessageId,o.SenderId,o.InternalUser,e.CompletedAt FROM
             """ + " " + ReadyBinding + " " + """
-            LEFT JOIN TelegramReviewContexts r ON r.AttemptId=e.AttemptId
             WHERE d.BotId=@bot AND d.State='Pending' AND (d.RetryAt IS NULL OR d.RetryAt<=UTC_TIMESTAMP(6))
                 AND e.FinalFolder IN ('Inbox','Review') AND o.SourceUniqueId IS NOT NULL AND t.Id IS NOT NULL
-                AND (e.FinalFolder<>'Review' OR r.CallbackToken IS NOT NULL)
                 AND (s.TopicId IS NULL OR (s.BotId=o.BotId AND s.ChatId=o.ChatId AND s.MessageId=o.MessageId
                     AND s.ReadyAttemptId=e.AttemptId AND s.State IN ('Sent','Rejected','Uncertain')))
             ORDER BY SortAt,MessageId,AttemptId LIMIT 5
@@ -121,7 +117,7 @@ internal sealed class TelegramNotifications(TelegramSettings settings, TelegramA
         await using (var r = await select.ExecuteReaderAsync(stop))
             while (await r.ReadAsync(stop)) items.Add(new(r.IsDBNull(0) ? null : r.GetGuid(0), r.GetGuid(1),
                 r.IsDBNull(2) ? null : r.GetString(2), r.IsDBNull(3) ? null : r.GetString(3), r.GetInt64(4), r.GetInt64(5),
-                r.GetInt64(6), r.GetString(7), r.IsDBNull(8) ? null : r.GetString(8)));
+                r.GetInt64(6), r.GetString(7)));
 
         foreach (var item in items)
         {
@@ -146,6 +142,14 @@ internal sealed class TelegramNotifications(TelegramSettings settings, TelegramA
                 save.Parameters.AddWithValue("delay", result.DelaySeconds); save.Parameters.AddWithValue("previous", previous);
                 save.Transaction = transaction;
                 if (await save.ExecuteNonQueryAsync(ct) != 1) return false;
+                if (!receipt && result.State == "Sending")
+                {
+                    // A never-delivered legacy token must not become bound to the new plain message.
+                    // Already-sent legacy attempts do not pass the Pending-to-Sending claim above.
+                    await using var retire = Item("DELETE FROM TelegramReviewContexts WHERE AttemptId=@attempt");
+                    retire.Transaction = transaction;
+                    await retire.ExecuteNonQueryAsync(ct);
+                }
                 if (pace)
                 {
                     await using var pacing = Command("""
@@ -171,7 +175,7 @@ internal sealed class TelegramNotifications(TelegramSettings settings, TelegramA
             if (await access.IsCurrentAsync(item.Sender, item.User, stop))
             {
                 await Owned();
-                result = await api.Send(item.Chat, text, stop, item.Folder == "Review" ? item.Token : null, replyTo: item.OriginalMessage);
+                result = await api.Send(item.Chat, text, stop, replyTo: item.OriginalMessage);
             }
             using var persist = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             await Write(result, "Sending", true, persist.Token);
@@ -181,7 +185,7 @@ internal sealed class TelegramNotifications(TelegramSettings settings, TelegramA
     }
 
     private sealed record Delivery(Guid? Attempt, Guid Topic, string? Title, string? Folder, long Chat, long OriginalMessage,
-        long Sender, string User, string? Token);
+        long Sender, string User);
 
     private static string? DisplayCompletionFolder(string folder) => folder switch
     {

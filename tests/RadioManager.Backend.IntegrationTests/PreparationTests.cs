@@ -317,8 +317,10 @@ static class PreparationTests
         {
             var result = await Service(cs, root, http, web: controlledWeb).PrepareAsync(mismatchAttempt);
             var saved = (await topics.GetAsync(mismatchedPage.Id))!;
-            Check(result.Error is null && saved.Title == "Preserved human title" && saved.FinalContent.StartsWith("Unconfirmed submitted note:")
-                && saved.OriginalContent == mismatchedPage.OriginalContent, "fetched quote cannot impersonate submitted source; original lead is retained");
+            Check(result.Error is null && saved.Title == "Preserved human title" && saved.FinalContent.Contains(sourceBody)
+                && !saved.FinalContent.Contains("Submitted context") && saved.OriginalContent == mismatchedPage.OriginalContent
+                && (await processing.GetPreparationDiagnosticsAsync(mismatchAttempt)).Any(d => d.Step == PreparationStep.Extraction && d.Code == PreparationDiagnosticCode.InvalidResult),
+                "mismatched model provenance is rejected; the readable source and human title survive");
         }
         pass("production webpage acquisition and mismatched fetched provenance rejection, refreshed source identity and explicit stage rerun dependency invalidation");
 
@@ -447,7 +449,7 @@ static class PreparationTests
     internal static async Task AcquiredHeadlines(string cs, string root, Action<string> pass)
     {
         const string report = "The Nereid ferry may not resume winter crossings.";
-        const string submitted = "Nereid ferry may not resume winter crossings.";
+        const string submitted = "Can we put this in the next show?";
         const string readable = "http://news.public-site.net/ferry";
         const string unreadable = "http://broken.public-site.net/unreadable-item";
         var sockets = 0;
@@ -461,30 +463,24 @@ static class PreparationTests
             }, TimeSpan.FromSeconds(2));
         var topics = new TopicService(cs, new ManagedAttachmentStore(root));
         var processing = new ProcessingService(cs);
-        foreach (var (input, sourceId, primaryText) in new[] {
-            (submitted + "\n" + readable, "submission", submitted), (readable, readable, report) })
+        foreach (var input in new[] { submitted + "\n" + readable, readable })
         {
             var topic = (await topics.CreateAsync(new(input, null, "", ""))).Topic;
             using var model = new ControlledModel { Override = (step, data) => {
                 if (step == "Editorial") return JsonSerializer.Serialize(new NewsArticle(report + "\n\n" + readable));
-                if (step is not ("Headline" or "Fidelity")) return null;
+                if (step != "Headline") return null;
                 using var doc = JsonDocument.Parse(data);
-                var table = doc.RootElement.GetProperty(step == "Headline" ? "ClaimTable" : "HeadlineClaimTable").Deserialize<HeadlineClaim[]>()!;
-                var claim = table.Single(c => c.SourceId == sourceId && c.Text == primaryText);
-                if (step == "Headline") return JsonSerializer.Serialize(new NewsHeadline(primaryText, [claim.ClaimId]));
-                var review = ControlledModel.Verification(doc.RootElement);
-                return JsonSerializer.Serialize(review with {
-                    Article = [review.Article[0] with { Evidence = [new(readable, report)] }],
-                    Headline = [review.Headline[0] with { Evidence = [new(claim.SourceId, claim.Text)] }]
-                });
+                var table = doc.RootElement.GetProperty("ClaimTable").Deserialize<HeadlineClaim[]>()!;
+                var claim = table.Single(c => c.SourceId == readable && c.Text == report);
+                return JsonSerializer.Serialize(new NewsHeadline(report, [claim.ClaimId]));
             } };
             using var http = new HttpClient(model);
             using var service = Service(cs, root, http, web: web);
             var result = await service.PrepareAsync((await processing.TryClaimAsync(topic.Id, TimeSpan.FromSeconds(30)))!);
             var saved = (await topics.GetAsync(topic.Id))!;
-            Check(result.Error is null && saved.Location.Folder == SystemFolder.Inbox && saved.Title == primaryText && saved.OriginalContent == input,
-                "reviewed news title from the submission or from a readable link-only story");
-            Check(saved.FinalContent == report + "\n\n" + readable && model.Calls["Headline"] == 1 && model.Calls["Fidelity"] == 1,
+            Check(result.Error is null && saved.Location.Folder == SystemFolder.Inbox && saved.Title == report && saved.OriginalContent == input,
+                "reviewed news title comes from the readable story, with or without a sender comment");
+            Check(saved.FinalContent == report + "\n\n" + readable && model.ReviewedPublisherEvidence && model.Calls["Headline"] == 1 && model.Calls["Fidelity"] == 1,
                 "an independently supported public article keeps its existing treatment");
         }
 
@@ -502,6 +498,43 @@ static class PreparationTests
             Check(model.Calls["Extraction"] == 1 && !model.Calls.ContainsKey("Headline") && !model.Calls.ContainsKey("Fidelity"), "unreadable source adds no model work");
         }
         pass("ready lead: supported headline with public article, readable link-only headline, unreadable link-only lead with no title");
+
+        const string pageTitle = "Estuary ferry may return for winter";
+        const string detail = "The port authority says sailings could resume in December if the pier passes inspection.";
+        const string note = "Please cover this next week!";
+        var html = $"<article><header><h1>{pageTitle}</h1></header><p>{detail}</p>" +
+            string.Concat(Enumerable.Range(1, 1400).Select(i => $"<p>Schedule {i} from the earlier timetable is available in the harbour archive.</p>")) + "</article>";
+        static WebSourceService Page(string html) => new((_, _) => Task.FromResult(new[] { IPAddress.Parse("93.184.215.14") }), (_, _, _) =>
+            ValueTask.FromResult<Stream>(new PreparationResponseStream(Encoding.UTF8.GetBytes(
+                $"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {Encoding.UTF8.GetByteCount(html)}\r\n\r\n{html}"))), TimeSpan.FromSeconds(2));
+        var linkedTopic = (await topics.CreateAsync(new(note + "\n" + readable, null, "", ""))).Topic;
+        var unrelatedSearch = new ControlledResearch("caption-search", NewsResearchStatus.Completed, [], "The week ahead is unconfirmed.");
+        using (var brokenModel = new ControlledModel { Override = (step, _) => step == "Fidelity" ? ControlledModel.PageReview(true, 9999) : null })
+        using (var http = new HttpClient(brokenModel))
+        using (var service = Service(cs, root, http, web: Page(html), research: unrelatedSearch))
+        {
+            await service.PrepareAsync((await processing.TryClaimAsync(linkedTopic.Id, TimeSpan.FromSeconds(30)))!);
+            var saved = (await topics.GetAsync(linkedTopic.Id))!;
+            Check(saved.Title == pageTitle && saved.FinalContent.Contains(detail) && saved.FinalContent.Contains(readable)
+                && !saved.FinalContent.Contains("unconfirmed", StringComparison.OrdinalIgnoreCase) && !saved.FinalContent.Contains(note)
+                && saved.OriginalContent == linkedTopic.OriginalContent, "readable linked article must keep its headline and details, not the sender's words, after model failure");
+            Check(brokenModel.ExtractionInput.Contains(pageTitle) && brokenModel.ExtractionInput.Contains(detail)
+                && brokenModel.Calls.ContainsKey("Fidelity") && unrelatedSearch.Calls == 0, "long linked story reaches the agents; commentary does not launch a replacement search");
+            SourceFidelity.Summary(saved.FinalContent);
+        }
+        pass("long submitted article retains a qualified publisher headline and supporting detail despite rejected fidelity and an unrelated caption");
+
+        const string profileHtml = "<meta property='og:type' content='profile'><meta property='og:title' content='Visual Harbour'><meta property='og:description' content='I make films about estuaries.'>";
+        var channel = (await topics.CreateAsync(new(readable, null, "", ""))).Topic;
+        const string bio = "Visual Harbour makes films about estuaries.";
+        using var profileModel = new ControlledModel { Override = (step, _) => step == "Editorial" ? JsonSerializer.Serialize(new NewsArticle(bio)) : null };
+        using var profileHttp = new HttpClient(profileModel);
+        using var profileService = Service(cs, root, profileHttp, web: Page(profileHtml));
+        await profileService.PrepareAsync((await processing.TryClaimAsync(channel.Id, TimeSpan.FromSeconds(30)))!);
+        var savedChannel = (await topics.GetAsync(channel.Id))!;
+        Check(savedChannel.Title == "Visual Harbour" && savedChannel.FinalContent == bio + "\n\n" + readable
+            && profileModel.ReviewedPublisherEvidence && !profileModel.Calls.ContainsKey("Headline"), "a named profile keeps its published name; its description explains the subject instead of inventing a news event");
+        pass("profile name and one factual description persist with the submitted reference");
     }
 
     private static async Task Throws<T>(Func<Task> action) where T : Exception
@@ -565,7 +598,7 @@ static class LeadResearchTests
             new("Further report", new("https://reference.public-site.net/report?a=1&b=2"))];
         foreach (var reject in new[] { false, true })
         {
-            var original = lead + " " + first;
+            var original = lead + " http://127.0.0.1/unavailable";
             var item = (await topics.CreateAsync(new(original, "Provider summary title", "", "PRIVATE-SENDER-METADATA"))).Topic;
             var provider = new ControlledResearch("hosted-search", NewsResearchStatus.Completed, [], providerSummary, references);
             var providerSockets = sockets;
@@ -573,7 +606,7 @@ static class LeadResearchTests
             using var http = new HttpClient(model); using var service = PreparationTests.Service(cs, root, http, web: web, research: provider);
             var result = await service.PrepareAsync((await processing.TryClaimAsync(item.Id, TimeSpan.FromSeconds(30)))!);
             var saved = (await topics.GetAsync(item.Id))!;
-            Check(result.Error is null && saved.Location.Folder == SystemFolder.Inbox && sockets - providerSockets == 1
+            Check(result.Error is null && saved.Location.Folder == SystemFolder.Inbox && sockets == providerSockets
                 && !provider.Lead.Contains(corroborated) && !provider.Lead.Contains("PRIVATE-SENDER")
                 && provider.Lead.Contains(lead) && !model.Calls.ContainsKey("Editorial") && model.Calls["Extraction"] == 1 && model.Calls["Fidelity"] == 1,
                 "provider summary keeps independent roles, excludes private/page context and never crawls search references");
@@ -709,6 +742,7 @@ sealed class ControlledModel : HttpMessageHandler
     public Func<string, string, string?>? Override { get; init; }
     public Func<string, string, CancellationToken, Task>? BeforeResponse { get; init; }
     public bool EditorialSawExtraction { get; private set; }
+    public bool ReviewedPublisherEvidence { get; private set; }
     public bool UntrustedBoundary { get; private set; } = true;
     public string ExtractionInput { get; private set; } = "";
     public string SimilarityInput { get; private set; } = "";
@@ -725,6 +759,10 @@ sealed class ControlledModel : HttpMessageHandler
         var table = doc.RootElement.GetProperty("ClaimTable").Deserialize<HeadlineClaim[]>()!;
         return new(title ?? table[claim].Text, [table[claim].ClaimId]);
     }
+    internal static string PageReview(bool title, params int[] ids) => JsonSerializer.Serialize(new {
+        Article = new { Supported = true, EvidenceIds = ids, Reason = "The nominated publisher material reports the exact claim and qualifications." },
+        Headline = !title ? null : new { Supported = true, EvidenceIds = ids, Reason = "The same publisher material directly supports the qualified headline." }
+    });
     internal static FidelityReview Verification(JsonElement input)
     {
         var evidence = input.GetProperty("Sources").EnumerateArray().Where(s => !string.IsNullOrWhiteSpace(s.GetProperty("Text").GetString()))
@@ -760,6 +798,12 @@ sealed class ControlledModel : HttpMessageHandler
             EditorialSawExtraction = facts.Evidence.Length > 0;
             output = JsonSerializer.Serialize(new NewsArticle(ShortSummary(string.Join(" ", facts.Facts))
                 + (facts.References.Length == 0 ? "" : "\n\n" + facts.References[0])));
+        }
+        else if (step == "Fidelity" && payload.RootElement.TryGetProperty("PublisherEvidence", out var cited))
+        {
+            ReviewedPublisherEvidence = true;
+            output = PageReview(payload.RootElement.GetProperty("GeneratedTitle").ValueKind != JsonValueKind.Null,
+                cited.EnumerateArray().Select(p => p.GetProperty("Id").GetInt32()).ToArray());
         }
         else if (step == "Fidelity") output = JsonSerializer.Serialize(Verification(payload.RootElement));
         else

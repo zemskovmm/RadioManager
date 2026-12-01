@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -162,26 +163,63 @@ public static class CloudTelegramTests
         var report = await Report(review.AttemptId);
         var ready = $"Published title\nFinal location: Review\nOpen lead: https://console.example.test/?topic={subject.Id:D}";
         var thread = Thread(telegram, Editor, 2);
-        check(report is { State: "Sent", Text: "Published title\nFinal location: Review", Token: not null, ResponseMessageId: > 0 } &&
+        check(report is { State: "Sent", Text: "Published title\nFinal location: Review", Token: null, ResponseMessageId: > 0 } &&
             thread is [var acceptedBody, var readyBody] && IsReply(acceptedBody, Editor, 2, Accepted, keyboard: false) &&
-            IsReply(readyBody, Editor, 2, ready, keyboard: true) &&
-            readyBody.GetProperty("reply_markup").GetProperty("inline_keyboard")[0].EnumerateArray().Select(b => Text(b))
-                .SequenceEqual(new[] { "Accept news", "Reject as duplicate" }),
-            "one acceptance then one Review reply with exact headline, folder, protected Topic link and bound original message");
+            IsReply(readyBody, Editor, 2, ready, keyboard: false) &&
+            await (await workspace.ReadAsync()).GetAsync<CloudCompletionRecord>(CloudRecords.CompletionKey(review.AttemptId)) is { ReviewToken: null },
+            "one acceptance then one button-free Review reply with exact headline, folder, protected Topic link and bound original message");
 
-        var action = thread[1].GetProperty("reply_markup").GetProperty("inline_keyboard")[0][0].GetProperty("callback_data").GetString()!;
         var beforeReview = (await topics.GetAsync(subject.Id))!;
         var beforeSends = telegram.Bodies.Count;
-        await Press(80, "original-is-not-report", action, 2); await Drain();
-        check((await topics.GetAsync(subject.Id))?.Location.Folder == SystemFolder.Review,
-            "Review controls cannot bind to the original user message instead of the returned bot message");
-        await Press(81, "review", action, report!.ResponseMessageId!.Value);
-        await Press(82, "review", action, report.ResponseMessageId.Value);
-        await Press(83, "review-stale", "rv:" + report.Token + ":r", report.ResponseMessageId.Value);
+        await Press(79, "fabricated-on-plain-report", "rv:" + Guid.NewGuid().ToString("N") + ":a", report!.ResponseMessageId!.Value);
         await Drain();
-        var moved = (await topics.GetAsync(subject.Id))!;
-        check(moved.Revision == beforeReview.Revision + 1 && moved.Location.Folder == SystemFolder.Inbox && telegram.Callbacks > 0 && telegram.Bodies.Count == beforeSends,
-            "authorized Review Accept news moves exactly once; callback replay and stale Reject cannot reverse it or send a third message");
+        check(await (await workspace.ReadAsync()).GetAsync<CloudTelegramUpdate>(UpdateKey(Bot, 79)) is { Outcome: "review-invalid" } &&
+            (await topics.GetAsync(subject.Id)) is { Location.Folder: SystemFolder.Review } untouched && untouched.Revision == beforeReview.Revision,
+            "a fabricated callback using the real plain Review reply ID alone cannot authorize an editorial action");
+        var moved = await new CloudCompositionService(workspace).MoveToFolderAsync(subject.Id, beforeReview.Revision, SystemFolder.Inbox);
+        await Drain();
+        check(telegram.Bodies.Count == beforeSends, "Web's editorial accept operation moves the Review Topic without a third reply");
+
+        // Historical controls remain actionable only for their exact delivered bot reply. Materialize the old wire
+        // payload and capture the actual controlled response; the current sender never produces this payload.
+        var legacyTopic = await TopicFor(5);
+        var legacyAttempt = await Publish(legacyTopic, "Legacy Review title", PreparationDisposition.Review);
+        var legacyToken = Guid.NewGuid().ToString("N");
+        var action = "rv:" + legacyToken + ":a";
+        using var legacyResponse = await client.PostAsJsonAsync("https://controlled-telegram.test/sendMessage", new
+        {
+            chat_id = Editor, text = $"Legacy Review title\nFinal location: Review\nOpen lead: https://console.example.test/?topic={legacyTopic.Id:D}",
+            reply_parameters = new { message_id = 5, allow_sending_without_reply = false }, link_preview_options = new { is_disabled = true },
+            reply_markup = new { inline_keyboard = new[] { new[] { new { text = "Accept news", callback_data = action },
+                new { text = "Reject as duplicate", callback_data = "rv:" + legacyToken + ":r" } } } }
+        });
+        legacyResponse.EnsureSuccessStatusCode();
+        var delivered = await legacyResponse.Content.ReadFromJsonAsync<JsonElement>();
+        var legacyMessage = delivered.GetProperty("result").GetProperty("message_id").GetInt64();
+        await workspace.MutateAsync(async (tx, ct) =>
+        {
+            var completionKey = CloudRecords.CompletionKey(legacyAttempt.AttemptId);
+            var completion = (await tx.GetAsync<CloudCompletionRecord>(completionKey, ct))!;
+            tx.Set(completionKey, completion with { ReviewToken = legacyToken });
+            var id = legacyAttempt.AttemptId.ToString("D");
+            tx.Set(CloudTelegramRecords.DeliveryKey(Bot, id), new CloudTelegramDelivery(id, Bot, "completion", Editor, Editor, "editor",
+                "Legacy Review title\nFinal location: Review", legacyToken, completion.CreatedAtUtc)
+            { State = "Sent", SourceUniqueId = legacyTopic.SourceUniqueId, ResponseChatId = Editor, ResponseMessageId = legacyMessage });
+            tx.Delete("signal:delivery:" + id);
+            return true;
+        });
+        var legacyRevision = (await topics.GetAsync(legacyTopic.Id))!.Revision;
+        beforeSends = telegram.Bodies.Count;
+        await Press(80, "original-is-not-report", action, 5); await Drain();
+        check((await topics.GetAsync(legacyTopic.Id))?.Location.Folder == SystemFolder.Review,
+            "Review controls cannot bind to the original user message instead of the returned bot message");
+        await Press(81, "review", action, legacyMessage);
+        await Press(82, "review", action, legacyMessage);
+        await Press(83, "review-stale", "rv:" + legacyToken + ":r", legacyMessage);
+        await Drain();
+        var legacyMoved = (await topics.GetAsync(legacyTopic.Id))!;
+        check(legacyMoved.Revision == legacyRevision + 1 && legacyMoved.Location.Folder == SystemFolder.Inbox && telegram.Callbacks > 0 && telegram.Bodies.Count == beforeSends,
+            "authorized legacy Review Accept news moves exactly once; callback replay and stale Reject cannot reverse it or send a third message");
         var renamed = await topics.SaveAsync(subject.Id, new(moved.Revision, moved.OriginalContent, "Later headline", moved.FinalContent));
         await processing.RegenerateAsync(subject.Id, renamed.Revision);
         var later = await Publish(subject, "Later headline", PreparationDisposition.Inbox);

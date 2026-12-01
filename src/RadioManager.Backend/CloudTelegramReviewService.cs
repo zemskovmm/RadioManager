@@ -129,7 +129,8 @@ public sealed class CloudTelegramReviewService(AzureWorkspace workspace, long bo
                 var origin = await tx.GetAsync<CloudTelegramOrigin>(CloudTelegramRecords.OriginKey(completion.SourceUniqueId!), token);
                 var delivery = await tx.GetAsync<CloudTelegramDelivery>(CloudTelegramRecords.DeliveryKey(botId, completion.AttemptId.ToString("D")), token);
                 if (origin is { } && origin.SourceUniqueId == completion.SourceUniqueId && origin.BotId == botId && origin.ChatId == action.ChatId &&
-                    delivery is { State: "Sent" } && delivery.BotId == botId && delivery.ResponseChatId == action.ChatId && delivery.ResponseMessageId == action.MessageId)
+                    delivery is { Kind: "completion", State: "Sent" } && delivery.Id == completion.AttemptId.ToString("D") && delivery.Token == action.Token &&
+                    delivery.BotId == botId && delivery.ChatId == action.ChatId && delivery.ResponseChatId == action.ChatId && delivery.ResponseMessageId == action.MessageId)
                 { context = completion; }
             }
             var outcome = "invalid";

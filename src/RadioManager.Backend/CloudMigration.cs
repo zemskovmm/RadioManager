@@ -433,7 +433,6 @@ public static class CloudMigration
             var attempt = row.Id("AttemptId"); completed.Add(attempt); var topic = row.Id("TopicId"); var folder = CompletionFolder(row.Required("FinalFolder"));
             if (!topicRevisions.TryGetValue(topic, out var revision)) throw new InvalidDataException("Completion Topic is missing.");
             contexts.TryGetValue(attempt, out var context);
-            if (folder == SystemFolder.Review && context.Token is null) throw new InvalidDataException("Review completion context is missing.");
             await sink.SetAsync(CloudRecords.CompletionKey(attempt), new CloudCompletionRecord(attempt, topic, row.Text("SourceUniqueId"), row.Text("Title"), folder,
                 row.Time("CompletedAt"), context.Token, context.Token is null ? revision : context.Revision), ct);
         }

@@ -156,7 +156,7 @@ public sealed partial class CloudProcessingService(AzureWorkspace workspace) : I
     {
         var folder = topic.Location.Folder ?? throw new InvalidDataException("A processing completion requires a system folder.");
         var completion = new CloudCompletionRecord(attempt.AttemptId, topic.Id, topic.SourceUniqueId, topic.Title, folder, now,
-            folder == SystemFolder.Review ? Guid.NewGuid().ToString("N") : null, topic.Revision);
+            null, topic.Revision);
         tx.Set(CloudRecords.CompletionKey(attempt.AttemptId), completion);
         return completion;
     }

@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.RegularExpressions;
+using AngleSharp.Dom;
 using AngleSharp.Html.Parser;
 
 namespace RadioManager.Backend;
@@ -17,6 +18,8 @@ public sealed class WebSourceResult(string originalUrl, WebFetchOutcome outcome,
     public WebFetchOutcome Outcome { get; } = outcome;
     public Uri? SourceUrl { get; } = sourceUrl;
     public string? ArticleText { get; } = articleText;
+    public string? PageTitle { get; internal init; }
+    internal bool IsProfile { get; init; }
     public bool IsUntrustedSource => true;
     public override string ToString() => $"Web source: {Outcome}";
 }
@@ -50,7 +53,7 @@ public sealed class WebSourceService
         timeout.CancelAfter(deadline);
         var ct = timeout.Token;
         Uri? current = null;
-        WebSourceResult Result(WebFetchOutcome status, string? text = null) => new(originalUrl, status, current, text);
+        WebSourceResult Result(WebFetchOutcome status, string? text = null, string? title = null, bool profile = false) => new(originalUrl, status, current, text) { PageTitle = title, IsProfile = profile };
         try
         {
             if (!Uri.TryCreate(originalUrl, UriKind.Absolute, out current)) return Result(WebFetchOutcome.InvalidUrl);
@@ -66,7 +69,7 @@ public sealed class WebSourceService
                 {
                     AllowAutoRedirect = false, UseProxy = false, UseCookies = false,
                     Credentials = null, AutomaticDecompression = DecompressionMethods.None,
-                    MaxResponseHeadersLength = 32, ConnectTimeout = deadline,
+                    MaxResponseHeadersLength = 32, MaxResponseDrainSize = 0, ConnectTimeout = deadline,
                     ConnectCallback = async (context, token) =>
                     {
                         if (!string.Equals(context.DnsEndPoint.Host.Trim('[', ']').TrimEnd('.'), host, StringComparison.OrdinalIgnoreCase)
@@ -83,7 +86,9 @@ public sealed class WebSourceService
                 using var request = new HttpRequestMessage(HttpMethod.Get, current) { Version = HttpVersion.Version11, VersionPolicy = HttpVersionPolicy.RequestVersionExact };
                 request.Headers.UserAgent.ParseAdd("RadioManager/1.0");
                 request.Headers.Accept.ParseAdd("text/html, text/plain;q=0.9");
-                request.Headers.AcceptEncoding.ParseAdd("gzip, deflate, br");
+                // Many publishers serve megabytes of scripts *after* a complete article. Ask once for a bounded representation.
+                request.Headers.Range = new(0, MaximumResponseBytes - 1);
+                request.Headers.AcceptEncoding.ParseAdd("identity");
                 using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
                 if ((int)response.StatusCode is 301 or 302 or 303 or 307 or 308)
                 {
@@ -94,11 +99,21 @@ public sealed class WebSourceService
                     continue;
                 }
                 if (!response.IsSuccessStatusCode) return Result(WebFetchOutcome.HttpFailure);
-                if (response.Content.Headers.ContentLength > MaximumResponseBytes) return Result(WebFetchOutcome.TooLarge);
                 var media = response.Content.Headers.ContentType?.MediaType?.ToLowerInvariant();
                 if (media is not ("text/html" or "application/xhtml+xml" or "text/plain")) return Result(WebFetchOutcome.UnsupportedContent);
                 var codings = response.Content.Headers.ContentEncoding.ToArray();
                 if (codings.Length > 1) return Result(WebFetchOutcome.UnsupportedContent);
+                var declaredBytes = response.Content.Headers.ContentLength;
+                var identity = codings.Length == 0 || codings[0].Equals("identity", StringComparison.OrdinalIgnoreCase);
+                // A server can ignore Range. Read at most the prefix of uncompressed HTML, just as for a 206.
+                var limitPrefix = response.StatusCode == HttpStatusCode.OK && media != "text/plain" && identity && (declaredBytes is null or > MaximumResponseBytes);
+                if (!limitPrefix && declaredBytes > MaximumResponseBytes) return Result(WebFetchOutcome.TooLarge);
+                var range = response.StatusCode == HttpStatusCode.PartialContent ? response.Content.Headers.ContentRange : null;
+                if (response.StatusCode == HttpStatusCode.PartialContent && (range?.Unit != "bytes" || range.From != 0 || range.To is null
+                    || range.To >= MaximumResponseBytes || range.To >= range.Length || !identity))
+                    return Result(WebFetchOutcome.InvalidContent);
+                var partial = range is not null && range.To + 1 != range.Length;
+                if (partial && media == "text/plain") return Result(WebFetchOutcome.TooLarge);
                 await using var raw = await response.Content.ReadAsStreamAsync(ct);
                 using var bounded = new LimitedReadStream(raw);
                 using Stream decoded = codings.FirstOrDefault()?.ToLowerInvariant() switch
@@ -113,7 +128,9 @@ public sealed class WebSourceService
                 var buffer = new byte[16 * 1024];
                 while (true)
                 {
-                    var count = await decoded.ReadAsync(buffer, ct);
+                    var remaining = MaximumResponseBytes - (int)output.Length;
+                    if (limitPrefix && remaining == 0) { partial = true; break; }
+                    var count = await decoded.ReadAsync(buffer.AsMemory(0, limitPrefix ? Math.Min(buffer.Length, remaining) : buffer.Length), ct);
                     if (count == 0) break;
                     if (output.Length + count > MaximumResponseBytes) return Result(WebFetchOutcome.TooLarge);
                     output.Write(buffer, 0, count);
@@ -121,22 +138,77 @@ public sealed class WebSourceService
                 ct.ThrowIfCancellationRequested();
                 var charset = response.Content.Headers.ContentType?.CharSet?.Trim('"');
                 var encoding = string.IsNullOrEmpty(charset) ? new UTF8Encoding(false, true) : Encoding.GetEncoding(charset, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
-                var source = encoding.GetString(output.GetBuffer(), 0, (int)output.Length);
+                if (range is not null && range.To + 1 != output.Length) return Result(WebFetchOutcome.InvalidContent);
+                var bytes = output.GetBuffer(); var length = (int)output.Length;
+                // A byte range may end inside the final code point. Never relax validation of earlier bytes.
+                var source = partial ? string.Create(encoding.GetDecoder().GetCharCount(bytes, 0, length, false), encoding,
+                    (chars, enc) => enc.GetDecoder().GetChars(bytes.AsSpan(0, length), chars, flush: false)) : encoding.GetString(bytes, 0, length);
                 string text;
+                string? title = null;
+                var profile = false;
                 if (media == "text/plain") text = source.Trim();
                 else
                 {
                     // No browsing context, script engine or resource loader is attached.
-                    using var document = await new HtmlParser().ParseDocumentAsync(source, ct);
-                    foreach (var node in document.QuerySelectorAll("script,style,noscript,nav,footer,header,form,iframe,svg,template")) node.Remove();
-                    var article = document.QuerySelector("article") ?? document.QuerySelector("main") ?? document.Body;
+                    // For a partial response only publish an explicitly closed article, not one the parser closed at EOF.
+                    var open = new Stack<IElement>(); var closed = new HashSet<IElement>();
+                    var parser = partial ? new HtmlParser(new HtmlParserOptions {
+                        OnCreated = (e, _) => { if (e.LocalName == "article") open.Push(e); },
+                        OnToken = (t, _) => { if (t.Type == HtmlTokenType.EndTag && t.Name == "article" && open.TryPop(out var e)) closed.Add(e); }
+                    }) : new HtmlParser();
+                    using var document = await parser.ParseDocumentAsync(source, ct);
+                    foreach (var node in document.QuerySelectorAll("script,style,noscript,nav,footer,aside,form,button,dialog,[role=button],[role=dialog],iframe,svg,template,[hidden],[aria-hidden=true]")) node.Remove();
+                    var story = partial ? document.QuerySelectorAll("article").FirstOrDefault(closed.Contains) : document.QuerySelector("article");
+                    if (story is null && Regex.IsMatch(document.Title?.Trim() ?? "",
+                        @"^(?:just a moment[.!…]*|access denied|403 forbidden|404 not found|robot check|attention required! \| cloudflare)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                        return Result(WebFetchOutcome.InvalidContent);
+                    var article = story ?? document.QuerySelector("main,[role=main]") ?? document.Body;
                     if (article is null) return Result(WebFetchOutcome.InvalidContent);
-                    foreach (var br in article.QuerySelectorAll("br")) br.TextContent = "\n";
-                    foreach (var block in article.QuerySelectorAll("p,h1,h2,h3,h4,li,blockquote,div,section")) block.AppendChild(document.CreateTextNode("\n"));
-                    text = string.Join("\n", article.TextContent.Split('\n').Select(line => Regex.Replace(line, @"\s+", " ", RegexOptions.NonBacktracking).Trim()).Where(line => line.Length > 0));
+                    string? Meta(string selector) => (document.Head?.QuerySelector(selector) ?? document.Body?.QuerySelector(":scope > " + selector))?.GetAttribute("content")?.Trim() is { Length: > 0 } value ? value : null;
+                    // A publisher often puts the headline inside an article header, or only in the link preview.
+                    var previewTitle = Meta("meta[property='og:title']") ?? Meta("meta[name='twitter:title']");
+                    var heading = article.QuerySelector("h1")?.TextContent.Trim();
+                    if (string.IsNullOrWhiteSpace(heading)) heading = null;
+                    title = (article == document.Body ? previewTitle ?? heading : heading ?? previewTitle) ?? document.Title;
+                    title = string.IsNullOrWhiteSpace(title) ? null : Clean(title);
+                    // Some publishers put the story's heading immediately before the article. Drop tab branding only when the page confirms the shorter title.
+                    if (title?.Split([" | ", " – ", " - "], 2, StringSplitOptions.None) is [var shortTitle, _]
+                        && document.QuerySelectorAll("h1").Any(h => Clean(h.TextContent) == shortTitle)) title = shortTitle;
+                    var deck = Meta("meta[property='og:description']") ?? Meta("meta[name='twitter:description']") ?? Meta("meta[name='description']");
+                    var kind = Meta("meta[property='og:type']");
+                    profile = string.Equals(kind, "profile", StringComparison.OrdinalIgnoreCase);
+                    var previewOnly = profile || partial && story is null;
+                    if (previewOnly)
+                    {
+                        if (previewTitle is null || deck is null || !profile && !string.Equals(kind, "article", StringComparison.OrdinalIgnoreCase))
+                            return Result(partial ? WebFetchOutcome.TooLarge : WebFetchOutcome.InvalidContent);
+                        title = Regex.Replace(previewTitle, @"\s+", " ");
+                        // Public profile descriptions often put contact/handle blocks after the introductory paragraph.
+                        if (profile) deck = Regex.Split(deck, @"\r?\n\s*\r?\n", RegexOptions.CultureInvariant)[0];
+                        text = Regex.Replace(deck.Trim(), @"\s+", " ");
+                        if (text.Any(char.IsLetterOrDigit) && !text.Contains('\0')) return Result(WebFetchOutcome.Success, title + "\n" + text, title, profile);
+                        return Result(WebFetchOutcome.InvalidContent);
+                    }
+                    if (deck is not null) deck = Regex.Replace(deck, @"\s+", " ");
+                    if (story is null) foreach (var node in article.QuerySelectorAll("header")) node.Remove();
+                    var body = article.QuerySelector("[itemprop=articleBody]") ?? article;
+                    foreach (var br in body.QuerySelectorAll("br")) br.TextContent = "\n";
+                    static string Clean(string line) => Regex.Replace(line, @"\s+", " ", RegexOptions.NonBacktracking).Trim();
+                    // Prefer paragraphs over surrounding view counters, share controls and topic menus.
+                    var lines = body.QuerySelectorAll("p,blockquote").Where(n => n.QuerySelector("p,blockquote") is null)
+                        .Select(n => Clean(n.TextContent)).Where(p => p.Length > 0 && p != title).ToArray();
+                    if (lines.Length == 0)
+                    {
+                        foreach (var block in body.QuerySelectorAll("h1,h2,h3,h4,li,div,section")) block.AppendChild(document.CreateTextNode("\n"));
+                        lines = body.TextContent.Split('\n').Select(Clean).Where(p => p.Length > 0 && p != title).ToArray();
+                    }
+                    // Inside a real article prefer the author's paragraphs to generic site descriptions or teasers.
+                    var includeDeck = deck is not null && (lines.Length == 0 || story is null && !deck.EndsWith('…') && !deck.EndsWith("...", StringComparison.Ordinal));
+                    text = string.Join("\n", (includeDeck ? lines.Prepend(deck!) : lines).Where(p => p != title).Distinct(StringComparer.Ordinal));
+                    if (text.Length != 0 && title is not null) text = title + "\n" + text;
                 }
                 ct.ThrowIfCancellationRequested();
-                return string.IsNullOrWhiteSpace(text) || text.Contains('\0') ? Result(WebFetchOutcome.InvalidContent) : Result(WebFetchOutcome.Success, text);
+                return string.IsNullOrWhiteSpace(text) || text.Contains('\0') ? Result(WebFetchOutcome.InvalidContent) : Result(WebFetchOutcome.Success, text, title);
             }
         }
         catch (OperationCanceledException) { return Result(cancellationToken.IsCancellationRequested ? WebFetchOutcome.Cancelled : WebFetchOutcome.Timeout); }

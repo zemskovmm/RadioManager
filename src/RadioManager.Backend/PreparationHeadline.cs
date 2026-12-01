@@ -4,7 +4,7 @@ namespace RadioManager.Backend;
 
 internal static class PreparationHeadline
 {
-    private const string Labels = @"^(?:unconfirmed(?: lead| submitted note)?|headline|verification|final location|inbox|review|duplicates|parsing errors|raw input|ai processing|attachment|attached file|original (?:image|voice))\s*(?:[:：]|[.!?]*$)";
+    private const string Labels = @"^(?:unconfirmed(?: lead| submitted note| title| headline)?|headline|verification|final location|inbox|review|duplicates|parsing errors|raw input|ai processing|attachment|attached file|original (?:image|voice))\s*(?:[:：]|[.!?]*$)";
     private const string Boilerplate = @"^(?:fyi|heads up|see (?:attached|link)|untitled|no title|image|photo|voice (?:message|note)|video|file)[:.!?]*$";
     // Only metadata after an already complete claim: retain e.g. “according to @reporter”.
     private const string TrailingMetadata = @"(?<=[.!?][""”’]?)(?: +(?:https?://\S+|@[A-Za-z0-9_]+))+$";

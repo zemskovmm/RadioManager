@@ -9,7 +9,7 @@ public sealed partial class CloudTelegramRuntime
     private static readonly TimeSpan ShortPacingWindow = TimeSpan.FromSeconds(3);
     private string PacingKey => "telegram-pacing:" + BotId;
     private string SendSignalPrefix => "signal:telegram:" + SendPrefix;
-    private sealed record Dispatch(CloudTelegramDelivery Row, string Text, long ReplyTo, string? ReviewToken = null);
+    private sealed record Dispatch(CloudTelegramDelivery Row, string Text, long ReplyTo);
 
     public Task ReconcileAsync(CancellationToken ct = default) => CloudTelegramRecovery.ReconcileAsync(workspace, ct);
 
@@ -61,7 +61,7 @@ public sealed partial class CloudTelegramRuntime
                     return null;
                 }
 
-                string text; long replyTo; string? reviewToken = null; CloudTelegramDelivery? receipt = null;
+                string text; long replyTo; CloudTelegramDelivery? receipt = null;
                 switch (row.Kind)
                 {
                     case "accepted":
@@ -81,7 +81,6 @@ public sealed partial class CloudTelegramRuntime
                         var completion = ready.Completion;
                         text = TelegramSubmission.Ready(completion.Title, completion.FinalFolder.ToString(), completion.TopicId, options.PublicOrigin);
                         replyTo = ready.Origin.MessageId;
-                        if (completion.FinalFolder == SystemFolder.Review) reviewToken = completion.ReviewToken;
                         break;
                     default:
                         return await StopAsync("Rejected", "obsolete-delivery");
@@ -100,12 +99,13 @@ public sealed partial class CloudTelegramRuntime
                 if (receipt?.State is "Pending" or "Sending" ||
                     pace is not null && (pace.NotBeforeUtc > tx.UtcNowLowerBound || pace.Owner is not null && pace.LeaseUntilUtc > tx.UtcNowLowerBound))
                 { await CloudTelegramRecovery.SignalSendAsync(tx, row, pace, token, receipt); return null; }
-                var owned = row with { State = "Sending", Owner = Guid.NewGuid().ToString("N"), LeaseUntilUtc = tx.UtcNow.AddMinutes(2), RetryAtUtc = null };
+                // Retire any previously queued token before this plain send can acquire a response binding.
+                var owned = row with { State = "Sending", Token = null, Owner = Guid.NewGuid().ToString("N"), LeaseUntilUtc = tx.UtcNow.AddMinutes(2), RetryAtUtc = null };
                 tx.Set(key, owned);
                 pace = new(tx.UtcNow.AddSeconds(1), owned.Owner, owned.LeaseUntilUtc); tx.Set(PacingKey, pace);
                 await CloudTelegramRecovery.SignalSendAsync(tx, owned, pace, token);
                 await CloudTelegramRecovery.SignalReceiptReadyAsync(tx, owned, pace, token);
-                return new Dispatch(owned, text, replyTo, reviewToken);
+                return new Dispatch(owned, text, replyTo);
             }, ct);
             if (claimed is not null) return claimed;
         }
@@ -128,7 +128,7 @@ public sealed partial class CloudTelegramRuntime
             var authorized = await access.IsCurrentAsync(claimed.SenderId, claimed.InternalUser, ct);
             // Do not start a send that cannot finish within its existing 40s call/20s settlement budget.
             if (authorized && (active.LeaseUntilUtc is not DateTime deadline || deadline <= live.UtcNow.AddSeconds(60))) return;
-            var result = authorized ? await api.Send(claimed.ChatId, dispatch.Text, ct, dispatch.ReviewToken, replyTo: dispatch.ReplyTo)
+            var result = authorized ? await api.Send(claimed.ChatId, dispatch.Text, ct, replyTo: dispatch.ReplyTo)
                 : new CloudTelegramSendResult("Denied", "sender-no-longer-authorized");
             using var persist = new CancellationTokenSource(TimeSpan.FromSeconds(20));
             await workspace.MutateAsync(async (tx, token) =>

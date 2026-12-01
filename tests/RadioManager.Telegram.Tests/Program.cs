@@ -338,7 +338,7 @@ try
             var expected = $"<b>*Plain title*</b>\nFinal location: {folder}\nOpen lead: https://console.example.test/?topic={id:D}";
             var thread = Thread(sourceMessage);
             Check(thread is [var accepted, var ready] && TelegramTestMessages.IsReceipt(accepted) && TelegramTestMessages.IsThreadedPlain(ready) &&
-                ready.GetProperty("text").GetString() == expected && ready.TryGetProperty("reply_markup", out _) == (folder == "Review"),
+                ready.GetProperty("text").GetString() == expected && !ready.TryGetProperty("reply_markup", out _),
                 folder + " sends acceptance first, then immutable headline/folder and exact Topic link to the same original");
             Check(await Receipt(sourceMessage, $"TopicId='{id}' AND State='Sent' AND ResponseMessageId>0 AND ResponseChatId=-100") == 1 &&
                 await Delivery(id, "d.State='Sent' AND d.ResponseMessageId>0 AND d.ResponseChatId=-100") == 1 &&
@@ -354,6 +354,13 @@ try
         }
         var sentBefore = server.SendCalls; await Drain(ownerId);
         Check(server.SendCalls == sentBefore, "repeated outbox discovery sends neither phase again");
+        var awaitingDecision = (await topics.GetAsync(reviewTopic.Id))!;
+        Check(await Number($"SELECT COUNT(*) FROM ProcessingCompletions e JOIN TelegramReviewContexts r ON r.AttemptId=e.AttemptId WHERE e.TopicId='{reviewTopic.Id}'") == 0 &&
+            awaitingDecision.Location.Folder == SystemFolder.Review, "fresh Review completion has no callback context and remains in Review without any sender action");
+        await new CompositionService(mysql).MoveToFolderAsync(awaitingDecision.Id, awaitingDecision.Revision, SystemFolder.Inbox);
+        await Drain(ownerId);
+        Check((await topics.GetAsync(reviewTopic.Id))?.Location.Folder == SystemFolder.Inbox && Thread(202).Length == 2,
+            "Web's editorial accept operation moves the same Review Topic without a third reply");
         var corrected = (await topics.GetAsync(failed.Id))!;
         await processing.RegenerateAsync(corrected.Id, corrected.Revision);
         await Complete((await topics.GetAsync(failed.Id))!);
