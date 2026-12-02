@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const {chromium} = require('../../.local/browser-tools/node_modules/playwright');
+const {dragTopic, ids: cardIds, row, waitOrder} = require('./topic-order.cjs');
 const fixturePath = process.argv[2], f = JSON.parse(fs.readFileSync(fixturePath));
 const passed = [];
 function check(value, label) { if (!value) throw new Error(label); }
@@ -66,6 +67,7 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     check(await page.locator('#topic-title').inputValue() === 'Cloud editable item' &&
       await page.locator('.location-header h1').innerText() === 'Inbox', 'approved callback selects exactly that lead in Inbox');
     await signal('assert-opened');
+    check(await page.getByRole('button', {name: /^Reorder /}).count() === 3, 'all three Inbox cards offer drag grips');
     passed.push('Generated lead link: anonymous challenge, denied identity, approved callback and exact hydrated Inbox selection, no stored change');
 
     const regenerate = page.locator('.editor-heading').getByRole('button', {name: 'Regenerate lead text and title', exact: true});
@@ -145,9 +147,31 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     passed.push('Independent semantic-only archive result and textual search during embedding outage');
 
     await location('Inbox'); await select(f.topic, 'Cloud editable item');
+    const inbox = await ids();
+    check(inbox.length === 3, 'three distinct stories in Inbox');
+    const keyboardGrip = row(page, inbox[1]).getByRole('button', {name: /^Reorder /});
+    await keyboardGrip.press('ArrowUp'); await waitOrder(page, [inbox[1], inbox[0], inbox[2]]);
+    check(await keyboardGrip.evaluate(button => button === document.activeElement), 'keyboard reordering keeps focus on the moved grip');
+    await page.keyboard.press('ArrowDown'); await waitOrder(page, inbox);
+    const arranged = [inbox[2], inbox[0], inbox[1]];
+    const other = await context.newPage();
+    try {
+      await other.goto(leadUrl); await other.locator('.topic-card.selected').waitFor();
+      await dragTopic(page, inbox[2], inbox[0], false, true);
+      check((await ids()).join() === inbox.join() && await linkedCard.count() === 1, 'cancelling the drag leaves order and selection alone');
+      await dragTopic(page, inbox[2], inbox[0], false);
+      await waitOrder(page, arranged); await page.getByText('Order saved.', {exact: true}).waitFor();
+      check(await linkedCard.count() === 1, 'dragging across two Inbox cards preserves the open editor');
+      await dragTopic(other, inbox[0], inbox[1], true);
+      await other.getByRole('status').filter({hasText: /Inbox changed elsewhere/}).waitFor();
+      await other.reload(); await waitOrder(other, arranged);
+      check((await cardIds(other)).join() === arranged.join(), 'a fresh circuit sees the shared order; a stale drag could not overwrite it');
+    } finally { await other.close(); }
+    passed.push('Inbox drag across multiple cards, cancellation, retained selection, stale-session refusal and shared order after reload');
     await page.locator('#topic-title').fill(f.savedTitle);
     await page.locator('#final-content').fill(f.savedContent);
     check(await page.getByRole('button', {name: 'Review', exact: true}).isDisabled(), 'unsaved draft protects navigation');
+    check(await row(page, f.topic).getByRole('button', {name: /^Reorder /}).isDisabled(), 'unsaved draft disables Inbox reordering');
     await page.getByRole('button', {name: 'Save', exact: true}).click();
     await page.getByText('Saved. Manual edits do not start AI processing.', {exact: true}).waitFor();
     await signal('assert-saved');
@@ -181,17 +205,71 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     await page.getByText('Action completed. The view has been refreshed.', {exact: true}).waitFor();
     await page.waitForFunction(() => document.querySelector('.location-header h1')?.textContent === 'Current episode');
     check((await ids()).join(',') === [f.running, f.topic].join(','), 'add to current appends the existing Topic identity');
-    await page.getByRole('button', {name: 'Move Other presenter title up', exact: true}).click();
+    check(await page.getByRole('button', {name: /^Move .* (up|down)$/}).count() === 0 && await page.getByText('Remove to Inbox', {exact: true}).count() === 0, 'episode cards have no old reorder arrows or footer button');
+    const notes = page.locator('#final-content');
+    const lateDraft = (await notes.inputValue()) + '\nLast-minute presenter note.';
+    // Both events leave the browser before Blazor can render the busy state.
+    const typeAtDrop = draft => page.evaluate(text => document.addEventListener('pointerup', () => {
+      const field = document.querySelector('#final-content');
+      if (field.disabled) throw new Error('draft race requires an editable field');
+      field.value = text;
+      field.dispatchEvent(new Event('input', {bubbles: true}));
+    }, {once: true}), draft);
+    await typeAtDrop(lateDraft);
+    await dragTopic(page, f.topic, f.running, false);
     await page.getByText('Order saved.', {exact: true}).waitFor();
+    check(await notes.inputValue() === lateDraft && await page.getByRole('button', {name: 'Save', exact: true}).isEnabled(), 'episode drop keeps notes typed before the busy render as an unsaved draft');
     await signal('assert-order');
+    await page.getByRole('button', {name: 'Save', exact: true}).click();
+    await page.getByText('Saved. Manual edits do not start AI processing.', {exact: true}).waitFor();
     await page.getByRole('button', {name: 'Refresh', exact: true}).click();
+    await select(f.topic, 'Other presenter title');
+    check(await notes.inputValue() === lateDraft, 'the draft can be saved using the revision after the reorder');
     check((await ids()).join(',') === [f.topic, f.running].join(','), 'Cloud episode ordering survives refresh');
     await page.locator('#episode-date').fill('2026-11-12');
     await page.locator('#episode-theme').fill('Cloud browser programme');
+    await page.getByRole('button', {name: 'Discard changes', exact: true}).waitFor();
+    check(await row(page, f.running).getByRole('button', {name: /^Reorder /}).isDisabled() &&
+      await row(page, f.topic).getByRole('button', {name: /^Return .* to Inbox$/}).isDisabled(), 'an unsaved episode draft blocks drag and return');
     await page.getByLabel('Episode aired').check();
     await page.getByRole('button', {name: 'Save episode', exact: true}).click();
     await page.getByText('Episode aired. A new current episode is ready.', {exact: true}).waitFor();
     check(await page.getByText('Virtual empty episode', {exact: true}).count() === 1 && (await ids()).length === 0, 'airing immediately rolls to virtual empty successor');
+    await page.getByRole('button', {name: 'Generate report for aired episode', exact: true}).click();
+    const includeHeadline = page.getByRole('button', {name: 'Use reviewed summary and headline', exact: true});
+    await includeHeadline.waitFor();
+    const summaryReview = page.getByLabel('Summary to review', {exact: true});
+    check(await summaryReview.inputValue() === 'Cloud running order item\nCurrent programme notes.' &&
+      await page.getByRole('button', {name: 'Copy report', exact: true}).count() === 0, 'the full legacy summary must be reviewed before its headline can enter copyable text');
+    await page.getByRole('button', {name: 'Use reviewed summary only', exact: true}).click();
+    const summaryOnly = page.getByLabel('Report text', {exact: true}); await summaryOnly.waitFor();
+    check((await summaryOnly.inputValue()).includes('Current programme notes.') && !(await summaryOnly.inputValue()).includes('Cloud running order item'), 'omitting the older headline keeps its summary');
+    await page.getByRole('button', {name: 'Close report', exact: true}).click();
+    await page.getByRole('button', {name: 'Generate news report', exact: true}).click();
+    await includeHeadline.click();
+    const report = page.getByLabel('Report text', {exact: true}); await report.waitFor();
+    const recap = await report.inputValue();
+    check(recap.includes('Other presenter durable note.') && recap.includes('Cloud running order item\nCurrent programme notes.') &&
+      recap.indexOf('Cloud running order item') === recap.lastIndexOf('Cloud running order item') &&
+      recap.indexOf('Other presenter title') < recap.indexOf('Cloud running order item') && !recap.includes('Cloud original') && !recap.includes('Archived astronomy bulletin.'),
+      'rollover shortcut generates only the just-aired stories from the current Storage snapshot');
+    await page.screenshot({path: path.join(f.evidence, 'episode-news-report.png'), fullPage: true});
+    await page.getByRole('button', {name: 'Close report', exact: true}).click();
+    await page.getByRole('button', {name: /01 Nov 2026/}).click();
+    await page.getByRole('button', {name: 'Generate news report', exact: true}).click();
+    await summaryReview.waitFor();
+    check(await summaryReview.inputValue() === 'Archived astronomy bulletin.' && await report.count() === 0 &&
+      await page.getByRole('button', {name: 'Copy report', exact: true}).count() === 0, 'changed private provenance requires review of the actual summary before there is a report to copy');
+    await page.getByRole('button', {name: 'Cancel report', exact: true}).click();
+    await summaryReview.waitFor({state: 'hidden'});
+    check(await report.count() === 0, 'cancelling summary review leaves no listener report');
+    await page.getByRole('button', {name: 'Generate news report', exact: true}).click();
+    await page.getByRole('button', {name: 'Use reviewed summary only', exact: true}).click();
+    await report.waitFor();
+    check((await report.inputValue()).includes('Archived astronomy bulletin.') && !(await report.inputValue()).includes('Archive cloud item') &&
+      !(await report.inputValue()).includes('Call the producer'), 'summary-only decision includes no old or new headline');
+    await page.getByRole('button', {name: 'Close report', exact: true}).click();
+    passed.push('A changed private headline requires review of the current listener summary before copying');
     await page.getByRole('button', {name: /12 Nov 2026/}).click();
     await page.waitForFunction(id => document.querySelector(`.topic-card[data-topic-id="${id}"]`) !== null && document.querySelector('.feed')?.getAttribute('aria-busy') === 'false', f.topic);
     check((await ids()).join(',') === [f.topic, f.running].join(',') && await page.getByLabel('Episode aired').isChecked(), 'aired historical identity preserves running order');
@@ -201,9 +279,29 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     check(await page.locator('#topic-title').inputValue() === 'Other presenter title' && (await page.locator('.topic-meta').innerText()).includes('12 Nov 2026') &&
       (await ids()).join(',') === [f.topic, f.running].join(','), 'same generated link resolves renamed Topic in its current historical location');
     passed.push('Same generated link selects the renamed Topic after Inbox-to-historical move');
-    await page.getByRole('button', {name: 'Remove Other presenter title to Inbox', exact: true}).click();
+    passed.push('Airing shortcut opens a copyable, ordered news report for the correct episode');
+    await select(f.running, 'Cloud running order item');
+    const episodeCard = row(page, f.topic);
+    const doc = await episodeCard.locator('.card-heading svg').boundingBox();
+    const ret = episodeCard.getByRole('button', {name: 'Return Other presenter title to Inbox', exact: true});
+    const button = await ret.boundingBox(), card = await episodeCard.locator('.topic-card').boundingBox();
+    check(button.y >= doc.y + doc.height && Math.abs(button.x + button.width / 2 - doc.x - doc.width / 2) <= 1 && button.x > card.x + 0.75 * card.width && button.y + button.height <= card.y + card.height, 'return control sits directly below the document icon inside the card at the right');
+    await page.screenshot({path: path.join(f.evidence, 'episode-cards.png')});
+    await signal('edit-running');
+    await typeAtDrop('My as-yet unsaved notes.');
+    await dragTopic(page, f.running, f.topic, false);
+    await page.getByText('Order saved. The open topic changed elsewhere. Refresh before saving edits.', {exact: true}).waitFor();
+    check((await ids()).join(',') === [f.running, f.topic].join(','), 'historical drag reorders even when the open story was edited elsewhere');
+    await page.getByRole('button', {name: 'Save', exact: true}).click();
+    await page.getByText(/^This topic changed elsewhere\. Your unsaved text/).waitFor();
+    check(await notes.inputValue() === 'My as-yet unsaved notes.', 'a drop must not rebase a stale draft over a concurrent editorial save');
+    await page.getByRole('button', {name: 'Discard changes', exact: true}).click();
+    await page.getByRole('button', {name: 'Refresh', exact: true}).click(); await select(f.running, 'Cloud running order item');
+    check(await notes.inputValue() === 'Updated by another presenter.', 'the concurrent edit survives the reorder and stale Save');
+    passed.push('Episode drops preserve in-flight typing without saving it or overwriting another presenter’s edit');
+    await ret.click();
     await page.getByText('Topic moved to Inbox.', {exact: true}).waitFor();
-    check((await ids()).join(',') === f.running, 'historical removal does not copy or retain the moved Topic');
+    check((await ids()).join(',') === f.running && await page.locator('#topic-title').inputValue() === 'Cloud running order item', 'returning an unselected card leaves the other Topic open');
     await location('Inbox'); await select(f.topic, 'Other presenter title');
     await signal('assert-final');
     passed.push('Current append/reorder, dated airing/virtual rollover and historical-to-Inbox movement persist with one identity');

@@ -11,7 +11,7 @@ internal enum Regeneration { None, TextOnly, TextAndTitle }
 public sealed record ProcessingAttempt(Guid TopicId, Guid AttemptId);
 public sealed record ProcessingDiagnostics(Guid TopicId, Guid? AttemptId, long AttemptNumber, DateTime? LeaseUntilUtc,
     DateTime? RetryAtUtc, long FailureCount, ProcessingStage Stage, ProcessingError? Error, DateTime UpdatedAtUtc);
-public sealed record PreparationResult(string FinalContent, string? GeneratedTitle, PreparationDisposition Disposition);
+public sealed record PreparationResult(string FinalContent, string? GeneratedTitle, PreparationDisposition Disposition, bool PublicHeadline = false);
 public sealed class ProcessingOwnershipException() : Exception("The processing attempt is expired, cancelled or no longer current.");
 
 // These primitives do not dispatch jobs or perform inference. The durable runner owns discovery and invocation.
@@ -93,6 +93,8 @@ public sealed partial class ProcessingService(string connectionString) : IProces
             await CompositionService.ApplyMovement(c, tx, topic, folder, null, ct);
             await Execute(c, tx, "UPDATE Topics SET FinalContent=@final,Title=CASE WHEN Title IS NULL OR CHAR_LENGTH(Title)=0 THEN @title ELSE Title END WHERE Id=@id", ct,
                 ("final", result.FinalContent), ("title", result.GeneratedTitle), ("id", attempt.TopicId.ToString()));
+            if (string.IsNullOrEmpty(topic.Title) && ReportHeadline.For(topic.Id, result.GeneratedTitle, result.PublicHeadline && !TextPreparationService.IsSubmissionOnly(result.FinalContent)) is { } headline)
+                await headline.SaveAsync(c, tx, ct);
             await Execute(c, tx, "UPDATE ProcessingWork SET Stage='Completed',UpdatedAt=UTC_TIMESTAMP(6) WHERE TopicId=@id", ct, ("id", attempt.TopicId.ToString()));
             published = (await TopicService.ReadTopic(c, tx, attempt.TopicId, ct))!;
             await CaptureCompletion(c, tx, attempt, published, folder, ct);

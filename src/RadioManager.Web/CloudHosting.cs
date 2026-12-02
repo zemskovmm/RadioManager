@@ -42,6 +42,7 @@ internal static class CloudHosting
         services.AddScoped<ITopicService>(sp => new CloudTopicService(sp.GetRequiredService<AzureWorkspace>()));
         services.AddScoped<IEpisodeService>(sp => new CloudEpisodeService(sp.GetRequiredService<AzureWorkspace>()));
         services.AddScoped<ICompositionService>(sp => new CloudCompositionService(sp.GetRequiredService<AzureWorkspace>()));
+        services.AddScoped<INewsReportService, CloudNewsReportService>();
         services.AddScoped<IProcessingService>(sp => new CloudProcessingService(sp.GetRequiredService<AzureWorkspace>()));
         if (CloudVectorServices.ReadConfiguration(name => builder.Configuration[name]) is { } embeddingSettings)
         {

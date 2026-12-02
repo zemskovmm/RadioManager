@@ -41,6 +41,8 @@ public sealed class CloudTopicService(AzureWorkspace workspace) : ITopicService
             var topic = new Topic(id, request.OriginalContent, request.Title, request.FinalContent, request.Source, sourceId, 1,
                 new(SystemFolder.RawInput, null, null), files.OrderBy(x => x.Id.ToString("D"), StringComparer.Ordinal).ToArray());
             CloudRecords.SetTopic(tx, topic);
+            if (ReportHeadline.For(id, request.Title, !TextPreparationService.IsSubmissionOnly(request.FinalContent)) is { } headline)
+                headline.Save(tx);
             if (sourceKey is not null) tx.Set(sourceKey, new CloudSourceRecord(sourceId!, id));
             if (topic.FinalContent.Length == 0) CloudRecords.Signal(tx, "prepare", id.ToString("D"));
             // Never remove uploaded immutable bytes after a failed/uncertain commit.
@@ -70,6 +72,8 @@ public sealed class CloudTopicService(AzureWorkspace workspace) : ITopicService
             if (topic.Revision != edit.ExpectedRevision) throw new EditorialConflictException();
             var saved = topic with { OriginalContent = edit.OriginalContent, Title = edit.Title, FinalContent = edit.FinalContent, Revision = checked(topic.Revision + 1) };
             CloudRecords.SetTopic(tx, saved);
+            var previous = await tx.GetAsync<ReportHeadline>(ReportHeadline.Key(id), ct);
+            ReportHeadline.FromEdit(topic, edit, previous)?.Save(tx);
             // Saving is editorial only: no work signal, location change or duplicate reassessment.
             return saved;
         }, cancellationToken);

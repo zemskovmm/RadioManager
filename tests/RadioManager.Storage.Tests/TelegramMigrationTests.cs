@@ -383,7 +383,8 @@ public static class TelegramMigrationTests
             await Sql("ALTER TABLE TelegramOrigins DROP COLUMN ExtraField");
             await Sql(Migration(15));
             await RejectSchema("Source submission receipt schema and migration history disagree.", "interrupted 015 DDL without recorded history is refused even when empty");
-            await SchemaMigrator.ApplyAsync(settings.ConnectionString);
+            // Finish the exact 015 predecessor before qualifying the next additive migration below.
+            await Sql("INSERT INTO SchemaVersions VALUES (15,@hash)", ("hash", CloudTelegramRecords.Hash(Migration(15))));
             await Sql("ALTER TABLE TelegramSubmissionReceipts ADD ExtraField INT NULL");
             await RejectSchema("Source column schema differs from the supported migrations.", "015 receipt columns are checked, not treated as optional");
             await Sql("ALTER TABLE TelegramSubmissionReceipts DROP COLUMN ExtraField");
@@ -414,6 +415,8 @@ public static class TelegramMigrationTests
             check(currentPlan.Report.CutoverAllowed && current.Gaps.Count == 0 && currentPlan.Report.SourceRows["SchemaVersions"] == 15 &&
                 currentPlan.Report.SourceRows["TelegramSubmissionReceipts"] == 4, "populated 015 accounts for each real SQL receipt");
             var currentTarget = await Empty(); await currentPlan.ImportIntoEmptyAsync(currentTarget);
+            check(await new CloudNewsReportService(currentTarget).GetWordingAsync() == NewsReportWording.Default,
+                "pre-wording workspace opens with the listener thank-you defaults");
             var imported = await currentTarget.ReadAsync();
             var importedTopics = new CloudTopicService(currentTarget);
             var (addressedTopic, addressing) = await importedTopics.GetForPreparationAsync(pendingTopic);
@@ -484,6 +487,47 @@ public static class TelegramMigrationTests
             check(await (await currentTarget.ReadAsync()).GetAsync<CloudTelegramUpdate>($"telegram-update:900:{forgedReview:D20}") is { Outcome: "review-invalid" } &&
                 (await importedTopics.GetAsync(pendingTopic))?.Location.Folder == SystemFolder.Review && currentTransport.Bodies.Count == 4,
                 "the formerly queued legacy token cannot authorize the new plain message even with its actual Telegram response identity");
+
+            await Sql(Migration(16));
+            await RejectSchema("Source news report wording schema and migration history disagree.", "interrupted wording DDL is not an exact predecessor");
+            await Sql("INSERT INTO SchemaVersions VALUES (16,@hash)", ("hash", CloudTelegramRecords.Hash(Migration(16))));
+            await using (var preHeadlines = await CloudMigration.PrepareAsync(settings.ConnectionString, root, new CloudTelegramMigration()))
+                check(preHeadlines.Report.CutoverAllowed && !preHeadlines.Report.SourceRows.ContainsKey("ReportHeadlines"), "wording-only predecessor imports without fabricating headline provenance");
+            await Sql(Migration(18));
+            await RejectSchema("Source report headline schema and migration history disagree.", "interrupted headline decision DDL is not an exact predecessor");
+            await SchemaMigrator.ApplyAsync(settings.ConnectionString);
+            var sqlReports = new SqlNewsReportService(settings.ConnectionString);
+            var defaults = await sqlReports.GetWordingAsync();
+            var wording = await sqlReports.SaveWordingAsync(defaults with { Opening = "Спасибо, слушатели!\nHere is the news.", Closing = "" });
+            var reportTopics = new TopicService(settings.ConnectionString, new ManagedAttachmentStore(root));
+            var reportEpisodes = new EpisodeService(settings.ConnectionString);
+            var reportEpisode = await reportEpisodes.SaveVirtualCurrentAsync(await reportEpisodes.GetCurrentAsync(), new DateOnly(2032, 5, 6), "Report fixture", true);
+            var privateLead = (await reportTopics.CreateAsync(new("Private callback, @radio_test.", null, "", "Controlled source"))).Topic;
+            var preparation = new ProcessingService(settings.ConnectionString);
+            var privateAttempt = (await preparation.TryClaimAsync(privateLead.Id, TimeSpan.FromMinutes(2)))!;
+            const string privateTitle = "Call the producer on 555 0142 before air";
+            privateLead = await preparation.PublishAsync(privateAttempt, new("Unconfirmed submitted note: “Private callback”. Supporting details could not be verified.", privateTitle + ".", PreparationDisposition.Inbox));
+            privateLead = await reportTopics.SaveAsync(privateLead.Id, new(privateLead.Revision, privateLead.OriginalContent, privateTitle, privateLead.FinalContent));
+            var unreviewed = privateTitle.Replace("555 0142", "555.0142") + "\nFirst public summary.";
+            privateLead = await reportTopics.SaveAsync(privateLead.Id, new(privateLead.Revision, privateLead.OriginalContent, privateLead.Title, unreviewed));
+            var publicLead = (await reportTopics.CreateAsync(new("photo", null, "", "Controlled source"))).Topic;
+            publicLead = await reportTopics.SaveAsync(publicLead.Id, new(publicLead.Revision, "photo", "Verified headline", "Second public summary."));
+            var comp = new CompositionService(settings.ConnectionString);
+            privateLead = await comp.MoveToEpisodeAsync(privateLead.Id, privateLead.Revision, reportEpisode);
+            await comp.MoveToEpisodeAsync(publicLead.Id, publicLead.Revision, (await reportEpisodes.GetAsync(reportEpisode.Id))!);
+            try { await sqlReports.GenerateAsync(reportEpisode.Id); throw new Exception("MySQL returned a reformatted callback without review."); }
+            catch (ReportHeadlineReviewException reviewNeeded) { check(reviewNeeded.SummaryForReview == unreviewed && reviewNeeded.Headline == "", "the SQL report requires review of a reformatted callback without offering its private title"); }
+            privateLead = await reportTopics.SaveAsync(privateLead.Id, new(privateLead.Revision, privateLead.OriginalContent, privateTitle, privateTitle + "\nFirst public summary."));
+            var listenerCopy = wording.Opening + "\n\nFirst public summary.\n\nVerified headline\nSecond public summary.";
+            check(await EditorialTests.UseReviewedSummary(sqlReports, reportEpisode.Id, privateLead, "First public summary.") == listenerCopy, "MySQL requires summary review, excludes private fallback titles across punctuation then body edits, and includes confirmed editorial titles");
+            await using (var withWording = await CloudMigration.PrepareAsync(settings.ConnectionString, root, new CloudTelegramMigration()))
+            {
+                check(withWording.Report.CutoverAllowed && withWording.Report.SourceRows["NewsReportWording"] == 1, "saved report wording maps to an operational workspace setting");
+                var wordingTarget = await Empty(); await withWording.ImportIntoEmptyAsync(wordingTarget);
+                var reports = new CloudNewsReportService(wordingTarget);
+                check(await reports.GetWordingAsync() == wording, "import preserves multiline opening, blank closing and wording revision");
+                check(withWording.Report.SourceRows["ReportHeadlines"] == 2 && await EditorialTests.UseReviewedSummary(reports, reportEpisode.Id, privateLead, "First public summary.") == listenerCopy, "SQL-to-Storage migration preserves both decisions and requires review again for this report");
+            }
 
             await Sql("UPDATE TelegramSubmissionReceipts SET BotId=901 WHERE MessageId=51");
             await Gap("TelegramSubmissionReceipts", "submission-receipt-origin-mismatch");

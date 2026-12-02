@@ -108,6 +108,8 @@ public sealed partial class CloudProcessingService(AzureWorkspace workspace) : I
                 FinalContent = result.FinalContent, Revision = checked(topic.Revision + 1), Location = new(folder, null, null)
             };
             CloudRecords.SetTopic(tx, published);
+            if (string.IsNullOrEmpty(topic.Title) && ReportHeadline.For(topic.Id, result.GeneratedTitle, result.PublicHeadline && !TextPreparationService.IsSubmissionOnly(result.FinalContent)) is { } headline)
+                headline.Save(tx);
             var now = tx.UtcNow;
             tx.Set(CloudRecords.ProcessingKey(attempt.TopicId), work with
             {

@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Hosting;
 
 using System.Diagnostics;
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
@@ -21,7 +22,12 @@ internal static class ConsoleTests
         var connection = new MySqlConnectionStringBuilder(adminString) { Database = db }.ConnectionString;
         await using var admin = new MySqlConnection(adminString); await admin.OpenAsync();
         await new MySqlCommand($"CREATE DATABASE `{db}` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin", admin).ExecuteNonQueryAsync();
-        const string origin = "https://localhost:7459";
+        // The signed-in browser must reach this fixture, not a simultaneous console run.
+        using var reservation = new TcpListener(IPAddress.Loopback, 0);
+        reservation.Start();
+        var port = ((IPEndPoint)reservation.LocalEndpoint).Port;
+        reservation.Stop();
+        var origin = $"https://localhost:{port}";
         var config = new Dictionary<string, string?> { ["Google__ClientId"]="controlled-client", ["Google__ClientSecret"]="controlled-secret", ["Google__ApprovedEmails__0"]="team@example.test", ["RadioManager__MySql"]=connection, ["RadioManager__Attachments"]=root, ["RadioManager__DataProtectionKeys"]=root, ["RadioManager__PublicOrigin"]=origin };
         config["RADIOMANAGER_TELEGRAM_USERS"] = "{\"42\":\"seed-presenter\"}";
         var qdrant = Environment.GetEnvironmentVariable("RADIOMANAGER_TEST_QDRANT");
@@ -89,7 +95,7 @@ internal static class ConsoleTests
                 ("unverified-member", "console-new", "new@example.test", false),
                 ("outsider", "console-outsider", "outsider@example.test", true)
             }) factory.Transport.IdentitiesByCode.Add(code, JsonSerializer.Serialize(new { sub = subject, email, email_verified = verified, name = email }));
-            factory.UseKestrel(o=>o.Listen(IPAddress.Loopback,7459,l=>l.UseHttps(cert)));
+            factory.UseKestrel(o=>o.Listen(IPAddress.Loopback,port,l=>l.UseHttps(cert)));
             using var client = factory.CreateClient(new() { BaseAddress=new Uri(origin), AllowAutoRedirect=false });
             var fixture = Path.Combine(root,"fixture.json");
             var evidence = Environment.GetEnvironmentVariable("RADIOMANAGER_UI_EVIDENCE") ?? ".local";

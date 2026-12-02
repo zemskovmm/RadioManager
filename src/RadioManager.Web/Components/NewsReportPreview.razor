@@ -1,0 +1,28 @@
+@using Microsoft.JSInterop
+@inject IJSRuntime JS
+
+<div class="report-preview">
+    <small>Episode recap · @EpisodeName</small>
+    <h2>News report</h2>
+    <p>Copy this report when you’re ready to share it. Nothing has been published.</p>
+    <div class="report-actions">
+        <button class="primary" @onclick="Copy">Copy report</button>
+        <button @onclick="OnClose">Close report</button>
+        <span role="status">@feedback</span>
+    </div>
+    <label class="sr-only" for="news-report-text">Report text</label>
+    <textarea id="news-report-text" class="final-content" readonly value="@Text"></textarea>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string Text { get; set; } = "";
+    [Parameter, EditorRequired] public string EpisodeName { get; set; } = "";
+    [Parameter] public EventCallback OnClose { get; set; }
+    private string? feedback;
+
+    private async Task Copy()
+    {
+        try { await JS.InvokeVoidAsync("navigator.clipboard.writeText", Text); feedback = "Report copied."; }
+        catch (JSException) { feedback = "Select the report text and copy it using your keyboard."; }
+    }
+}

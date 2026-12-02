@@ -32,6 +32,12 @@ public sealed class TextPreparationService : IDisposable
     private readonly ImagePreparationAgent? images;
     private readonly VoicePreparation? voice;
     private readonly INewsResearch? research;
+    private const string SubmittedNote = "Unconfirmed submitted note:";
+    private const string NoReadableSource = "Unconfirmed lead retained; supporting source content was unavailable.";
+    private const string SubmissionOnly = "Unconfirmed lead:";
+    // Historical records use these same labels. Neither the text nor its fallback headline is public evidence.
+    internal static bool IsSubmissionOnly(string text) => text.Contains(SubmittedNote, StringComparison.OrdinalIgnoreCase)
+        || text.Contains(NoReadableSource, StringComparison.OrdinalIgnoreCase) || text.Contains(SubmissionOnly, StringComparison.OrdinalIgnoreCase);
     private const string InvestigationContract = "bounded-lead-summary-v4:submitted-article-first:publisher-excerpt-fallback:3-public-pages:two-sentences:required-references:conservative-fallback-duplicates";
     public TextPreparationService(ITopicService topics, IProcessingService processing, TextSearchService search, WebSourceService web,
         PreparationModelOptions model, TextPreparationOptions? options = null, HttpClient? modelTransport = null, ImagePreparationOptions? imageCapability = null, HttpClient? imageTransport = null, VoicePreparationOptions? voiceCapability = null, HttpClient? voiceTransport = null, INewsResearch? research = null)
@@ -83,9 +89,9 @@ public sealed class TextPreparationService : IDisposable
             if (!state.Fallback && state.Articles.Count == 1 && !WebSourceService.ExtractLinks(markdown).Contains(state.Articles[0].Url))
                 markdown += "\n\n" + state.Articles[0].Url;
             if (!state.Fallback && state.UseProviderSummary)
-                markdown = "**Web research — unconfirmed lead; not independently verified**\n\n" + markdown;
+                markdown = ResearchReferences.SummaryHeading + markdown;
             if (!state.Fallback && state.ResearchMaterialUsed) markdown += ResearchReferences.Footer(state.ResearchReferences);
-            var published = await processing.PublishAsync(attempt, new(markdown, state.Title, state.Disposition), operation.Token);
+            var published = await processing.PublishAsync(attempt, new(markdown, state.Title, state.Disposition, state.PublicHeadline), operation.Token);
             return new(published, null, false);
         }
         catch (OperationCanceledException) when (ownershipFailure is not null) { ExceptionDispatchInfo.Capture(ownershipFailure).Throw(); throw; }
@@ -440,10 +446,12 @@ public sealed class TextPreparationService : IDisposable
         // A submission (including a transcription or interpretation) is never public corroboration.
         // Even a well-formed approving assessment must cite actual acquired public text.
         bool FromPage(FidelityPassage p) => p.Evidence.Any(e => s.Links.Contains(e.SourceId, StringComparer.Ordinal));
+        s.PublicHeadline = generatedTitle is not null && review.Headline.Length > 0 && review.Headline.All(p => FromPage(p) ||
+            s.UseProviderSummary && p.Evidence.Any(e => e.SourceId == "web-search"));
         if (s.Articles.Count > 0 && (!review.Article.All(FromPage) || !review.Headline.All(FromPage)))
             throw new InvalidPreparationException("submitted article support");
         if (!s.UseProviderSummary && !review.Article.All(FromPage))
-            s.Article = new("Unconfirmed lead: " + s.Article.Markdown);
+            s.Article = new(SubmissionOnly + " " + s.Article.Markdown);
         SourceFidelity.Summary(s.Article.Markdown, s.UseProviderSummary);
         if (s.Title is not null) Text(s.Title, 500);
     }
@@ -513,6 +521,7 @@ public sealed class TextPreparationService : IDisposable
     {
         s.Fallback = true;
         s.UseProviderSummary = false;
+        s.PublicHeadline = s.Articles.Count > 0;
         if (s.Articles.FirstOrDefault() is { } page)
         {
             var (title, markdown) = page.ForPublication();
@@ -529,8 +538,8 @@ public sealed class TextPreparationService : IDisposable
         var excerpt = System.Text.RegularExpressions.Regex.Replace(raw, @"[^\p{L}\p{M}\p{N}\s,'’\-]", " ");
         excerpt = System.Text.RegularExpressions.Regex.Replace(excerpt, @"\s+", " ").Trim();
         if (excerpt.Length > 240) excerpt = excerpt[..240].TrimEnd() + "…";
-        s.Article = new(excerpt.Length == 0 ? "Unconfirmed lead retained; supporting source content was unavailable."
-            : "Unconfirmed submitted note: “" + excerpt + "”. Supporting details could not be verified.");
+        s.Article = new(excerpt.Length == 0 ? NoReadableSource
+            : SubmittedNote + " “" + excerpt + "”. Supporting details could not be verified.");
         s.Title = PreparationHeadline.Fallback(s.Topic, s.SourceBodies, s.Submission);
         s.Facts = new(excerpt.Length == 0 ? "Unconfirmed lead" : excerpt, [excerpt.Length == 0 ? "Unconfirmed lead" : excerpt], [], ["Unconfirmed lead"], []);
     }
@@ -559,7 +568,7 @@ public sealed class TextPreparationService : IDisposable
         internal string? Title;
         internal NewsArticle? Article;
         internal PreparationDisposition Disposition = PreparationDisposition.Inbox;
-        internal bool Ready, Fallback, FetchIncomplete, ResearchMaterialUsed, UseProviderSummary;
+        internal bool Ready, Fallback, FetchIncomplete, ResearchMaterialUsed, UseProviderSummary, PublicHeadline;
         internal ExceptionDispatchInfo? Failure;
     }
     private sealed class InterventionException(ProcessingError error) : Exception { internal ProcessingError Error = error; }

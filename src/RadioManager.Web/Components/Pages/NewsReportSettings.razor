@@ -1,0 +1,65 @@
+@page "/settings/news-report"
+@attribute [Authorize(Policy = WebHostSetup.ApprovedPolicy)]
+@using RadioManager.Backend
+@using RadioManager.Web
+@inject INewsReportService Reports
+@inject TeamAuthentication TeamAuth
+
+<PageTitle>News report text · Radio Manager</PageTitle>
+<main class="team-access">
+    <nav aria-label="Settings navigation"><a href="/" data-enhance-nav="false">← Back to workspace</a> <span>Settings</span></nav>
+    <h1>News report text</h1>
+    <p>These words open and close every episode report. Leave either field blank to omit it.</p>
+    @if (message is not null) { <p class="team-feedback @(error ? "team-error" : "")" role="@(error ? "alert" : "status")">@message</p> }
+    @if (stored is not null)
+    {
+        <NavigationLock ConfirmExternalNavigation="@Dirty" />
+        <form class="team-panel team-grant" @onsubmit="Save" @onsubmit:preventDefault>
+            <label for="report-opening">Opening text</label>
+            <textarea id="report-opening" rows="4" maxlength="@NewsReportWording.MaxLength" disabled="@busy" @bind="opening" @bind:event="oninput"></textarea>
+            <label for="report-closing">Closing text</label>
+            <textarea id="report-closing" rows="4" maxlength="@NewsReportWording.MaxLength" disabled="@busy" @bind="closing" @bind:event="oninput"></textarea>
+            <button type="submit" disabled="@(busy || !Dirty)">Save wording</button>
+        </form>
+    }
+    else if (!error) { <p role="status">Loading report wording…</p> }
+    @if (error) { <button disabled="@busy" @onclick="Load">Reload saved wording</button> }
+</main>
+
+@code {
+    [CascadingParameter] private Task<AuthenticationState> AuthState { get; set; } = default!;
+    private NewsReportWording? stored;
+    private string opening = "", closing = "";
+    private string? message;
+    private bool busy, error;
+    private bool Dirty => stored is not null && (stored.Opening != opening || stored.Closing != closing);
+
+    protected override Task OnInitializedAsync() => RendererInfo.IsInteractive ? Load() : Task.CompletedTask;
+
+    private async Task Load()
+    {
+        busy = true; error = false; message = null;
+        try
+        {
+            if (!await TeamAuth.IsApprovedAsync((await AuthState).User)) { error = true; message = "Your web access could not be confirmed."; return; }
+            stored = await Reports.GetWordingAsync(); opening = stored.Opening; closing = stored.Closing;
+        }
+        catch { error = true; message = "Could not load the saved wording. Please try again."; }
+        finally { busy = false; }
+    }
+
+    private async Task Save()
+    {
+        if (busy || !Dirty || stored is null) return;
+        busy = true; error = true;
+        try
+        {
+            if (!await TeamAuth.IsApprovedAsync((await AuthState).User)) { message = "Your web access could not be confirmed. Wording was not saved."; return; }
+            stored = await Reports.SaveWordingAsync(stored with { Opening = opening, Closing = closing });
+            error = false; message = "Report wording saved.";
+        }
+        catch (NewsReportWordingConflictException) { message = "Someone else changed the wording. Your draft is still here; copy it before reloading the saved wording."; }
+        catch { message = "Save could not be confirmed. Your draft is still here; reload to check the saved wording."; }
+        finally { busy = false; }
+    }
+}

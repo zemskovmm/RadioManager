@@ -178,8 +178,8 @@ public sealed class CloudMigrationPlan : IAsyncDisposable
 /// No connection-string/config discovery, DDL, source updates, drops or service control occurs here.</summary>
 public static class CloudMigration
 {
-    private static readonly HashSet<string> Core = new(StringComparer.Ordinal) { "SchemaVersions", "Topics", "TopicLocations", "TopicAttachments", "Episodes", "EpisodeRevisions", "CurrentEpisode",
-        "ProcessingWork", "PreparationStages", "PreparationDiagnostics", "PreparationRetrievalDiagnostics", "ProcessingCompletions", "TelegramReviewContexts", "PreparationDiscoveryCursor" };
+    private static readonly HashSet<string> Core = new(StringComparer.Ordinal) { "SchemaVersions", "Topics", "TopicLocations", "TopicAttachments", "Episodes", "EpisodeRevisions", "CurrentEpisode", "NewsReportWording", "ReportHeadlines",
+        "ProcessingWork", "PreparationStages", "PreparationDiagnostics", "PreparationRetrievalDiagnostics", "ProcessingCompletions", "TelegramReviewContexts", "PreparationDiscoveryCursor", "InboxPositions" };
     private static readonly HashSet<string> Technical = new(StringComparer.Ordinal) { "VectorIndexes", "VectorCollections", "VectorMaterials", "QRTZ_LOCKS", "QRTZ_EXECUTION_HISTORY", "QRTZ_MISFIRE_HISTORY", "QRTZ_JOB_STATUS" };
 
     public static Task<CloudMigrationPlan> PrepareAsync(string sourceConnectionString, string sourceAttachmentPath,
@@ -342,15 +342,32 @@ public static class CloudMigration
         var hasReceiptVersion = versions.ContainsKey(receiptVersion);
         if (hasReceiptVersion != snapshot.Columns.ContainsKey("TelegramSubmissionReceipts"))
             throw new InvalidDataException("Source submission receipt schema and migration history disagree.");
+        const long wordingVersion = 16;
+        var hasWordingVersion = versions.ContainsKey(wordingVersion);
+        if (hasWordingVersion != snapshot.Columns.ContainsKey("NewsReportWording"))
+            throw new InvalidDataException("Source news report wording schema and migration history disagree.");
+        const long inboxVersion = 17;
+        if (versions.ContainsKey(inboxVersion) != snapshot.Columns.ContainsKey("InboxPositions"))
+            throw new InvalidDataException("Source Inbox order schema and migration history disagree.");
+        if (versions.ContainsKey(18) != snapshot.Columns.ContainsKey("ReportHeadlines"))
+            throw new InvalidDataException("Source report headline schema and migration history disagree.");
         var assembly = typeof(SchemaMigrator).Assembly; var expected = new HashSet<long>();
         var scripts = assembly.GetManifestResourceNames().Where(n => n.EndsWith(".sql", StringComparison.Ordinal))
             .Select(name => (Name: name, Version: long.Parse(name.Split('.')[^2].Split('_')[0], CultureInfo.InvariantCulture))).ToArray();
-        // Only the exact pre-receipt history is also supported. Validate all earlier migrations and
-        // require physical absence of the additive table, even if an interrupted 015 left it empty.
-        var predecessor = !hasReceiptVersion && scripts.Max(s => s.Version) == receiptVersion;
+        // Admit exact additive predecessor histories as well as current. A missing version cannot
+        // excuse a hole in the history or a table left by interrupted additive DDL.
+        var lastVersion = versions.Keys.DefaultIfEmpty().Max();
+        var currentScripts = scripts.Max(s => s.Version) == 18;
+        var predecessor = currentScripts && lastVersion is 14 or 15 or wordingVersion or inboxVersion;
         foreach (var (resource, number) in scripts)
         {
-            if (predecessor && number == receiptVersion && resource.EndsWith(".015_telegram_submission_receipts.sql", StringComparison.Ordinal)) continue;
+            // The released report-only history has 018 but not the independent Inbox migration.
+            if (currentScripts && lastVersion == 18 && !versions.ContainsKey(inboxVersion) &&
+                resource.EndsWith(".017_inbox_order.sql", StringComparison.Ordinal)) continue;
+            if (predecessor && number > lastVersion && (resource.EndsWith(".015_telegram_submission_receipts.sql", StringComparison.Ordinal) ||
+                resource.EndsWith(".016_news_report_wording.sql", StringComparison.Ordinal) ||
+                resource.EndsWith(".017_inbox_order.sql", StringComparison.Ordinal) ||
+                resource.EndsWith(".018_report_headlines.sql", StringComparison.Ordinal))) continue;
             expected.Add(number);
             await using var stream = assembly.GetManifestResourceStream(resource)!; using var reader = new StreamReader(stream);
             var sql = await reader.ReadToEndAsync(ct); var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sql)));
@@ -407,6 +424,11 @@ public static class CloudMigration
             if (folder is SystemFolder.RawInput or SystemFolder.AiProcessing)
                 await sink.SetAsync("signal:prepare:" + id.ToString("D"), new CloudWorkSignal("prepare", id.ToString("D"), source.SnapshotUtc), ct);
         }
+        await foreach (var row in source.RowsAsync("InboxPositions", ct))
+        {
+            var id = row.Id("TopicId");
+            await sink.SetAsync(CloudRecords.InboxPositionKey(id), new CloudInboxPosition(id, row.Number("Position")), ct);
+        }
         var revisions = new Dictionary<Guid, long>();
         await foreach (var row in source.RowsAsync("EpisodeRevisions", ct)) revisions.Add(row.Id("EpisodeId"), row.Number("Revision"));
         var episodeIds = new HashSet<Guid>();
@@ -425,6 +447,19 @@ public static class CloudMigration
             await sink.SetAsync("current", new CloudCurrentRecord(row.Number("Generation"), row.OptionalId("EpisodeId")), ct);
         }
         if (currentCount != 1) throw new InvalidDataException("Current Episode slot is missing.");
+        await foreach (var row in source.RowsAsync("NewsReportWording", ct))
+        {
+            var wording = new NewsReportWording(row.Required("Opening"), row.Required("Closing"), row.Number("Revision"));
+            if (row.Number("Id") != 1 || !wording.IsValid || wording.Revision < 1) throw new InvalidDataException("Invalid news report wording.");
+            await sink.SetAsync(CloudNewsReportService.WordingKey, wording, ct);
+        }
+        await foreach (var row in source.RowsAsync("ReportHeadlines", ct))
+        {
+            var include = row.Required("IncludeTitle") switch { "True" or "1" => true, "False" or "0" => false, _ => throw new InvalidDataException("Invalid report headline decision.") };
+            var decision = new ReportHeadline(row.Id("TopicId"), row.Required("TitleHash"), include);
+            if (!decision.IsValid || !topicRevisions.ContainsKey(decision.TopicId)) throw new InvalidDataException("Invalid report headline decision.");
+            await sink.SetAsync(ReportHeadline.Key(decision.TopicId), decision, ct);
+        }
         var contexts = new Dictionary<Guid, (string Token, long Revision)>();
         await foreach (var row in source.RowsAsync("TelegramReviewContexts", ct)) contexts.Add(row.Id("AttemptId"), (row.Required("CallbackToken"), row.Number("TopicRevision")));
         var completed = new HashSet<Guid>();

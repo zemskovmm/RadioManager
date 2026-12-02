@@ -72,6 +72,8 @@ public sealed class TopicService(string connectionString, ManagedAttachmentStore
             return new(await ReadTopic(connection, existing, cancellationToken) ?? throw new InvalidOperationException("Duplicate Topic disappeared."), false);
         }
         var knownOrigin = origin is not null && await CheckTelegramOrigin(connection, transaction, origin, cancellationToken);
+        if (ReportHeadline.For(id, request.Title, !TextPreparationService.IsSubmissionOnly(request.FinalContent)) is { } headline)
+            await headline.SaveAsync(connection, transaction, cancellationToken);
         await using (var location = Command(connection, transaction, "INSERT INTO TopicLocations (TopicId,Folder) VALUES (@id,'Raw Input')", ("id", id.ToString())))
             await location.ExecuteNonQueryAsync(cancellationToken);
         foreach (var input in request.Attachments ?? [])
@@ -179,10 +181,14 @@ public sealed class TopicService(string connectionString, ManagedAttachmentStore
         var folder = await check.ExecuteScalarAsync(cancellationToken);
         if (folder is null) throw new KeyNotFoundException("Topic not found.");
         if (folder is string name && name == "AI Processing") throw new EditingProhibitedException();
+        var before = (await ReadTopic(connection, transaction, id, cancellationToken))!;
         await using var update = Command(connection, transaction,
             "UPDATE Topics SET OriginalContent=@original,Title=@title,FinalContent=@final,Revision=Revision+1 WHERE Id=@id AND Revision=@revision",
             ("original", edit.OriginalContent), ("title", edit.Title), ("final", edit.FinalContent), ("id", id.ToString()), ("revision", edit.ExpectedRevision));
         if (await update.ExecuteNonQueryAsync(cancellationToken) != 1) throw new EditorialConflictException();
+        var previous = await ReportHeadline.ReadAsync(connection, transaction, id, cancellationToken);
+        if (ReportHeadline.FromEdit(before, edit, previous) is { } headline)
+            await headline.SaveAsync(connection, transaction, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return await ReadTopic(connection, id, cancellationToken) ?? throw new KeyNotFoundException("Topic not found.");
     }

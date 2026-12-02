@@ -5,6 +5,7 @@
 @inject ITopicService Topics
 @inject IEpisodeService Episodes
 @inject ICompositionService Composition
+@inject INewsReportService NewsReports
 @inject IProcessingService Processing
 @inject IHybridSearchService Search
 @inject TeamAuthentication TeamAuth
@@ -34,10 +35,12 @@
             @if (Dirty || EpisodeDirty || saving)
             {
                 <button disabled title="Save or discard your changes before opening Team access"><ConsoleIcon Name="user" />Team access</button>
+                <button disabled title="Save or discard your changes before opening report settings"><ConsoleIcon Name="file" />News report text</button>
             }
             else
             {
                 <a href="/settings/team-access" data-enhance-nav="false"><ConsoleIcon Name="user" />Team access</a>
+                <a href="/settings/news-report" data-enhance-nav="false"><ConsoleIcon Name="file" />News report text</a>
             }
             <button aria-expanded="@(contextOpen ? "true" : "false")" @onclick="() => contextOpen = !contextOpen"><ConsoleIcon Name="panel" />@(contextOpen ? "Hide context" : "Show context")</button>
         </section>
@@ -69,7 +72,25 @@
                 <div><button disabled="@(searchLoading || searchOffset == 0)" @onclick="PreviousResults">Previous</button><span> Results @(searchHits.Count == 0 ? 0 : searchOffset + 1)–@(searchOffset + PageHits.Count)</span><button disabled="@(searchLoading || searchOffset + SearchPageSize >= searchHits.Count)" @onclick="NextResults">Next</button></div>
             </section>
         }
-        @if (!string.IsNullOrEmpty(message)) { <div class="notice" role="status">@message</div> }
+        @if (!string.IsNullOrEmpty(message))
+        {
+            <div class="notice" role="status"><span>@message</span>
+                @if (justAiredId is Guid airedId && message == AiredNotice)
+                { <button disabled="@NavigationLocked" @onclick="() => ReportAfterAiring(airedId)">Generate report for aired episode</button> }
+                @if (headlineReview is { } pending)
+                {
+                    @if (pending.SummaryForReview is { } summaryForReview)
+                    { <label>Summary to review<textarea readonly value="@summaryForReview"></textarea></label> }
+                    @if (pending.Headline.Length != 0)
+                    {
+                        <strong>@pending.Headline</strong>
+                        <button disabled="@NavigationLocked" @onclick="() => ChooseHeadline(pending, true)">@(pending.SummaryForReview is null ? "Include headline in this report" : "Use reviewed summary and headline")</button>
+                    }
+                    <button disabled="@NavigationLocked" @onclick="() => ChooseHeadline(pending, false)">@(pending.SummaryForReview is null ? "Use summary only" : "Use reviewed summary only")</button>
+                    <button disabled="@NavigationLocked" @onclick="CancelHeadlineReview">Cancel report</button>
+                }
+            </div>
+        }
         @if (Dirty || EpisodeDirty) { <div class="notice">Unsaved changes. Save before navigating, or <button disabled="@saving" @onclick="Discard">Discard changes</button>.</div> }
         <div class="columns @(contextOpen ? "" : "context-hidden")">
             <section class="feed" aria-label="Topic feed" aria-busy="@(loading ? "true" : "false")">
@@ -82,28 +103,37 @@
                             <div class="episode-field"><label for="episode-date">Date</label><input id="episode-date" type="date" @bind="episodeDate" disabled="@(saving || loading || Dirty)" /></div>
                             <div class="episode-field"><label for="episode-theme">Theme</label><input id="episode-theme" value="@episodeTheme" @oninput="ThemeChanged" disabled="@(saving || loading || Dirty)" placeholder="Optional episode theme" /></div>
                             <div class="episode-save"><label><input type="checkbox" @bind="episodeAired" disabled="@(saving || loading || Dirty)" /> Episode aired</label><button disabled="@(saving || loading || Dirty || !EpisodeDirty)" @onclick="SaveEpisode">Save episode</button></div>
+                            @if (selectedEpisode?.Aired == true)
+                            { <button class="generate-report" disabled="@NavigationLocked" @onclick="GenerateReport"><ConsoleIcon Name="file" />Generate news report</button> }
                         </div>
                     }
                 </header>
                 @if (loading) { <div class="empty feed-empty"><ConsoleIcon Name="processing" /><p>Loading…</p></div> }
                 else if (feed.Count == 0) { <div class="empty feed-empty"><ConsoleIcon Name="inbox" /><p>No topics here yet.</p><small>Select another location or add material from Inbox.</small></div> }
-                @foreach (var item in feed)
-                {
-                    <div class="feed-item">
-                        <button data-topic-id="@item.Id" class="topic-card @(selected?.Id == item.Id ? "selected" : "")" disabled="@NavigationLocked" @onclick="() => Select(item.Id)">
-                            <span class="card-heading"><ConsoleIcon Name="@(selectedFolder == SystemFolder.AiProcessing ? "processing" : "file")" /><strong title="@TitleOf(item)">@TitleOf(item)</strong></span>
-                            <span class="excerpt">@Excerpt(item)</span>
-                            <span class="card-meta"><small class="card-source" title="@item.Source">@item.Source</small>@if (item.Attachments.Count > 0) { <small class="card-attachments"><ConsoleIcon Name="paperclip" />@item.Attachments.Count attachment@(item.Attachments.Count == 1 ? "" : "s")</small> }</span>
-                        </button>
-                        @if (selectedFolder is null && selectedEpisode is not null)
-                        {
-                            <div class="order-controls"><button aria-label="Move @TitleOf(item) up" disabled="@(NavigationLocked || feed[0].Id == item.Id)" @onclick="() => Reorder(item.Id, -1)"><ConsoleIcon Name="up" /></button><button aria-label="Move @TitleOf(item) down" disabled="@(NavigationLocked || feed[^1].Id == item.Id)" @onclick="() => Reorder(item.Id, 1)"><ConsoleIcon Name="down" /></button><button aria-label="Remove @TitleOf(item) to Inbox" disabled="@NavigationLocked" @onclick="() => Remove(item)">Remove to Inbox</button></div>
-                        }
-                    </div>
-                }
+                <div class="topic-list" data-order-view="@(CanOrder ? (long?)request : null)" @ontopicreorder="Reorder">
+                    @foreach (var item in feed)
+                    {
+                        <div class="feed-item" @key="item.Id"><div class="card-tile">
+                            <button data-topic-id="@item.Id" class="topic-card @(selected?.Id == item.Id ? "selected" : "")" disabled="@NavigationLocked" @onclick="() => Select(item.Id)">
+                                <span class="card-heading"><ConsoleIcon Name="@(selectedFolder == SystemFolder.AiProcessing ? "processing" : "file")" /><strong title="@TitleOf(item)">@TitleOf(item)</strong></span>
+                                <span class="excerpt">@Excerpt(item)</span>
+                                <span class="card-meta"><small class="card-source" title="@item.Source">@item.Source</small>@if (item.Attachments.Count > 0) { <small class="card-attachments"><ConsoleIcon Name="paperclip" />@item.Attachments.Count attachment@(item.Attachments.Count == 1 ? "" : "s")</small> }</span>
+                            </button>
+                            @if (CanOrder)
+                            {
+                                <button class="card-grip" aria-label="Reorder @TitleOf(item)" aria-keyshortcuts="ArrowUp ArrowDown" title="Drag to reorder, or use the up and down arrow keys" aria-disabled="@((NavigationLocked || feed.Count < 2) ? "true" : "false")"><ConsoleIcon Name="grip" /></button>
+                            }
+                            @if (selectedEpisode is not null)
+                            {
+                                <button class="card-return" aria-label="Return @TitleOf(item) to Inbox" title="Return to Inbox" disabled="@NavigationLocked" @onclick="() => Remove(item)"><ConsoleIcon Name="return-inbox" /></button>
+                            }
+                        </div></div>
+                    }
+                </div>
             </section>
-            <section class="editor" aria-label="Topic editor">
-                @if (selected is null) { <div class="empty editor-empty"><span class="empty-illustration"><ConsoleIcon Name="file" /></span><small>Presenter workspace</small><h2>Your programme starts here</h2><p>Select a topic to read and edit in place.<br />Your notes, sources and original material stay together.</p></div> }
+            <section class="editor" aria-label="@(reportText is null ? "Topic editor" : "Episode report")">
+                @if (reportText is not null) { <NewsReportPreview @key="reportText" Text="@reportText" EpisodeName="@LocationHeading" OnClose="() => reportText = null" /> }
+                else if (selected is null) { <div class="empty editor-empty"><span class="empty-illustration"><ConsoleIcon Name="file" /></span><small>Presenter workspace</small><h2>Your programme starts here</h2><p>Select a topic to read and edit in place.<br />Your notes, sources and original material stay together.</p></div> }
                 else
                 {
                     <div class="editor-sticky">
@@ -143,7 +173,11 @@
             @if (contextOpen)
             {
                 <aside class="context" aria-label="Topic context">
-                    @if (selected is not null)
+                    @if (reportText is not null)
+                    {
+                        <div class="empty context-empty"><ConsoleIcon Name="file" /><p>This report uses the episode’s saved stories in programme order.</p><small>Change its opening and closing under Settings → News report text.</small></div>
+                    }
+                    else if (selected is not null)
                     {
                         <section class="context-panel preparation-panel @DiagnosticTone(diagnostics)">
                             <h2><ConsoleIcon Name="@(diagnostics is null ? "info" : diagnostics.Stage == ProcessingStage.Completed ? "review" : diagnostics.Stage == ProcessingStage.Failed ? "warning" : diagnostics.Stage is ProcessingStage.Cancelled or ProcessingStage.Retrying ? "history" : "processing")" />Preparation</h2>
@@ -307,11 +341,17 @@
     private long request;
     private DateOnly? episodeDate;
     private string episodeTheme = "";
+    private const string AiredNotice = "Episode aired. A new current episode is ready.";
+    private Guid? justAiredId;
+    private string? reportText;
+    private ReportHeadlineReviewException? headlineReview;
+    private readonly Dictionary<Guid, ReportHeadlineChoice> reportChoices = [];
     private bool episodeThemeTouched, episodeAired;
     private bool EpisodeDirty => selectedFolder is null && (episodeDate != selectedEpisode?.BroadcastDate || episodeAired != (selectedEpisode?.Aired ?? false) || (episodeThemeTouched && episodeTheme != selectedEpisode?.Theme));
     private bool Dirty => selected is not null && (title != (selected.Title ?? "") || final != selected.FinalContent || original != selected.OriginalContent);
     private bool ActionsLocked => NavigationLocked || selected is null;
     private bool NavigationLocked => !interactiveReady || Dirty || EpisodeDirty || loading || saving;
+    private bool CanOrder => selectedFolder == SystemFolder.Inbox || selectedEpisode is not null;
     private bool ReadOnly => !interactiveReady || saving || loading || EpisodeDirty || selected?.Location.Folder == SystemFolder.AiProcessing;
     private string LocationHeading => selectedFolder is SystemFolder f ? FolderName(f) : currentSelected ? "Current episode" : selectedEpisode is null ? "Episode" : EpisodeName(selectedEpisode);
     private IReadOnlyList<string> SourceLinks => selected is null ? [] : WebSourceService.ExtractLinks(selected.OriginalContent + "\n" + selected.FinalContent).Where(SafeMarkdown.IsExternal).ToArray();
@@ -344,6 +384,7 @@
             else { var result = await Composition.GetEpisodeAsync(episode!.Value); metadata = result.Episode; items = result.Topics; }
             if (token != request || Dirty || EpisodeDirty) return;
             current = slot; history = all.Where(e => !e.IsCurrent).ToArray(); feed = items;
+            justAiredId = null; reportText = null; CancelHeadlineReview();
             selectedFolder = folder; selectedEpisode = metadata; currentSelected = isCurrent; selected = null; diagnostics = null; steps = []; CopyEpisode();
         }
         catch { if (token == request) message = "Could not load this location. Your existing view is preserved. Try Refresh."; }
@@ -361,6 +402,7 @@
             var detail = await Processing.GetLatestPreparationDiagnosticsAsync(id);
             if (token != request || Dirty || EpisodeDirty) return;
             selected = topic; diagnostics = info; steps = detail; destination = ""; CopyFields(); preview = false;
+            reportText = null; CancelHeadlineReview();
         }
         catch { if (token == request) message = "Could not load this topic. Please refresh and try again."; }
         finally { if (token == request) loading = false; }
@@ -398,20 +440,89 @@
             CopyEpisode(); saving = false;
             await Load(null, rollover ? null : result.Id, rollover || currentSelected);
             if (message == "" && selectedId is Guid sid && feed.Any(t => t.Id == sid)) await Select(sid);
-            if (message == "") message = rollover ? "Episode aired. A new current episode is ready." : "Episode saved.";
+            if (message == "") { justAiredId = rollover ? result.Id : null; message = rollover ? AiredNotice : "Episode saved."; }
         }
         catch (EpisodeConflictException) { message = "The episode changed elsewhere. Your episode draft is kept; copy it if needed, then discard and refresh."; }
         catch { message = "Episode save could not be confirmed. Your draft is kept; discard and refresh to check the result."; }
         finally { saving = false; }
     }
-    private async Task Reorder(Guid id, int direction)
+    private async Task ReportAfterAiring(Guid id)
     {
-        if (NavigationLocked || selectedEpisode is null) return;
-        var ids = feed.Select(t => t.Id).ToArray(); var index = Array.IndexOf(ids, id); var target = index + direction;
-        if (index < 0 || target < 0 || target >= ids.Length) return;
-        (ids[index], ids[target]) = (ids[target], ids[index]);
-        var selectedId = selected?.Id; var observed = selectedEpisode; saving = true;
-        try { if (!await CanWrite()) return; await Composition.ReorderAsync(observed, ids); saving = false; await Load(null, observed.Id, currentSelected); if (selectedId is Guid sid && feed.Any(t => t.Id == sid)) await Select(sid); if (message == "") message = "Order saved."; }
+        if (NavigationLocked || justAiredId != id) return;
+        await OpenHistory(id);
+        if (message != "" || selectedEpisode?.Id != id) return;
+        if (selectedEpisode.Aired) await GenerateReport();
+        else message = "This episode is no longer marked aired.";
+    }
+
+    private void CancelHeadlineReview() { headlineReview = null; reportChoices.Clear(); message = ""; }
+    private Task GenerateReport() { CancelHeadlineReview(); return ReadReport(); }
+    private async Task ChooseHeadline(ReportHeadlineReviewException pending, bool include)
+    {
+        if (NavigationLocked || headlineReview != pending) return;
+        reportChoices[pending.TopicId] = new(pending.Revision, include, SummaryReviewed: pending.SummaryForReview is not null);
+        await ReadReport();
+    }
+    private async Task ReadReport()
+    {
+        if (NavigationLocked || selectedEpisode is not { Aired: true } episode) return;
+        var token = ++request; loading = true; reportText = null; headlineReview = null; message = "";
+        try
+        {
+            if (!await TeamAuth.IsApprovedAsync((await AuthState).User)) { message = "Your web access could not be confirmed."; return; }
+            var text = await NewsReports.GenerateAsync(episode.Id, reviewed: reportChoices);
+            if (request != token) return;
+            reportText = text;
+            if (reportText is null) message = "There are no saved stories to report for this episode.";
+        }
+        catch (ReportHeadlineReviewException ex) { if (request == token) { headlineReview = ex; message = ex.Message; } }
+        catch (EpisodeNotAiredException) { if (request == token) message = "This episode is no longer marked aired. Refresh to see its current state."; }
+        catch (ReportSummaryNeededException ex) { if (request == token) message = ex.Message; }
+        catch { if (request == token) message = "Could not generate the news report. Refresh and try again."; }
+        finally { if (request == token) loading = false; }
+    }
+
+    private async Task Reorder(TopicReorderEventArgs drop)
+    {
+        if (NavigationLocked || !CanOrder || drop.View != request || drop.Source == drop.Target) return;
+        var reordered = feed.ToList();
+        var source = reordered.Find(t => t.Id == drop.Source);
+        if (source is null) return;
+        reordered.Remove(source);
+        var target = reordered.FindIndex(t => t.Id == drop.Target);
+        if (target < 0) return;
+        reordered.Insert(drop.After ? target + 1 : target, source);
+        var before = feed.Select(t => t.Id).ToArray();
+        var after = reordered.Select(t => t.Id).ToArray();
+        if (before.SequenceEqual(after)) return;
+
+        ++request; saving = true; message = "";
+        try
+        {
+            if (!await CanWrite()) return;
+            if (selectedEpisode is { } episode)
+            {
+                var result = await Composition.ReorderAsync(episode, after);
+                selectedEpisode = result.Episode; feed = result.Topics;
+                if (currentSelected) current = current with { Episode = result.Episode };
+                else history = history.Select(e => e.Id == episode.Id ? result.Episode : e).ToArray();
+                if (selected is { } open)
+                {
+                    var updated = feed.Single(t => t.Id == open.Id);
+                    // A drop advances every member once. Never replace typed text or rebase it over another edit.
+                    if (updated.Revision == open.Revision + 1) selected = updated;
+                    else message = "Order saved. The open topic changed elsewhere. Refresh before saving edits.";
+                }
+                reportText = null;
+            }
+            else
+            {
+                await Composition.ReorderInboxAsync(before, after);
+                feed = reordered;
+            }
+            if (message == "") message = "Order saved.";
+        }
+        catch (EditorialConflictException) { message = "Inbox changed elsewhere. Refresh before reordering."; }
         catch (EpisodeConflictException) { message = "The episode changed elsewhere. Refresh before reordering."; }
         catch { message = "Reordering could not be confirmed. Refresh to check the result."; }
         finally { saving = false; }

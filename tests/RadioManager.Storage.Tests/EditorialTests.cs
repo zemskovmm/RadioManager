@@ -7,12 +7,24 @@ using RadioManager.Storage;
 // No SQL connection, in-memory provider or fabricated Storage responses are used.
 public static class EditorialTests
 {
+    internal static async Task<string?> UseReviewedSummary(INewsReportService reports, Guid episode, Topic topic, string expected)
+    {
+        try { await reports.GenerateAsync(episode); }
+        catch (ReportHeadlineReviewException review) when (review.TopicId == topic.Id && review.Revision == topic.Revision && review.SummaryForReview == expected)
+        {
+            return await reports.GenerateAsync(episode, reviewed: new Dictionary<Guid, ReportHeadlineChoice>
+                { [topic.Id] = new(topic.Revision, false, SummaryReviewed: true) });
+        }
+        throw new InvalidOperationException("The unreviewed summary unexpectedly entered the report.");
+    }
+
     public static async Task RunAsync(AzureWorkspace workspace, Action<bool, string> check)
     {
         var topics = new CloudTopicService(workspace);
         var clock = new EditorialClock();
         var episodes = new CloudEpisodeService(workspace, clock);
         var composition = new CloudCompositionService(workspace);
+        var reports = new CloudNewsReportService(workspace);
         var prefix = "editorial:" + Guid.NewGuid().ToString("N") + ":";
         async Task Expect<T>(Func<Task> action, string label) where T : Exception
         {
@@ -91,6 +103,7 @@ public static class EditorialTests
         var createRace = await Task.WhenAll(episodes.CreateCurrentAsync(slot.Generation), new CloudEpisodeService(workspace, clock).CreateCurrentAsync(slot.Generation));
         check(createRace.Count(x => x.Created) == 1 && createRace[0].Episode.Id == createRace[1].Episode.Id && createRace.All(x => x.Episode.Revision == 1 && x.Episode.IsCurrent), "concurrent explicit creation shares one lazy current identity without revision increments");
         var episode = createRace[0].Episode;
+        await Expect<EpisodeNotAiredException>(() => reports.GenerateAsync(episode.Id), "report service refuses an unaired episode even if requested directly");
         await Expect<EpisodeConflictException>(() => episodes.SaveVirtualCurrentAsync(slot, null, "stale", false), "a stale virtual edit cannot target the newly persisted current episode");
         await Expect<EpisodeConflictException>(() => episodes.AirCurrentAsync(slot), "a stale virtual airing cannot roll over a newly persisted episode");
         episode = await episodes.SaveAsync(episode.Id, new(episode.Revision, null, null, false));
@@ -123,6 +136,75 @@ public static class EditorialTests
         check(noOp.Revision == moved.Revision && (await episodes.GetAsync(episode.Id))!.Revision == contents.Episode.Revision, "same-location no-op preserves Topic and episode revisions");
         var historicalEdit = await topics.SaveAsync(moved.Id, new(moved.Revision, "historical original correction", null, "historical manual material"));
         check(historicalEdit.Location == moved.Location && (await episodes.GetAsync(episode.Id))!.Revision == contents.Episode.Revision, "historical editorial save remains editable without changing composition revision");
+        var wording = await reports.GetWordingAsync();
+        var updatedWording = await reports.SaveWordingAsync(wording with { Opening = "", Closing = "Until our next broadcast!" });
+        await Expect<NewsReportWordingConflictException>(() => reports.SaveWordingAsync(wording), "a stale presenter cannot overwrite newer report wording");
+        var freshReports = new CloudNewsReportService(workspace);
+        var beforeReport = await workspace.ReadAsync();
+        check(await freshReports.GetWordingAsync() == updatedWording && await freshReports.GenerateAsync(episode.Id) == "historical manual material\n\nUntil our next broadcast!" &&
+            (await workspace.ReadAsync()).Generation == beforeReport.Generation, "regenerating reads saved editorial text and sign-off, omits the blank opening, and commits nothing");
+        const string offAir = "Call the producer on 555 0142 before air";
+        const string fallback = "Unconfirmed submitted note: “" + offAir + "”. Supporting details could not be verified.";
+        historicalEdit = await topics.SaveAsync(historicalEdit.Id, new(historicalEdit.Revision, offAir, offAir + ".", fallback));
+        check(await reports.GenerateAsync(episode.Id) == "Supporting details could not be verified.\n\nUntil our next broadcast!" &&
+            (await topics.GetAsync(historicalEdit.Id))!.FinalContent == fallback, "neither the private fallback quote nor its submission-derived headline enters the recap; the saved lead is untouched");
+        historicalEdit = await topics.SaveAsync(historicalEdit.Id, new(historicalEdit.Revision, historicalEdit.OriginalContent, offAir, historicalEdit.FinalContent));
+        check(await freshReports.GenerateAsync(episode.Id) == "Supporting details could not be verified.\n\nUntil our next broadcast!" &&
+            (await topics.GetAsync(historicalEdit.Id))!.FinalContent == fallback, "removing the final period from a private headline never puts the callback in listener copy");
+        const string dottedCallback = "Call the producer on 555.0142 before air\nThe public briefing is on Friday.";
+        historicalEdit = await topics.SaveAsync(historicalEdit.Id, new(historicalEdit.Revision, offAir, offAir, dottedCallback));
+        var noSummaryApproval = new Dictionary<Guid, ReportHeadlineChoice> { [historicalEdit.Id] = new(historicalEdit.Revision, false) };
+        check(await Try(() => freshReports.GenerateAsync(episode.Id, reviewed: noSummaryApproval)) is ReportHeadlineReviewException pending &&
+            pending.SummaryForReview == dottedCallback && pending.Headline == "" && pending.Revision == historicalEdit.Revision,
+            "a reformatted private callback cannot enter the report without reviewing the full saved summary; its known-private title is not offered");
+        historicalEdit = await topics.SaveAsync(historicalEdit.Id, new(historicalEdit.Revision, offAir, offAir, "The public briefing is on Friday."));
+        var staleApproval = new Dictionary<Guid, ReportHeadlineChoice> { [historicalEdit.Id] = noSummaryApproval[historicalEdit.Id] with { SummaryReviewed = true } };
+        await Expect<ReportHeadlineReviewException>(() => freshReports.GenerateAsync(episode.Id, reviewed: staleApproval), "the previous revision's summary approval cannot release a changed summary");
+        check(await UseReviewedSummary(reports, episode.Id, historicalEdit, historicalEdit.FinalContent) == "The public briefing is on Friday.\n\nUntil our next broadcast!", "a body-only correction cannot republish a retained private fallback headline");
+        const string listenerSummary = "The briefing may move, pending approval.\n\nhttps://news.example.test/briefing";
+        var withHeading = offAir + "\r\n\r\n" + listenerSummary;
+        historicalEdit = await topics.SaveAsync(historicalEdit.Id, new(historicalEdit.Revision, offAir, offAir, withHeading));
+        check(await UseReviewedSummary(freshReports, episode.Id, historicalEdit, listenerSummary) == listenerSummary + "\n\nUntil our next broadcast!" &&
+            (await topics.GetAsync(historicalEdit.Id))!.FinalContent == withHeading, "a private first line stays out of listener copy without changing the saved summary, qualification or source");
+        historicalEdit = await topics.SaveAsync(historicalEdit.Id, new(historicalEdit.Revision, offAir, null, withHeading));
+        check(await UseReviewedSummary(freshReports, episode.Id, historicalEdit, listenerSummary) == listenerSummary + "\n\nUntil our next broadcast!", "clearing the title field does not publish its private copy in the saved summary");
+        historicalEdit = await topics.SaveAsync(historicalEdit.Id, new(historicalEdit.Revision, offAir, offAir, offAir));
+        check(await freshReports.GenerateAsync(episode.Id) == "Supporting details could not be verified.\n\nUntil our next broadcast!", "a summary consisting only of a private headline cannot become a story");
+        historicalEdit = await topics.SaveAsync(historicalEdit.Id, new(historicalEdit.Revision, offAir, offAir, listenerSummary + "\nAside: “" + offAir + "”."));
+        await Expect<ReportSummaryNeededException>(() => freshReports.GenerateAsync(episode.Id), "an excluded headline inside a paragraph requires an edit rather than copying or clipping the paragraph");
+        historicalEdit = await topics.SaveAsync(historicalEdit.Id, new(historicalEdit.Revision, offAir, null, historicalEdit.FinalContent));
+        await Expect<ReportSummaryNeededException>(() => freshReports.GenerateAsync(episode.Id), "clearing a private title does not release a quoted callback still identifiable from the original");
+        historicalEdit = await topics.SaveAsync(historicalEdit.Id, new(historicalEdit.Revision, "", null, historicalEdit.FinalContent));
+        var titleOnly = new Dictionary<Guid, ReportHeadlineChoice> { [historicalEdit.Id] = new(historicalEdit.Revision, false) };
+        await Expect<ReportHeadlineReviewException>(() => freshReports.GenerateAsync(episode.Id, reviewed: titleOnly), "a headline-only choice cannot approve summary text when the old private title cannot be identified");
+        // The voice/image originals on this topic can supply a fallback headline even when its caption was empty.
+        historicalEdit = await topics.SaveAsync(historicalEdit.Id, new(historicalEdit.Revision, "", offAir, "The public briefing is on Friday."));
+        check(await UseReviewedSummary(reports, episode.Id, historicalEdit, historicalEdit.FinalContent) == "The public briefing is on Friday.\n\nUntil our next broadcast!", "a retained off-air media headline is not public evidence after a body-only correction");
+        historicalEdit = await topics.SaveAsync(historicalEdit.Id, new(historicalEdit.Revision, "", offAir + "!", historicalEdit.FinalContent));
+        await Expect<ReportHeadlineReviewException>(() => freshReports.GenerateAsync(episode.Id), "editing a previously private title after correcting the summary still requires a listener decision");
+        historicalEdit = await topics.SaveAsync(historicalEdit.Id, new(historicalEdit.Revision, "", null, historicalEdit.FinalContent));
+        historicalEdit = await topics.SaveAsync(historicalEdit.Id, new(historicalEdit.Revision, "", "Briefing on Friday", historicalEdit.FinalContent));
+        await Expect<ReportHeadlineReviewException>(() => freshReports.GenerateAsync(episode.Id), "clearing and re-entering the headline does not reset its private origin");
+        var confirmed = new Dictionary<Guid, ReportHeadlineChoice> { [historicalEdit.Id] = new(historicalEdit.Revision, true, SummaryReviewed: true) };
+        check(await freshReports.GenerateAsync(episode.Id, reviewed: confirmed) == "Briefing on Friday\nThe public briefing is on Friday.\n\nUntil our next broadcast!", "a presenter can explicitly use the reviewed summary and rewritten editorial headline for this report");
+        var districts = string.Join(", ", Enumerable.Range(1, 80).Select(i => $"district {i}"));
+        var qualified = $"The ferry timetable could change. The proposal covers {districts}, but only if the independent inspection is approved.";
+        var bareSource = "\n\nhttps://news.example.test/bulletin/" + new string('a', 130);
+        historicalEdit = await topics.SaveAsync(historicalEdit.Id, new(historicalEdit.Revision, offAir, null, qualified + bareSource));
+        check(await UseReviewedSummary(reports, episode.Id, historicalEdit, qualified + bareSource) == qualified + bareSource + "\n\nUntil our next broadcast!", "a valid two-sentence summary keeps its final condition and complete bare publisher URL even when attribution takes it over 1200 characters");
+        const string lead = "The ferry may return.\nFunding is not yet confirmed.";
+        const string references = "\n\n**Web research references**\n\n- Regional bulletin — https://news.example.test/ferry";
+        var longNotes = string.Concat(Enumerable.Repeat("Discuss the earlier timetable. ", 50));
+        historicalEdit = await topics.SaveAsync(historicalEdit.Id, new(historicalEdit.Revision, historicalEdit.OriginalContent, "The ferry may return.", lead + references + "\n\n## Presenter notes\n" + longNotes));
+        await Expect<ReportHeadlineReviewException>(() => reports.GenerateAsync(episode.Id, reviewed: confirmed), "a repeated headline with unknown origin still requires a current decision");
+        confirmed[historicalEdit.Id] = new(historicalEdit.Revision, true, SummaryReviewed: true);
+        check(await reports.GenerateAsync(episode.Id, reviewed: confirmed) == lead + references + "\n\nUntil our next broadcast!", "report omits marked presenter notes, states an approved repeated headline just once, and retains the qualification and references");
+        historicalEdit = await topics.SaveAsync(historicalEdit.Id, new(historicalEdit.Revision, offAir, null, lead + "\n\n## Presenter notes\n" + offAir + references));
+        await Expect<ReportSummaryNeededException>(() => reports.GenerateAsync(episode.Id), "research attribution placed inside a private aside is not silently dropped or copied with the notes");
+        historicalEdit = await topics.SaveAsync(historicalEdit.Id, new(historicalEdit.Revision, offAir, null, lead + "\n\n## Presenter notes\n" + offAir + bareSource));
+        await Expect<ReportSummaryNeededException>(() => reports.GenerateAsync(episode.Id), "a bare publisher URL inside private notes also requires an explicit editorial boundary");
+        historicalEdit = await topics.SaveAsync(historicalEdit.Id, new(historicalEdit.Revision, offAir, "The ferry may return.", lead + "\n" + longNotes + "The operator has since withdrawn the proposal." + bareSource));
+        await Expect<ReportSummaryNeededException>(() => reports.GenerateAsync(episode.Id), "oversized unmarked notes require an editorial summary rather than clipping a late correction or its attribution");
         var removed = await composition.RemoveToInboxAsync(historicalEdit.Id, historicalEdit.Revision, contents.Episode.Revision);
         check(removed.Location == new TopicLocation(SystemFolder.Inbox, null, null) && (await episodes.GetAsync(episode.Id))!.Revision == contents.Episode.Revision + 1, "episode removal returns same Topic to Inbox and bumps source once");
         await Expect<EditorialConflictException>(() => composition.RemoveToInboxAsync(removed.Id, removed.Revision, contents.Episode.Revision + 1), "remove-to-inbox requires episode membership");
@@ -196,6 +278,77 @@ public static class EditorialTests
         var listed = await episodes.ListAsync();
         check(listed.Where(x => !x.IsCurrent).Select(x => x.Id).SequenceEqual(listed.Where(x => !x.IsCurrent).OrderByDescending(x => x.BroadcastDate).ThenBy(x => x.Id.ToString("D"), StringComparer.Ordinal).Select(x => x.Id)), "historical navigation sorts date descending, undated last and UUID ascending");
         await CheckOriginal("original bytes survive episode changes, races and large commits");
+        // The receiving bot's validated address spans can change punctuation in its fallback title.
+        const string callback = "Call the producer on 555 0142 before air, @radio_test.";
+        var address = SubmissionAddressing.Capture(callback, [new(callback.IndexOf(','), ", @radio_test".Length)]);
+        var routed = (await topics.CreateAsync(new(callback, null, "", "Telegram", "telegram:313:100"))).Topic;
+        var privateTitle = address.WithoutAddress(callback);
+        var processor = new CloudProcessingService(workspace);
+        var attempt = (await processor.TryClaimAsync(routed.Id, TimeSpan.FromMinutes(2)))!;
+        routed = await processor.PublishAsync(attempt, new(fallback, privateTitle, PreparationDisposition.Inbox));
+        const string publicText = "The briefing starts on Friday.\n\nhttps://news.example.test/briefing";
+        routed = await topics.SaveAsync(routed.Id, new(routed.Revision, callback, routed.Title, publicText));
+        var target = (await episodes.AirCurrentAsync(await episodes.GetCurrentAsync())).HistoricalEpisode;
+        routed = await composition.MoveToEpisodeAsync(routed.Id, routed.Revision, target);
+        var routedReport = await UseReviewedSummary(reports, target.Id, routed, publicText);
+        var routingSafe = privateTitle == offAir + "." && routedReport!.Contains(publicText) && !routedReport.Contains(offAir);
+        using var photo = new MemoryStream([1, 2, 3]);
+        var broadcast = (await topics.CreateAsync(new("photo", null, "", "Telegram", "telegram:313:101", [new("local.png", "image/png", AttachmentKind.OriginalImage, photo)]))).Topic;
+        broadcast = await topics.SaveAsync(broadcast.Id, new(broadcast.Revision, "photo", "Verified ferry timetable", publicText));
+        await composition.MoveToEpisodeAsync(broadcast.Id, broadcast.Revision, (await episodes.GetAsync(target.Id))!);
+        var mediaReport = await UseReviewedSummary(reports, target.Id, routed, publicText);
+        check(routingSafe && mediaReport!.Contains("Verified ferry timetable\n" + publicText),
+            $"report preserves headline provenance: private address-stripped fallback omitted={routingSafe}; independently edited Telegram media headline included={mediaReport!.Contains("Verified ferry timetable\n" + publicText)}");
+        var old = (await topics.GetAsync(routed.Id))!;
+        await workspace.MutateAsync((tx, _) => { tx.Delete("report-headline:" + old.Id.ToString("D")); return Task.FromResult(true); });
+        await Expect<ReportHeadlineReviewException>(() => reports.GenerateAsync(target.Id), "an older unknown headline never enters listener copy by default");
+        var priorChoices = new Dictionary<Guid, ReportHeadlineChoice> { [old.Id] = new(old.Revision, true) };
+        old = await topics.SaveAsync(old.Id, new(old.Revision, callback, old.Title, publicText + " The time is provisional."));
+        await Expect<ReportHeadlineReviewException>(() => reports.GenerateAsync(target.Id, reviewed: priorChoices), "a report-only headline choice cannot authorize a different saved revision");
+        var untitled = (await topics.CreateAsync(new("Producer only", null, fallback, "Controlled source"))).Topic;
+        untitled = await topics.SaveAsync(untitled.Id, new(untitled.Revision, untitled.OriginalContent, null, dottedCallback));
+        var otherEpisode = (await episodes.AirCurrentAsync(await episodes.GetCurrentAsync())).HistoricalEpisode;
+        await composition.MoveToEpisodeAsync(untitled.Id, untitled.Revision, otherEpisode);
+        await Expect<ReportHeadlineReviewException>(() => reports.GenerateAsync(otherEpisode.Id), "removing the fallback label on an originally untitled private story still requires review");
+        await InboxOrderInterleaving(workspace, check);
+    }
+
+    private static async Task InboxOrderInterleaving(AzureWorkspace workspace, Action<bool, string> check)
+    {
+        var connection = Environment.GetEnvironmentVariable("RADIOMANAGER_TEST_STORAGE")!;
+        var reopened = AzureWorkspace.FromConnectionString(connection, workspace.Name, "radiomanagertests");
+        ICompositionService first = new CloudCompositionService(workspace), second = new CloudCompositionService(reopened);
+        var topics = new CloudTopicService(workspace);
+        async Task<Guid[]> Inbox(ICompositionService composition) => (await composition.GetFolderAsync(SystemFolder.Inbox)).Select(t => t.Id).ToArray();
+        async Task<Topic> Arrive(string title)
+        {
+            var raw = (await topics.CreateAsync(new("original", title, "prepared", "source"))).Topic;
+            return await first.MoveToFolderAsync(raw.Id, raw.Revision, SystemFolder.Inbox);
+        }
+
+        await Arrive("One"); await Arrive("Two"); await Arrive("Three");
+        var baseline = await Inbox(first);
+        var reverse = baseline.Reverse().ToArray();
+        await first.ReorderInboxAsync(baseline, reverse);
+        check((await Inbox(second)).SequenceEqual(reverse), "reverse Inbox order is durable across independent Storage clients");
+        check(await Try(() => second.ReorderInboxAsync(baseline, baseline)) is EditorialConflictException,
+            "stale Inbox order is rejected even when membership is unchanged");
+        var rotate = reverse.Skip(1).Append(reverse[0]).ToArray();
+        var writers = await Task.WhenAll(Try(() => first.ReorderInboxAsync(reverse, baseline)), Try(() => second.ReorderInboxAsync(reverse, rotate)));
+        check(writers.Count(e => e is null) == 1 && writers.Count(e => e is EditorialConflictException) == 1,
+            "competing Inbox reorders have exactly one committed winner");
+        var ranked = writers[0] is null ? baseline : rotate;
+        var before = (await topics.GetAsync(ranked[0]))!;
+        var edited = await topics.SaveAsync(before.Id, new(before.Revision, before.OriginalContent, "An editorial edit", before.FinalContent));
+        var arrival = await Arrive("New Inbox item");
+        check(await Try(() => second.ReorderInboxAsync(ranked, reverse)) is EditorialConflictException &&
+            (await Inbox(second)).SequenceEqual(ranked.Append(arrival.Id)), "new Inbox arrival follows ranked items and invalidates stale membership");
+        var moved = await second.AppendToCurrentAsync(edited.Id, edited.Revision, (await second.GetCurrentAsync()).Current);
+        var episode = (await second.GetCurrentAsync()).Current.Episode!;
+        await second.RemoveToInboxAsync(moved.Id, moved.Revision, episode.Revision);
+        var after = await second.GetFolderAsync(SystemFolder.Inbox);
+        check(after.Select(t => t.Id).SequenceEqual(ranked.Skip(1).Concat(new[] { edited.Id, arrival.Id }.Order())) &&
+            after.Single(t => t.Id == edited.Id).Title == edited.Title, "return from an episode cannot restore an old Inbox rank or erase edited fields");
     }
 
     private static async Task<Exception?> Try(Func<Task> action)

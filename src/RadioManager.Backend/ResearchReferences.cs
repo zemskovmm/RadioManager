@@ -6,10 +6,13 @@ namespace RadioManager.Backend;
 // Provider-required search citations are attribution, never source evidence or extra fetch targets.
 internal static class ResearchReferences
 {
+    internal const string FooterHeading = "\n\n**Web research references**\n\n";
+    internal const string SummaryHeading = "**Web research — unconfirmed lead; not independently verified**\n\n";
+
     internal static string Footer(IReadOnlyList<NewsResearchReference> references)
     {
         if (references.Count == 0) return "";
-        return "\n\n**Web research references**\n\n" + string.Join("\n", references.Select(reference =>
+        return FooterHeading + string.Join("\n", references.Select(reference =>
         {
             var title = WebUtility.HtmlEncode(Regex.Replace(reference.Title.ReplaceLineEndings(" "), @"[\\`*_{}\[\]()#+.!|~\-]", @"\$0"));
             var url = reference.Url.OriginalString;

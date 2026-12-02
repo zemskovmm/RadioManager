@@ -101,6 +101,7 @@ internal static class WebHostSetup
             builder.Services.AddScoped<IEpisodeService>(sp => sp.GetRequiredService<EpisodeService>());
             builder.Services.AddScoped(_ => new CompositionService(local.Connection));
             builder.Services.AddScoped<ICompositionService>(sp => sp.GetRequiredService<CompositionService>());
+            builder.Services.AddScoped<INewsReportService>(_ => new SqlNewsReportService(local.Connection));
             builder.Services.AddScoped(_ => new ProcessingService(local.Connection));
             builder.Services.AddScoped<IProcessingService>(sp => sp.GetRequiredService<ProcessingService>());
             var vectorServices = VectorServices.OptionalFromEnvironment();

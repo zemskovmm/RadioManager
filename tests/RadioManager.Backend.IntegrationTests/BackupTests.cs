@@ -41,13 +41,17 @@ static class BackupTests
             var voice = Convert.FromBase64String("UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQIAAACAgA==");
             var image = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP8sAAAAASUVORK5CYII=");
             var all = new List<Guid>();
-            for (var i = 0; i < 7; i++)
+            for (var i = 0; i < 9; i++)
             {
                 var item = (await topics.CreateAsync(new("incoming " + i, null, "prepared " + i, "sender / channel", "telegram:backup:" + i,
                     i == 0 ? [new("voice.wav", "audio/wav", AttachmentKind.OriginalVoice, new MemoryStream(voice)), new("photo.png", "image/png", AttachmentKind.OriginalImage, new MemoryStream(image))] : null))).Topic;
                 item = await topics.SaveAsync(item.Id, new(item.Revision, "human original " + i, "title " + i, "# edited prepared " + i)); all.Add(item.Id);
-                if (i < 4) await composition.MoveToFolderAsync(item.Id, item.Revision, new[] { SystemFolder.Inbox, SystemFolder.Review, SystemFolder.Duplicates, SystemFolder.ParsingErrors }[i]);
+                if (i < 4 || i >= 7) await composition.MoveToFolderAsync(item.Id, item.Revision,
+                    i >= 7 ? SystemFolder.Inbox : new[] { SystemFolder.Inbox, SystemFolder.Review, SystemFolder.Duplicates, SystemFolder.ParsingErrors }[i]);
             }
+            var inbox = (await composition.GetFolderAsync(SystemFolder.Inbox)).Select(t => t.Id).ToArray();
+            var savedInboxOrder = inbox.Reverse().ToArray();
+            await composition.ReorderInboxAsync(inbox, savedInboxOrder);
             var current = await episodes.CreateCurrentAsync((await episodes.GetCurrentAsync()).Generation);
             for (var i = 4; i <= 5; i++)
             {
@@ -89,7 +93,9 @@ static class BackupTests
                 }
             }
             Check((await new EpisodeService(Connection(targetDb)).ListAsync()).SequenceEqual(episodeBefore) && await new EpisodeService(Connection(targetDb)).GetCurrentAsync() == currentBefore, "fresh service current and history");
-            Check((await new CompositionService(Connection(targetDb)).GetEpisodeAsync(old.Id)).Topics.Select(t => t.Id).SequenceEqual(new[] { all[5], all[4] }), "historical ordering");
+            var restoredComposition = new CompositionService(Connection(targetDb));
+            Check((await restoredComposition.GetEpisodeAsync(old.Id)).Topics.Select(t => t.Id).SequenceEqual(new[] { all[5], all[4] }), "historical ordering");
+            Check((await restoredComposition.GetFolderAsync(SystemFolder.Inbox)).Select(t => t.Id).SequenceEqual(savedInboxOrder), "shared Inbox order after offline MySQL restore");
             var repeated = await reopened.CreateAsync(new("replacement", "replacement", "replacement", "other", "telegram:backup:0"));
             Check(!repeated.Created && repeated.Topic.Id == all[0], "delivery knowledge retained");
             pass("offline full-schema backup and real MySQL/managed-original roundtrip; fresh-service fields, episodes, order, repeat delivery");

@@ -9,6 +9,7 @@ internal sealed record PreparationSource(string SourceId, string Text);
 // Provenance and invariant checks complement a separate evidence-bearing semantic review.
 internal static partial class SourceFidelity
 {
+    internal const int MaxSummaryProse = 1200;
     internal static string WithoutLinks(string text)
     {
         foreach (var link in WebSourceService.ExtractLinks(text)) text = text.Replace(link, "", StringComparison.Ordinal);
@@ -59,7 +60,7 @@ internal static partial class SourceFidelity
         var trailingStart = endings.Count == 0 ? 0 : endings[^1].Index + endings[^1].Length;
         // Final prose need not end in punctuation; empty citation parentheses are not a sentence.
         var sentences = endings.Count + (prose[trailingStart..].Any(char.IsLetterOrDigit) ? 1 : 0);
-        if (prose.Length is 0 or > 1200 || prose.IndexOfAny(['[', ']', '<', '>']) >= 0
+        if (prose.Length is 0 or > MaxSummaryProse || prose.IndexOfAny(['[', ']', '<', '>']) >= 0
             || Regex.IsMatch(prose, @"^\s*(?:#|[-*]\s|\d+[.)]\s)", RegexOptions.Multiline)
             || sentences > 2) Fail("bounded two-sentence summary");
     }

@@ -48,6 +48,24 @@ public static class CloudBackupTests
             for (var i = 0; i < 205; i++) tx.Set("technical-test:" + i.ToString("D4", CultureInfo.InvariantCulture), new { Index = i });
             return Task.FromResult(true);
         });
+        var composition = new CloudCompositionService(workspace);
+        var topics = new CloudTopicService(workspace);
+        async Task Arrive()
+        {
+            var raw = (await topics.CreateAsync(new("recovery original", "Recovery headline", "Recovery notes", "fixture"))).Topic;
+            await composition.MoveToFolderAsync(raw.Id, raw.Revision, SystemFolder.Inbox);
+        }
+        await Arrive(); await Arrive();
+        var unranked = (await composition.GetFolderAsync(SystemFolder.Inbox)).Select(t => t.Id).ToArray();
+        await using (var predecessor = WorkspaceArchive.PrivateTemporaryFile())
+        {
+            await CloudBackup.ExportAsync(workspace, predecessor); predecessor.Position = 0;
+            var previous = await Empty(); await CloudBackup.RestoreAsync(previous, predecessor);
+            check((await new CloudCompositionService(previous).GetFolderAsync(SystemFolder.Inbox)).Select(t => t.Id).SequenceEqual(unranked.Order()),
+                "pre-rank Storage archive restores Inbox in UUID order");
+        }
+        var savedInbox = unranked.Reverse().ToArray();
+        await composition.ReorderInboxAsync(unranked, savedInbox);
         var pinned = await workspace.ReadAsync();
         await using var backup = WorkspaceArchive.PrivateTemporaryFile();
         var exported = await CloudBackup.ExportAsync(workspace, backup);
@@ -56,6 +74,8 @@ public static class CloudBackupTests
         var imported = await CloudBackup.RestoreAsync(restored, backup);
         var snapshot = await restored.ReadAsync();
         check(imported == exported.Workspace && snapshot.Generation == pinned.Generation && snapshot.Keys().SequenceEqual(pinned.Keys()), "backup restores exact committed key inventory and generation including receipts");
+        check((await new CloudCompositionService(restored).GetFolderAsync(SystemFolder.Inbox)).Select(t => t.Id).SequenceEqual(savedInbox),
+            "Storage backup/restore preserves the saved Inbox sequence");
         var actualTopic = await snapshot.GetAsync<CloudTopicRecord>(CloudRecords.TopicKey(id));
         check(actualTopic is not null && actualTopic.Id == id && actualTopic.Revision == 29 && actualTopic.SourceUniqueId == source && actualTopic.Title == "" &&
             actualTopic.OriginalContent == original && actualTopic.FinalContent == final && actualTopic.Attachments.Single() == info,
@@ -85,10 +105,22 @@ public static class CloudBackupTests
         foreach (var mode in new[] { "missing-bytes", "corrupt-manifest", "duplicate-path", "duplicate-key", "zip-slip", "tampered-bytes", "tampered-record", "invalid-domain", "invalid-completion-folder", "unsupported-schema" })
         {
             var target = await Empty(); backup.Position = 0; await using var damaged = WorkspaceArchive.PrivateTemporaryFile();
-            await Damage(backup, damaged, mode); damaged.Position = 0;
+            await Damage(backup, damaged, mode, mode == "invalid-domain" ? CloudRecords.TopicKey(id) : CloudRecords.CompletionKey(attempt)); damaged.Position = 0;
             await Reject(() => CloudBackup.RestoreAsync(target, damaged));
             var untouched = await target.ReadAsync();
             check(untouched.Generation == 0 && !untouched.Keys().Any(), mode + " rejected before activation on real empty storage");
+        }
+        // A structurally valid raw archive with a position attached to an Episode topic is not recoverable.
+        await restored.MutateAsync((tx, _) =>
+        {
+            tx.Set("inbox-position:" + id.ToString("D"), new { TopicId = id, Position = 99L });
+            return Task.FromResult(true);
+        });
+        await using (var invalid = WorkspaceArchive.PrivateTemporaryFile())
+        {
+            await restored.ExportArchiveAsync(invalid); invalid.Position = 0;
+            var target = await Empty(); await Reject(() => CloudBackup.RestoreAsync(target, invalid));
+            check((await target.ReadAsync()).Generation == 0, "Inbox rank for an Episode member is refused before recovery activation");
         }
         var missing = await Empty(); var missingTopic = Guid.NewGuid();
         await missing.MutateAsync((tx, ct) =>
@@ -132,7 +164,7 @@ public static class CloudBackupTests
         catch (Exception error) when (error is InvalidDataException or InvalidOperationException or ArgumentException or IOException or Azure.RequestFailedException) { return; }
         throw new Exception("Expected recovery validation to reject the operation.");
     }
-    private static async Task Damage(Stream source, Stream output, string mode)
+    private static async Task Damage(Stream source, Stream output, string mode, string recordKey)
     {
         using var input = new ZipArchive(source, ZipArchiveMode.Read, leaveOpen: true);
         using var result = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true);
@@ -142,8 +174,7 @@ public static class CloudBackupTests
         string? changedPath = null; byte[]? changedPayload = null;
         if (mode is "invalid-domain" or "invalid-completion-folder")
         {
-            var prefix = mode == "invalid-domain" ? "topic:" : "completion:";
-            var row = manifest["Records"]!.AsArray().Single(x => x!["Key"]!.GetValue<string>().StartsWith(prefix, StringComparison.Ordinal))!;
+            var row = manifest["Records"]!.AsArray().Single(x => x!["Key"]!.GetValue<string>() == recordKey)!;
             changedPath = row["Path"]!.GetValue<string>();
             using var reader = new StreamReader(input.GetEntry(changedPath)!.Open());
             var payload = JsonNode.Parse(await reader.ReadToEndAsync())!.AsObject();
@@ -194,7 +225,6 @@ public static class CloudBackupTests
         try
         {
             settings.Database = name; var sourceConnection = settings.ConnectionString;
-            await SchemaMigrator.ApplyAsync(sourceConnection);
             await using var source = new MySqlConnection(sourceConnection); await source.OpenAsync();
             var episode = Guid.NewGuid(); var topic = Guid.NewGuid(); var attachment = Guid.NewGuid(); var attempt = Guid.NewGuid();
             var bytes = Encoding.UTF8.GetBytes("isolated migration physical original\0\u00ff"); var hash = Convert.ToHexString(SHA256.HashData(bytes));
@@ -205,6 +235,42 @@ public static class CloudBackupTests
                 foreach (var (key, value) in values) command.Parameters.AddWithValue(key, value);
                 await command.ExecuteNonQueryAsync();
             }
+            await Sql("CREATE TABLE SchemaVersions (Version INT PRIMARY KEY, Sha256 CHAR(64) NOT NULL) ENGINE=InnoDB");
+            var assembly = typeof(SchemaMigrator).Assembly;
+            var orderMigration = "";
+            foreach (var resource in assembly.GetManifestResourceNames().Where(n => n.EndsWith(".sql", StringComparison.Ordinal)).Order())
+            {
+                var version = int.Parse(resource.Split('.')[^2].Split('_')[0], CultureInfo.InvariantCulture);
+                using var reader = new StreamReader(assembly.GetManifestResourceStream(resource)!);
+                var script = await reader.ReadToEndAsync();
+                if (version == 17) { orderMigration = script; break; }
+                await Sql(script);
+                await Sql("INSERT INTO SchemaVersions VALUES (@version,@sha)", ("version", version), ("sha", Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(script)))));
+            }
+            if (orderMigration.Length == 0) throw new InvalidOperationException("Inbox order migration is missing.");
+            var inbox = new[] { Guid.Parse("00000000-0000-0000-0000-000000000001"), Guid.Parse("00000000-0000-0000-0000-000000000002") };
+            foreach (var member in inbox.Reverse())
+            {
+                await Sql("INSERT INTO Topics VALUES (@id,'predecessor original','Existing title','Existing notes','fixture',NULL,7)", ("id", member.ToString("D")));
+                await Sql("INSERT INTO TopicLocations VALUES (@id,'Inbox',NULL,NULL)", ("id", member.ToString("D")));
+            }
+            await using (var beforeOrder = await CloudMigration.PrepareAsync(sourceConnection, root))
+            {
+                var target = await empty(); await beforeOrder.ImportIntoEmptyAsync(target);
+                var contents = await new CloudCompositionService(target).GetFolderAsync(SystemFolder.Inbox);
+                check(!beforeOrder.Report.SourceRows.ContainsKey("InboxPositions") && contents.Select(t => t.Id).SequenceEqual(inbox) && contents.All(t => t.Revision == 7),
+                    "populated pre-Inbox-order SQL history imports unranked Topics without changing their revisions");
+            }
+            await Sql(orderMigration);
+            await Reject(() => CloudMigration.PrepareAsync(sourceConnection, root));
+            await SchemaMigrator.ApplyAsync(sourceConnection);
+            await SchemaMigrator.ApplyAsync(sourceConnection);
+            var sqlComposition = new CompositionService(sourceConnection);
+            var upgraded = await sqlComposition.GetFolderAsync(SystemFolder.Inbox);
+            check(upgraded.Select(t => t.Id).SequenceEqual(inbox) && upgraded.All(t => t is { Revision: 7, FinalContent: "Existing notes" }),
+                "forward MySQL upgrade completes interrupted DDL and leaves existing Inbox unranked and unedited");
+            var savedInbox = inbox.Reverse().ToArray();
+            await sqlComposition.ReorderInboxAsync(inbox, savedInbox);
             async Task ObserveFiring(string scheduler)
             {
                 await using var query = new MySqlCommand("SELECT TIMES_TRIGGERED FROM QRTZ_SIMPLE_TRIGGERS WHERE SCHED_NAME=@name", source);
@@ -261,8 +327,10 @@ public static class CloudBackupTests
             {
                 check(plan.Report.SourceRows["QRTZ_JOB_DETAILS"] == 2 && plan.Report.SourceRows["QRTZ_TRIGGERS"] == 2 && plan.Report.SourceRows["QRTZ_SIMPLE_TRIGGERS"] == 2 &&
                     plan.Report.SourceRows["QRTZ_FIRED_TRIGGERS"] == 0 && plan.Report.SourceRows["QRTZ_SCHEDULER_STATE"] == 0, "real Quartz definitions remain after shutdown and fixture-only ownership reconciliation");
-                check(plan.Report.CutoverAllowed && plan.Report.SourceRows["Topics"] == 2 && plan.Report.SourceRows["TopicAttachments"] == 1, "known retained Quartz definitions do not block migration");
+                check(plan.Report.CutoverAllowed && plan.Report.SourceRows["Topics"] == 4 && plan.Report.SourceRows["TopicAttachments"] == 1, "known retained Quartz definitions do not block migration");
                 var target = await empty(); await plan.ImportIntoEmptyAsync(target); var snapshot = await target.ReadAsync();
+                check(plan.Report.SourceRows["InboxPositions"] == 2 && (await new CloudCompositionService(target).GetFolderAsync(SystemFolder.Inbox)).Select(t => t.Id).SequenceEqual(savedInbox),
+                    "current SQL-to-Storage conversion preserves the committed Inbox positions");
                 var restored = await snapshot.GetAsync<CloudTopicRecord>(CloudRecords.TopicKey(topic));
                 check(restored?.Revision == 31 && restored.SourceUniqueId == "telegram:-123:4" && restored.OriginalContent.Length == 180_000 && restored.FinalContent.Length == 220_000 &&
                     await snapshot.GetAsync<CloudCurrentRecord>("current") == new CloudCurrentRecord(23, episode) &&

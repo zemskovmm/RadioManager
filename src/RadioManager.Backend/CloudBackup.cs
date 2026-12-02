@@ -62,8 +62,10 @@ public static class CloudBackup
             !package.Manifest.Records.Any(x => x.Key == "migration-gate")) throw new InvalidDataException("SQL staging archive lacks its required migration gate.");
         var topics = new Dictionary<Guid, (long Revision, string? Source)>();
         var locations = new Dictionary<Guid, CloudLocationRecord>(); var episodes = new Dictionary<Guid, CloudEpisodeRecord>();
+        var inboxPositions = new Dictionary<Guid, long>();
         var sources = new Dictionary<string, CloudSourceRecord>(StringComparer.Ordinal); var completions = new List<CloudCompletionRecord>();
         var processing = new List<ProcessingDiagnostics>(); CloudCurrentRecord? current = null;
+        var headlineTopics = new HashSet<Guid>();
         foreach (var entry in package.Manifest.Records)
         {
             var key = entry.Key!;
@@ -91,10 +93,26 @@ public static class CloudBackup
                 var episode = row.Folder is null && row.EpisodeId is not null && row.EpisodeOrder >= 0;
                 if (key != CloudRecords.LocationKey(row.TopicId) || (!folder && !episode) || !locations.TryAdd(row.TopicId, row)) throw new InvalidDataException("Invalid Topic location recovery identity.");
             }
+            else if (key.StartsWith(CloudRecords.InboxPositionPrefix, StringComparison.Ordinal))
+            {
+                var row = Decode<CloudInboxPosition>(bytes, "TopicId", "Position");
+                if (key != CloudRecords.InboxPositionKey(row.TopicId) || row.Position < 0 || !inboxPositions.TryAdd(row.TopicId, row.Position))
+                    throw new InvalidDataException("Invalid Inbox recovery position.");
+            }
             else if (key.StartsWith("episode:", StringComparison.Ordinal))
             {
                 var row = Decode<CloudEpisodeRecord>(bytes, "Id", "BroadcastDate", "Theme", "Aired", "Revision");
                 if (key != CloudRecords.EpisodeKey(row.Id) || row.Id == Guid.Empty || row.Revision < 1 || !episodes.TryAdd(row.Id, row)) throw new InvalidDataException("Invalid Episode recovery identity.");
+            }
+            else if (key == CloudNewsReportService.WordingKey)
+            {
+                var wording = Decode<NewsReportWording>(bytes, "Opening", "Closing", "Revision");
+                if (!wording.IsValid || wording.Revision < 1) throw new InvalidDataException("Invalid news report wording.");
+            }
+            else if (key.StartsWith("report-headline:", StringComparison.Ordinal))
+            {
+                var h = Decode<ReportHeadline>(bytes, "TopicId", "TitleHash", "IncludeTitle");
+                if (!h.IsValid || key != ReportHeadline.Key(h.TopicId) || !headlineTopics.Add(h.TopicId)) throw new InvalidDataException("Invalid report headline decision.");
             }
             else if (key == "current")
             {
@@ -126,6 +144,9 @@ public static class CloudBackup
             }
         }
         if (!topics.Keys.ToHashSet().SetEquals(locations.Keys)) throw new InvalidDataException("Topic and location recovery counts disagree.");
+        if (inboxPositions.Keys.Any(id => locations.GetValueOrDefault(id)?.Folder != SystemFolder.Inbox) ||
+            inboxPositions.Values.Distinct().Count() != inboxPositions.Count)
+            throw new InvalidDataException("Recovered Inbox membership/order is inconsistent.");
         var positions = new HashSet<(Guid, long)>();
         foreach (var row in locations.Values)
             if (row.EpisodeId is Guid episode && (!episodes.ContainsKey(episode) || !positions.Add((episode, row.EpisodeOrder!.Value))))
@@ -137,6 +158,7 @@ public static class CloudBackup
             if (!topics.TryGetValue(row.TopicId, out var topic) || topic.Source != source) throw new InvalidDataException("Source uniqueness reference is inconsistent.");
         foreach (var row in processing)
             if (!topics.ContainsKey(row.TopicId)) throw new InvalidDataException("Processing Topic recovery reference is missing.");
+        if (headlineTopics.Any(id => !topics.ContainsKey(id))) throw new InvalidDataException("Report headline Topic recovery reference is missing.");
         foreach (var row in completions)
             if (!topics.TryGetValue(row.TopicId, out var topic) || topic.Revision < row.TopicRevision) throw new InvalidDataException("Completion Topic recovery reference is inconsistent.");
     }

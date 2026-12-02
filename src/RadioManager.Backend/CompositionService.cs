@@ -11,15 +11,20 @@ public sealed class ProcessingEntryProhibitedException() : Exception("Clear Fina
 // The gate also serializes historical composition, avoiding source/destination lock inversions.
 public sealed class CompositionService(string connectionString) : ICompositionService
 {
+    private const string InboxMembers = "FROM TopicLocations l LEFT JOIN InboxPositions p USING (TopicId) WHERE l.Folder='Inbox' ORDER BY p.Position IS NULL,p.Position,l.TopicId";
+
     public async Task<EpisodeContents> GetEpisodeAsync(Guid id, CancellationToken cancellationToken = default)
     {
         await using var c = await Connect(cancellationToken);
         await using var tx = await c.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
-        var episode = await EpisodeService.Get(c, tx, id, cancellationToken) ?? throw new KeyNotFoundException("Episode not found.");
-        var topics = await ReadContents(c, tx, "EpisodeId=@value ORDER BY EpisodeOrder", id.ToString(), cancellationToken);
+        var contents = await ReadEpisodeAsync(c, tx, id, cancellationToken);
         await tx.CommitAsync(cancellationToken);
-        return new(episode, topics);
+        return contents;
     }
+
+    internal static async Task<EpisodeContents> ReadEpisodeAsync(MySqlConnection c, MySqlTransaction tx, Guid id, CancellationToken ct)
+        => new(await EpisodeService.Get(c, tx, id, ct) ?? throw new KeyNotFoundException("Episode not found."),
+            await ReadContents(c, tx, "EpisodeId=@value ORDER BY EpisodeOrder", id.ToString(), ct));
 
     public async Task<CurrentEpisodeContents> GetCurrentAsync(CancellationToken cancellationToken = default)
     {
@@ -38,15 +43,35 @@ public sealed class CompositionService(string connectionString) : ICompositionSe
         return new(new(generation, episode), topics);
     }
 
-    // Folder order is stable UUID ascending; there is no independent persisted card/excerpt model.
     public async Task<IReadOnlyList<Topic>> GetFolderAsync(SystemFolder folder, CancellationToken cancellationToken = default)
     {
         ValidateFolder(folder);
         await using var c = await Connect(cancellationToken);
         await using var tx = await c.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
-        var topics = await ReadContents(c, tx, "Folder=@value ORDER BY TopicId", TopicService.FolderNames[(int)folder], cancellationToken);
+        var topics = folder == SystemFolder.Inbox
+            ? await ReadTopics(c, tx, await ReadIds(c, tx, "SELECT l.TopicId " + InboxMembers, cancellationToken), cancellationToken)
+            : await ReadContents(c, tx, "Folder=@value ORDER BY TopicId", TopicService.FolderNames[(int)folder], cancellationToken);
         await tx.CommitAsync(cancellationToken);
         return topics;
+    }
+
+    public async Task ReorderInboxAsync(IReadOnlyList<Guid> expectedOrder, IReadOnlyList<Guid> topicIds, CancellationToken cancellationToken = default)
+    {
+        var expected = expectedOrder.ToArray(); var ids = topicIds.ToArray();
+        await using var c = await Connect(cancellationToken);
+        await using var tx = await c.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        // The current-slot gate also serializes all moves and preparation/Review arrivals.
+        await EpisodeService.LockCurrent(c, tx, cancellationToken);
+        var current = await ReadIds(c, tx, "SELECT l.TopicId " + InboxMembers, cancellationToken);
+        InboxOrder.Validate(current, expected, ids);
+        if (!expected.SequenceEqual(ids))
+        {
+            await Execute(c, tx, "DELETE FROM InboxPositions", cancellationToken);
+            for (var i = 0; i < ids.Length; i++)
+                await Execute(c, tx, "INSERT INTO InboxPositions (TopicId,Position) VALUES (@id,@position)", cancellationToken,
+                    ("id", ids[i].ToString()), ("position", i));
+        }
+        await tx.CommitAsync(cancellationToken);
     }
 
     public Task<Topic> MoveToFolderAsync(Guid id, long expectedRevision, SystemFolder folder, long? expectedSourceEpisodeRevision = null, CancellationToken cancellationToken = default)
@@ -112,6 +137,8 @@ public sealed class CompositionService(string connectionString) : ICompositionSe
 
     internal static async Task ApplyMovement(MySqlConnection c, MySqlTransaction tx, Topic topic, SystemFolder? folder, Guid? target, CancellationToken ct)
     {
+        if (topic.Location.Folder == SystemFolder.Inbox && folder != SystemFolder.Inbox)
+            await Execute(c, tx, "DELETE FROM InboxPositions WHERE TopicId=@id", ct, ("id", topic.Id.ToString()));
         if (topic.Location.Folder == SystemFolder.AiProcessing)
             await Execute(c, tx, "UPDATE ProcessingWork SET AttemptId=NULL,LeaseUntil=NULL,RetryAt=NULL,Stage='Cancelled',UpdatedAt=UTC_TIMESTAMP(6) WHERE TopicId=@id", ct, ("id", topic.Id.ToString()));
         long? order = target is null ? null : await NextOrder(c, tx, target.Value, ct);
@@ -150,11 +177,20 @@ public sealed class CompositionService(string connectionString) : ICompositionSe
     }
 
     private static async Task<IReadOnlyList<Topic>> ReadContents(MySqlConnection c, MySqlTransaction tx, string predicate, string value, CancellationToken ct)
+        => await ReadTopics(c, tx, await ReadIds(c, tx, "SELECT TopicId FROM TopicLocations WHERE " + predicate, ct, ("value", value)), ct);
+
+    private static async Task<List<Guid>> ReadIds(MySqlConnection c, MySqlTransaction tx, string query, CancellationToken ct,
+        params (string Name, object? Value)[] values)
     {
         var ids = new List<Guid>();
-        await using (var cmd = Command(c, tx, "SELECT TopicId FROM TopicLocations WHERE " + predicate, ("value", value)))
+        await using (var cmd = Command(c, tx, query, values))
         await using (var reader = await cmd.ExecuteReaderAsync(ct))
             while (await reader.ReadAsync(ct)) ids.Add(reader.GetGuid(0));
+        return ids;
+    }
+
+    private static async Task<IReadOnlyList<Topic>> ReadTopics(MySqlConnection c, MySqlTransaction tx, List<Guid> ids, CancellationToken ct)
+    {
         var topics = new List<Topic>(ids.Count);
         foreach (var id in ids) topics.Add((await TopicService.ReadTopic(c, tx, id, ct))!);
         return topics.AsReadOnly();

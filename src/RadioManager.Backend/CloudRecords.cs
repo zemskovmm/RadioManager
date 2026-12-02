@@ -5,6 +5,7 @@ namespace RadioManager.Backend;
 public sealed record CloudTopicRecord(Guid Id, string OriginalContent, string? Title, string FinalContent, string Source,
     string? SourceUniqueId, long Revision, IReadOnlyList<AttachmentInfo> Attachments);
 public sealed record CloudLocationRecord(Guid TopicId, SystemFolder? Folder, Guid? EpisodeId, long? EpisodeOrder);
+internal sealed record CloudInboxPosition(Guid TopicId, long Position);
 public sealed record CloudEpisodeRecord(Guid Id, DateOnly? BroadcastDate, string? Theme, bool Aired, long Revision);
 public sealed record CloudCurrentRecord(long Generation, Guid? EpisodeId);
 public sealed record CloudSourceRecord(string SourceUniqueId, Guid TopicId);
@@ -17,6 +18,8 @@ public static class CloudRecords
 {
     public static string TopicKey(Guid id) => "topic:" + id.ToString("D");
     public static string LocationKey(Guid id) => "location:" + id.ToString("D");
+    internal const string InboxPositionPrefix = "inbox-position:";
+    internal static string InboxPositionKey(Guid id) => InboxPositionPrefix + id.ToString("D");
     public static string EpisodeKey(Guid id) => "episode:" + id.ToString("D");
     public static string ProcessingKey(Guid id) => "processing:" + id.ToString("D");
     public static string CompletionKey(Guid id) => "completion:" + id.ToString("D");

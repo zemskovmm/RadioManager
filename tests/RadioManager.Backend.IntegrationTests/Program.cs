@@ -95,7 +95,11 @@ try
     // Simulate interruption after DDL and before the version record.
     await Execute(sql, "DELETE FROM SchemaVersions");
     await SchemaMigrator.ApplyAsync(connectionString);
-    Check(Convert.ToInt32(await Scalar(sql, "SELECT COUNT(*) FROM SchemaVersions")) == 15, "repeatable migration"); Pass("versioned repeatable schema");
+    var versions = typeof(SchemaMigrator).Assembly.GetManifestResourceNames().Where(n => n.EndsWith(".sql", StringComparison.Ordinal))
+        .Select(n => int.Parse(n.Split('.')[^2].Split('_')[0], System.Globalization.CultureInfo.InvariantCulture)).Order().ToArray();
+    Check(versions.Contains(16) && versions.Contains(17) && versions.Contains(18) && (string?)await Scalar(sql, "SELECT GROUP_CONCAT(Version ORDER BY Version) FROM SchemaVersions") == string.Join(',', versions),
+        "every declared schema version, including 016, 017 and 018, is recorded exactly once after rerun");
+    Pass("versioned repeatable schema");
     // A small bounded pool also guards against opening a second connection while retaining the first.
     var serviceString = new MySqlConnectionStringBuilder(connectionString) { MaximumPoolSize = 4 }.ConnectionString;
     Check((string?)await Scalar(sql, "SELECT Theme FROM Episodes WHERE Id='00000000-0000-0000-0000-000000000001'") == "legacy",

@@ -11,6 +11,7 @@ static class CompositionTests
         var episodes = new EpisodeService(cs);
         var service = new CompositionService(cs);
         await using var sql = new MySqlConnection(cs); await sql.OpenAsync();
+        await InboxOrderInterleaving(cs, root, pass);
         // Finish any predecessor test's current episode and begin with a virtual slot.
         await episodes.AirCurrentAsync(await episodes.GetCurrentAsync());
         var virtualCurrent = await service.GetCurrentAsync();
@@ -138,6 +139,47 @@ static class CompositionTests
 
         async Task<long> Scalar(string command) { await using var cmd = new MySqlCommand(command, sql); return Convert.ToInt64(await cmd.ExecuteScalarAsync()); }
         async Task Exec(string command, Guid? id = null) { await using var cmd = new MySqlCommand(command, sql); if (id is not null) cmd.Parameters.AddWithValue("id", id.ToString()); await cmd.ExecuteNonQueryAsync(); }
+    }
+    private static async Task InboxOrderInterleaving(string cs, string root, Action<string> pass)
+    {
+        var topics = new TopicService(cs, new ManagedAttachmentStore(root));
+        ICompositionService first = new CompositionService(cs), second = new CompositionService(cs);
+        async Task<Guid[]> Inbox(ICompositionService composition) => (await composition.GetFolderAsync(SystemFolder.Inbox)).Select(t => t.Id).ToArray();
+        async Task<Topic> Arrive(string title)
+        {
+            var raw = (await topics.CreateAsync(new("original", title, "prepared", "source"))).Topic;
+            return await first.MoveToFolderAsync(raw.Id, raw.Revision, SystemFolder.Inbox);
+        }
+
+        await Arrive("One"); await Arrive("Two"); await Arrive("Three");
+        var baseline = await Inbox(first);
+        var reverse = baseline.Reverse().ToArray();
+        var a = (await topics.GetAsync(reverse[0]))!;
+        await first.ReorderInboxAsync(baseline, reverse);
+        Check((await Inbox(second)).SequenceEqual(reverse), "reverse Inbox order is durable across composition instances");
+        await Throws<EditorialConflictException>(() => second.ReorderInboxAsync(baseline, baseline));
+        await Throws<EditorialConflictException>(() => second.ReorderInboxAsync(reverse, [.. reverse.Skip(1), reverse[1]]));
+        await Throws<EditorialConflictException>(() => second.ReorderInboxAsync(reverse, [.. reverse.Skip(1), Guid.NewGuid()]));
+        Check((await Inbox(second)).SequenceEqual(reverse), "stale and malformed Inbox permutations do not change order");
+
+        await using var sql = new MySqlConnection(cs); await sql.OpenAsync();
+        async Task Exec(string statement) { await using var cmd = new MySqlCommand(statement, sql); await cmd.ExecuteNonQueryAsync(); }
+        await Exec("CREATE TRIGGER reject_inbox_position BEFORE INSERT ON InboxPositions FOR EACH ROW SET NEW.Position=IF(NEW.Position=1,-1,NEW.Position)");
+        try { await Throws<MySqlException>(() => first.ReorderInboxAsync(reverse, baseline)); }
+        finally { await Exec("DROP TRIGGER reject_inbox_position"); }
+        Check((await Inbox(second)).SequenceEqual(reverse), "MySQL rolls back already-written and deleted ranks when a later insert fails");
+
+        var edited = await topics.SaveAsync(a.Id, new(a.Revision, a.OriginalContent, "An editorial edit", a.FinalContent));
+        var arrival = await Arrive("New Inbox item");
+        await Throws<EditorialConflictException>(() => second.ReorderInboxAsync(reverse, baseline));
+        Check((await Inbox(second)).SequenceEqual(reverse.Append(arrival.Id)), "new Inbox arrival appears after ranked items and invalidates stale membership");
+        var left = await second.MoveToFolderAsync(edited.Id, edited.Revision, SystemFolder.Review);
+        await Throws<EditorialConflictException>(() => first.ReorderInboxAsync([.. reverse, arrival.Id], [.. baseline, arrival.Id]));
+        await second.MoveToFolderAsync(left.Id, left.Revision, SystemFolder.Inbox);
+        var reopened = await second.GetFolderAsync(SystemFolder.Inbox);
+        Check(reopened.Select(t => t.Id).SequenceEqual(reverse.Skip(1).Concat(new[] { a.Id, arrival.Id }.Order()))
+            && reopened.Single(t => t.Id == a.Id).Title == edited.Title, "returning Inbox member has no old rank and keeps its editorial edit");
+        pass("Inbox reorder persists atomically across presenters, rejects stale order/membership, and drops former ranks");
     }
     private static async Task<bool> Win(Func<Task> action) { try { await action(); return true; } catch (EpisodeConflictException) { return false; } catch (EditorialConflictException) { return false; } }
     private static async Task Throws<T>(Func<Task> action) where T : Exception { try { await action(); } catch (T) { return; } throw new InvalidOperationException("Expected " + typeof(T).Name); }

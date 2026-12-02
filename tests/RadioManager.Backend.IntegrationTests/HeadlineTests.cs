@@ -92,6 +92,9 @@ static class HeadlineTests
             Check(saved.Title == subject && saved.OriginalContent == submitted
                 && saved.FinalContent.StartsWith("Unconfirmed submitted note:"), "Review title is just the news; the body retains its caveat");
             SourceFidelity.Summary(saved.FinalContent);
+            var aired = new Episode(Guid.NewGuid(), null, null, Aired: true, Revision: 1, IsCurrent: false);
+            Check(new NewsReportWording("", "", 0).Format(new(aired, [saved])) == "Supporting details could not be verified.",
+                "the actual persisted fallback headline and submitted excerpt stay out of listener copy");
         }
         pass("ready lead: Review title is the news headline alone");
         await Exercise("Alderwick opens library", opening, true, toReview: true);

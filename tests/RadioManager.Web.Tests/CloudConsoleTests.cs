@@ -79,11 +79,19 @@ public static class CloudConsoleTests
                 "## Cloud article\nA retained **fact**.", "Fixture presenter", Attachments:
                 [new("cloud-original.txt", "text/plain", AttachmentKind.Attachment, new MemoryStream(bytes))]))).Topic;
             editable = await composition.MoveToFolderAsync(editable.Id, editable.Revision, SystemFolder.Inbox);
-            var archive = (await topics.CreateAsync(new("Archive original", "Archive cloud item", "Archived astronomy bulletin.", "Fixture archive"))).Topic;
+            foreach (var title in new[] { "Morning brief", "Evening brief" })
+            {
+                var brief = (await topics.CreateAsync(new(title, title, "Bulletin notes.", "Fixture presenter"))).Topic;
+                await composition.MoveToFolderAsync(brief.Id, brief.Revision, SystemFolder.Inbox);
+            }
+            var archive = (await topics.CreateAsync(new("Archive original", "Call the producer off air", "Unconfirmed lead: a private note.", "Fixture archive"))).Topic;
+            archive = await topics.SaveAsync(archive.Id, new(archive.Revision, archive.OriginalContent, "Archive cloud item", "Archived astronomy bulletin."));
             await composition.AppendToCurrentAsync(archive.Id, archive.Revision, await episodes.GetCurrentAsync());
             var aired = await episodes.AirCurrentAsync(await episodes.GetCurrentAsync());
             await episodes.SaveAsync(aired.HistoricalEpisode.Id, new(aired.HistoricalEpisode.Revision, new DateOnly(2026, 11, 1), "Cloud archive theme", true));
-            var running = (await topics.CreateAsync(new("Current original", "Cloud running order item", "Current programme notes.", "Fixture presenter"))).Topic;
+            var running = (await topics.CreateAsync(new("Current original", "Cloud running order item", "Cloud running order item\nCurrent programme notes.", "Fixture presenter"))).Topic;
+            // Pre-release topics had no headline provenance. Remove only this disposable fixture's decision.
+            await workspace.MutateAsync((tx, _) => { tx.Delete("report-headline:" + running.Id.ToString("D")); return Task.FromResult(true); });
             await composition.AppendToCurrentAsync(running.Id, running.Revision, await episodes.GetCurrentAsync());
             var current = await episodes.GetCurrentAsync();
             var review = (await topics.CreateAsync(new("Review original", "Cloud review item", "Review notes.", "Fixture reviewer"))).Topic;
@@ -132,7 +140,7 @@ public static class CloudConsoleTests
             // Only a private file rendezvous drives a second writer/readback; no test HTTP routes or auth bypass.
             while (!process.HasExited)
             {
-                foreach (var action in new[] { "assert-opened", "embedding-outage", "assert-saved", "concurrent-save", "assert-conflict", "assert-order", "assert-final" })
+                foreach (var action in new[] { "assert-opened", "embedding-outage", "assert-saved", "concurrent-save", "assert-conflict", "assert-order", "edit-running", "assert-final" })
                 {
                     var signal = Path.Combine(root, action);
                     if (!File.Exists(signal)) continue;
@@ -159,6 +167,12 @@ public static class CloudConsoleTests
                         var ordered = await new CloudCompositionService(reopened).GetCurrentAsync(deadline.Token);
                         Require(ordered.Current.Episode?.Id == current.Episode!.Id && ordered.Topics.Select(t => t.Id).SequenceEqual(new[] { editable.Id, running.Id }),
                             "browser append/reorder persisted through real Storage");
+                        Require(actual.FinalContent == "## Concurrent article\nOther presenter durable note.", "dropping a card does not save the pending editor input");
+                    }
+                    if (action == "edit-running")
+                    {
+                        var other = (await reader.GetAsync(running.Id, deadline.Token))!;
+                        await reader.SaveAsync(other.Id, new(other.Revision, other.OriginalContent, other.Title, "Updated by another presenter."), deadline.Token);
                     }
                     if (action == "assert-final")
                     {
@@ -169,7 +183,7 @@ public static class CloudConsoleTests
                             && historical.Episode.Aired && !historical.Episode.IsCurrent && historical.Episode.BroadcastDate == new DateOnly(2026, 11, 12)
                             && historical.Episode.Theme == "Cloud browser programme" && historical.Topics.Select(t => t.Id).SequenceEqual(new[] { running.Id })
                             && actual.Location.Folder == SystemFolder.Inbox && actual.Title == "Other presenter title"
-                            && (await reopened.ReadAsync(deadline.Token)).Keys("location:").Count() == 4, "air/rollover/history/removal preserve unique Topic identities");
+                            && (await reopened.ReadAsync(deadline.Token)).Keys("location:").Count() == 6, "air/rollover/history/removal preserve unique Topic identities");
                         await using var content = await reader.OpenAttachmentAsync(actual.Id, actual.Attachments.Single().Id, deadline.Token);
                         Require(string.Equals(Convert.ToHexString(await SHA256.HashDataAsync(content, deadline.Token)), editable.Attachments.Single().Sha256, StringComparison.OrdinalIgnoreCase),
                             "physical original hash survives browser save and moves");
