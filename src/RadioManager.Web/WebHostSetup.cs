@@ -27,7 +27,7 @@ internal static class WebHostSetup
         var settings = PrivateSettings.Read(builder.Configuration);
         builder.Services.AddSingleton(settings);
         var protection = builder.Services.AddDataProtection().SetApplicationName("RadioManager.Web");
-        builder.Services.Configure<ForwardedHeadersOptions>(o => CloudHosting.ConfigureForwarding(o, settings.AzureContainerApps));
+        builder.Services.Configure<ForwardedHeadersOptions>(o => CloudHosting.ConfigureForwarding(o, settings.IngressNetworks));
         // Never let ASPNETCORE_FORWARDEDHEADERS_ENABLED install an unconstrained early middleware.
         // The explicit ACA branch below owns raw-header validation and middleware ordering.
         builder.Configuration["FORWARDEDHEADERS_ENABLED"] = "false";
@@ -111,7 +111,7 @@ internal static class WebHostSetup
         }
         builder.Services.AddHostedService<StorageReadiness>();
         var app = builder.Build();
-        if (settings.AzureContainerApps) CloudHosting.UseIngress(app);
+        if (settings.IngressNetworks.Count > 0) CloudHosting.UseIngress(app, settings.IngressNetworks);
         app.Use(async (context, next) =>
         {
             // Direct TLS remains the strict default; only explicit ACA ingress can establish the scheme.

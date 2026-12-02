@@ -24,10 +24,20 @@ internal static class CloudHosting
         System.Net.IPNetwork.Parse("10.0.0.0/8"), System.Net.IPNetwork.Parse("172.16.0.0/12"),
         System.Net.IPNetwork.Parse("192.168.0.0/16"), System.Net.IPNetwork.Parse("127.0.0.0/8"),
         System.Net.IPNetwork.Parse("::1/128"),
-        // The ingress peers on the pilot's managed ACA overlay are in this subnet.
+        // The pilot's original managed ACA ingress subnet.
         // Do not trust the whole shared-address (100.64.0.0/10) range.
         System.Net.IPNetwork.Parse("100.100.0.0/24")
     ];
+
+    internal static IReadOnlyList<System.Net.IPNetwork> ReadIngressNetworks(string? extraPeer)
+    {
+        if (string.IsNullOrEmpty(extraPeer)) return ProxyNetworks;
+        // The ACA-reserved range bounds configuration; it is NOT itself a trusted network.
+        if (!IPAddress.TryParse(extraPeer, out var ip) || ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork
+            || ip.ToString() != extraPeer || !System.Net.IPNetwork.Parse("100.100.0.0/17").Contains(ip))
+            throw new InvalidOperationException("RadioManager:AcaIngressPeer must be a single IPv4 address in the supported ACA overlay.");
+        return [.. ProxyNetworks, new System.Net.IPNetwork(ip, 32)];
+    }
 
     internal static void AddServices(WebApplicationBuilder builder, IDataProtectionBuilder protection)
     {
@@ -59,15 +69,15 @@ internal static class CloudHosting
         services.AddSingleton(sp => new TelegramWebhookAcceptance(telegram.BotId, telegram.Secret, sp.GetRequiredService<ITelegramUpdateAcceptor>()));
     }
 
-    internal static void ConfigureForwarding(ForwardedHeadersOptions options, bool enabled)
+    internal static void ConfigureForwarding(ForwardedHeadersOptions options, IReadOnlyList<System.Net.IPNetwork> networks)
     {
-        options.ForwardedHeaders = enabled ? ForwardedHeaders.XForwardedProto : ForwardedHeaders.None;
+        options.ForwardedHeaders = networks.Count > 0 ? ForwardedHeaders.XForwardedProto : ForwardedHeaders.None;
         options.ForwardLimit = 1;
         options.KnownProxies.Clear(); options.KnownIPNetworks.Clear();
-        foreach (var network in ProxyNetworks) options.KnownIPNetworks.Add(network);
+        foreach (var network in networks) options.KnownIPNetworks.Add(network);
     }
 
-    internal static void UseIngress(WebApplication app)
+    internal static void UseIngress(WebApplication app, IReadOnlyList<System.Net.IPNetwork> networks)
     {
         // Validate the unconsumed raw header AND the actual transport peer. ForwardLimit alone
         // would silently accept the final value of a supplied multi-hop scheme chain.
@@ -76,7 +86,7 @@ internal static class CloudHosting
             var peer = context.Connection.RemoteIpAddress;
             if (peer?.IsIPv4MappedToIPv6 == true) peer = peer.MapToIPv4();
             var proto = context.Request.Headers["X-Forwarded-Proto"];
-            if (peer is null || !ProxyNetworks.Any(n => n.Contains(peer)) || proto.Count != 1
+            if (peer is null || !networks.Any(n => n.Contains(peer)) || proto.Count != 1
                 || !string.Equals(proto[0], "https", StringComparison.Ordinal))
             { context.Response.StatusCode = StatusCodes.Status400BadRequest; return; }
             await next();

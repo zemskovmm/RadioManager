@@ -99,6 +99,9 @@ param researchEnabled bool = true
 @description('Normally empty: use the platform HTTPS origin. An override does not configure DNS, certificates or a custom domain; bind that host separately before use. No path, query, credentials or trailing slash.')
 param hostPublicOrigin string = ''
 
+@description('Optional single IPv4 address of an independently verified additional managed HTTPS ingress peer. Web only; empty grants no additional trust.')
+param acaIngressPeer string = ''
+
 @description('UTC reconciliation schedule. Every five minutes initially; the application must reconcile bounded work and exit.')
 param reconcileCron string = '*/5 * * * *'
 @minValue(30)
@@ -274,6 +277,7 @@ resource web 'Microsoft.App/containerApps@2025-07-01' = {
             { name: 'AZURE_CLIENT_ID', value: webIdentity.properties.clientId }
             { name: 'ASPNETCORE_ENVIRONMENT', value: 'Production' }
             { name: 'ASPNETCORE_HTTP_PORTS', value: '8080' }
+            { name: 'RadioManager__AcaIngressPeer', value: acaIngressPeer }
             { name: 'RadioManager__PublicOrigin', value: publicOrigin }
             { name: 'RADIOMANAGER_KEYS_CONTAINER', value: 'keys' }
             { name: 'Google__ClientId', secretRef: 'google-client-id' }

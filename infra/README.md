@@ -159,6 +159,14 @@ links in Telegram's Inbox and Review replies. Use an HTTPS origin that presenter
 can reach; a link still requires normal console sign-in. The scheduled jobs do
 not need this setting.
 
+If the managed ingress starts using a peer outside the existing trusted networks,
+correlate a normal HTTPS request with the transport peer on the serving replica.
+Set the **web-only** `acaIngressPeer` parameter (`RadioManager__AcaIngressPeer`)
+to that one verified IPv4 address. Leave it empty by default; remove or replace it
+when the peer changes. The accepted [ACA-reserved](https://learn.microsoft.com/azure/container-apps/custom-virtual-networks#restrictions-for-subnet-address-ranges)
+range `100.100.0.0/17` bounds the setting; only the configured address is added,
+not the range. Keep this value in the deployment parameters for subsequent releases.
+
 Web receives `RADIOMANAGER_TELEGRAM_BOT_ID` and secret-backed
 `RADIOMANAGER_TELEGRAM_USERNAME`, `RADIOMANAGER_TELEGRAM_USERS`, not the bot token
 or chat model credentials. Only the event job receives
