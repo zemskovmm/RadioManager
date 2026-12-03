@@ -35,16 +35,67 @@ static class ImagePreparationTests
         // Source ownership is checked even if a real retained image ID is guessed.
         var foreign = await New(); var owner = await New();
         await Throws<KeyNotFoundException>(() => topics.OpenAttachmentAsync(foreign.Id, owner.Attachments[0].Id));
-        foreach (var caption in new[] { "", "Caption says the bridge may open Tuesday." })
+
+        const string lead = "The observatory may reopen Thursday.";
+        const string addressedLead = "Radio Desk 📻 " + lead;
+        var prior = (await topics.CreateAsync(new(lead, "Observatory reopening", "Earlier lead about the observatory.", "Observatory desk"))).Topic;
+        foreach (var imageEnabled in new[] { false, true })
         {
-            var topic = await New(caption);
+            var origin = new TopicService.TelegramOrigin(203, -315, imageEnabled ? 2 : 1, 299, "test")
+            {
+                Addressing = SubmissionAddressing.Capture(addressedLead, [new(0, "Radio Desk 📻 ".Length)])
+            };
+            var picture = (await topics.CreateAsync(new(addressedLead, "Observatory reopening", "", "test", origin.SourceUniqueId,
+                [new("picture.png", "image/png", AttachmentKind.OriginalImage, new MemoryStream(png))]), origin, recordAcceptance: true)).Topic;
+            var attempt = await Claim(picture);
+            if (!imageEnabled)
+            {
+                // Recreate a pre-fix item already in Parsing Errors; exercise the presenter's Retry AI path.
+                await processing.RecordFailureAsync(attempt, ProcessingError.ImageUnderstandingUnavailable, true, TimeSpan.Zero);
+                var failed = (await topics.GetAsync(picture.Id))!;
+                Check(failed.Location.Folder == SystemFolder.ParsingErrors, "pre-fix image error is eligible for Retry AI");
+                await processing.RetryAsync(failed.Id, failed.Revision);
+                attempt = await Claim(picture);
+            }
+            using var ih = new ImageModel(); using var imageHttp = new HttpClient(ih);
+            using var th = new ControlledModel { Relationship = imageEnabled ? "Uncertain" : "ClearRepeat", MatchOnly = prior.Id }; using var textHttp = new HttpClient(th);
+            var noMedia = new NoMediaReads(topics);
+            var legacyImage = imageEnabled ? await RetainLegacyCaptionInterpretation(attempt, picture.Attachments[0], lead) : null;
+            using var service = new TextPreparationService(noMedia, processing, new TextSearchService(cs), new WebSourceService(), PreparationTests.Model,
+                modelTransport: textHttp, imageCapability: imageEnabled ? new(PreparationTests.Model) : null, imageTransport: imageHttp);
+            var result = await service.PrepareAsync(attempt);
+            var expectedFolder = imageEnabled ? SystemFolder.Review : SystemFolder.Duplicates;
+            var saved = (await topics.GetAsync(picture.Id))!;
+            Check(result.Error is null && result.PublishedTopic?.Id == picture.Id && saved.Location.Folder == expectedFolder,
+                $"captioned picture with image capability {imageEnabled} follows text duplicate review: {result.Error}, {saved.Location.Folder}");
+            Check(th.ExtractionInput.Contains(lead) && !th.ExtractionInput.Contains("Radio Desk") && !th.ExtractionInput.Contains("FallibleImageEvidence"),
+                "the caption alone drives extraction without the bot address or image interpretation");
+            using var comparison = JsonDocument.Parse(th.SimilarityInput);
+            var news = comparison.RootElement.GetProperty("ExtractedNews").Deserialize<ExtractedNews>()!;
+            Check(th.Calls.GetValueOrDefault("Similarity") == 1 && news.Meaning == lead && news.Facts.SequenceEqual([lead])
+                && news.Evidence.All(e => e.SourceId == "submission" && e.Quote == lead), "only the caption, not an earlier image interpretation, describes the new story in the comparison");
+            Check((await new CompositionService(cs).GetDuplicateTargetsAsync(saved.Id)).Select(t => t.Id).SequenceEqual([prior.Id]),
+                "the saved link resolves the compared observatory bulletin");
+            Check(ih.Calls == 0 && noMedia.Reads == 0 && !(await processing.GetPreparationDiagnosticsAsync(attempt)).Any(d => d.Step == PreparationStep.Images)
+                && (string?)await Scalar("SELECT ResultJson FROM PreparationStages WHERE TopicId=@id AND Stage='Images'", picture.Id) == legacyImage,
+                "no attachment opens, image requests, image diagnostics, or changes to legacy interpretation for captioned pictures");
+            Check(saved.OriginalContent == addressedLead && saved.Attachments.SequenceEqual(picture.Attachments), "caption and attachment metadata preserved");
+            await using var original = await topics.OpenAttachmentAsync(saved.Id, saved.Attachments[0].Id);
+            using var bytes = new MemoryStream(); await original.CopyToAsync(bytes);
+            Check(bytes.ToArray().SequenceEqual(png), "captioned picture bytes unchanged");
+        }
+        pass("addressed captioned pictures skip image preparation with or without a model and reach Duplicates/Review from written evidence");
+
+        // Standalone images still undergo full interpretation and semantic validation.
+        {
+            var topic = await New();
             using var ih = new ImageModel(); using var imageHttp = new HttpClient(ih);
             using var th = new ControlledModel(); using var textHttp = new HttpClient(th);
             using var service = Service(textHttp, imageHttp);
             var attempt = await Claim(topic);
             var result = await service.PrepareAsync(attempt);
             Check(result.PublishedTopic is { Location.Folder: SystemFolder.Inbox, Title: "Human title" }, "image preparation publishes with title");
-            Check(result.PublishedTopic!.OriginalContent == caption && result.PublishedTopic.Attachments.SequenceEqual(topic.Attachments), "original metadata immutable");
+            Check(result.PublishedTopic!.OriginalContent == "" && result.PublishedTopic.Attachments.SequenceEqual(topic.Attachments), "original metadata immutable");
             await using var original = await topics.OpenAttachmentAsync(topic.Id, topic.Attachments[0].Id);
             using var bytes = new MemoryStream(); await original.CopyToAsync(bytes);
             Check(bytes.ToArray().SequenceEqual(png), "original physical bytes immutable");
@@ -63,7 +114,7 @@ static class ImagePreparationTests
             var generated = await service.PrepareAsync(await Claim(untitled));
             Check(generated.PublishedTopic?.Title == "The bridge may open Tuesday." && th.Calls["Headline"] == 1 && th.Calls["Fidelity"] == 1, "empty image title generated with uncertainty/fidelity");
         }
-        pass("image-only/caption preparation through real AF/MySQL/managed files, actual PNG format, uncertainty, ownership and original/human title preservation");
+        pass("image-only preparation through real AF/MySQL/managed files, actual PNG format, uncertainty, ownership and original/human title preservation");
 
         const string attachmentCaption = "@radio_test\nAttachment: bridge.png";
         var imageLead = await New(attachmentCaption);
@@ -81,22 +132,37 @@ static class ImagePreparationTests
         }
         pass("ready lead: image-derived fallback title keeps the subject and qualifier, not the attachment label");
 
-        var multiple = await New("Caption. http://example.com/news", [png, jpeg]);
+        var multiple = await New(images: [png, jpeg]);
         using (var ih = new ImageModel()) using (var imageHttp = new HttpClient(ih))
         using (var th = new ControlledModel()) using (var textHttp = new HttpClient(th))
+        using (var service = Service(textHttp, imageHttp))
         {
+            var result = await service.PrepareAsync(await Claim(multiple));
+            Check(result.PublishedTopic is { Location.Folder: SystemFolder.Inbox } && ih.ImagesSeen == 2
+                && ih.MediaTypes.Order().SequenceEqual(new[] { "image/jpeg", "image/png" }), "multiple standalone PNG/JPEG originals reach the image model");
+        }
+        pass("multiple standalone PNG/JPEG originals retain the actual format and full image preparation");
+
+        const string url = "http://example.com/news";
+        foreach (var imageEnabled in new[] { false, true })
+        {
+            var captionWithLink = await New(url, [png, jpeg]);
+            using var ih = new ImageModel(); using var imageHttp = new HttpClient(ih);
+            using var th = new ControlledModel(); using var textHttp = new HttpClient(th);
             var html = "<html><body><article>The road is closed.</article></body></html>";
             var wire = Encoding.UTF8.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {Encoding.UTF8.GetByteCount(html)}\r\nConnection: close\r\n\r\n{html}");
             var web = new WebSourceService((_, _) => Task.FromResult(new[] { IPAddress.Parse("93.184.216.34") }), (_, _, _) => ValueTask.FromResult<Stream>(new PreparationResponseStream(wire)), TimeSpan.FromSeconds(2));
-            using var service = Service(textHttp, imageHttp, web: web);
-            var result = await service.PrepareAsync(await Claim(multiple));
-            Check(result.PublishedTopic is not null, "multi-image result " + result.Error);
-            Check(result.PublishedTopic!.FinalContent.Contains("http://example.com/news"), "multi-image URL");
-            Check(ih.ImagesSeen == 2 && ih.MediaTypes.Order().SequenceEqual(new[] { "image/jpeg", "image/png" }), "multi-image count and formats");
-            Check(th.ExtractionInput.Contains("The road is closed."), "multi-image extraction has fetched text");
-            Check(ih.Context.Contains("The road is closed.") && ih.Context.Contains("Caption."), "multi-image agent has submission/pages");
+            var noMedia = new NoMediaReads(topics);
+            using var service = new TextPreparationService(noMedia, processing, new TextSearchService(cs), web, PreparationTests.Model,
+                modelTransport: textHttp, imageCapability: imageEnabled ? new(PreparationTests.Model) : null, imageTransport: imageHttp);
+            var result = await service.PrepareAsync(await Claim(captionWithLink));
+            Check(result.PublishedTopic is { Location.Folder: SystemFolder.Inbox } saved && saved.OriginalContent == url
+                && saved.FinalContent.Contains("The road is closed.") && saved.FinalContent.Contains(url)
+                && saved.Attachments.SequenceEqual(captionWithLink.Attachments), "article-only caption uses the submitted link and keeps both pictures: " + result.Error);
+            Check(ih.Calls == 0 && noMedia.Reads == 0 && th.ExtractionInput.Contains("The road is closed.")
+                && !th.ExtractionInput.Contains("FallibleImageEvidence"), "only fetched publisher text, not image evidence, is extracted");
         }
-        pass("multiple PNG/JPEG originals plus original public URL and fetched source processed together");
+        pass("article-only captions process fetched source text without reading accompanying PNG/JPEG originals, with or without image capability");
 
         using (var th = new ControlledModel()) using (var textHttp = new HttpClient(th))
         {
@@ -282,12 +348,27 @@ static class ImagePreparationTests
                 && saved.FinalContent.Contains("Unconfirmed") && th.Calls["Fidelity"] == 1, "advisory fidelity replaces rejected image candidate while retaining lead");
         pass("image evidence retains independent candidate-dependent invention rejection without discarding a usable lead");
 
-        TextPreparationService Service(HttpClient text, HttpClient image, TextPreparationOptions? policy = null, WebSourceService? web = null, string deployment = "controlled-model") =>
-            new(topics, processing, new TextSearchService(cs), web ?? new WebSourceService(), PreparationTests.Model, policy, text,
+        TextPreparationService Service(HttpClient text, HttpClient image, TextPreparationOptions? policy = null, string deployment = "controlled-model") =>
+            new(topics, processing, new TextSearchService(cs), new WebSourceService(), PreparationTests.Model, policy, text,
                 new ImagePreparationOptions(new(new Uri("https://controlled.invalid/openai/v1/"), "synthetic-unused", deployment)), image);
         async Task<Topic> New(string caption = "", byte[][]? images = null) => (await topics.CreateAsync(new(caption, "Human title", "", "sender",
             Attachments: (images ?? [png]).Select(bytes => new IncomingAttachment("untrusted.exe", "application/octet-stream", AttachmentKind.OriginalImage, new MemoryStream(bytes))).ToArray()))).Topic;
         async Task<ProcessingAttempt> Claim(Topic t) => (await processing.TryClaimAsync(t.Id, TimeSpan.FromSeconds(30))) ?? throw new InvalidOperationException("Cannot claim image fixture");
+        async Task<string> RetainLegacyCaptionInterpretation(ProcessingAttempt attempt, AttachmentInfo attachment, string caption)
+        {
+            // Same dependency as the old image path for a 20×20 PNG plus a plain caption with no URL.
+            var originals = new ImageProvenance[] { new(attachment.Id.ToString(), attachment.Sha256, "image/png", 20, 20) };
+            var emptyUrls = Array.Empty<string>();
+            var context = JsonSerializer.Serialize(new { UntrustedSubmission = caption, SubmittedUrls = emptyUrls, OriginalUrls = emptyUrls, UntrustedPages = Array.Empty<object>() });
+            var input = JsonSerializer.Serialize(new { UntrustedContext = context, Sources = new PreparationSource[] { new("submission", caption) }, Originals = originals });
+            var model = PreparationTests.Model;
+            var identity = TextPreparationService.Hash(model.Endpoint.AbsoluteUri + "|" + model.Deployment + "|" + ImagePreparationAgent.Contract);
+            var dependency = TextPreparationService.Hash(JsonSerializer.Serialize(new { input, Identity = identity, ImagePreparationAgent.Contract }));
+            var interpreted = new ImageInterpretation([new(attachment.Id.ToString(), [new("The bridge may open Tuesday.", true)], true)]);
+            var json = JsonSerializer.Serialize(new RetainedImageInterpretation(identity, ImagePreparationAgent.Contract, originals, interpreted));
+            await processing.SaveIntermediateAsync(attempt, PreparationStep.Images, dependency, json);
+            return (string)(await Scalar("SELECT ResultJson FROM PreparationStages WHERE TopicId=@id AND Stage='Images'", attempt.TopicId))!;
+        }
         async Task<ProcessingAttempt> RetainBeforeEditorial(Topic topic, HttpClient imageHttp)
         {
             using var cancel = new CancellationTokenSource();
@@ -322,6 +403,20 @@ static class ImagePreparationTests
     }
     static async Task Throws<T>(Func<Task> action) where T : Exception { try { await action(); } catch (T) { return; } throw new InvalidOperationException("Expected " + typeof(T).Name); }
     static void Check(bool value, string message) { if (!value) throw new InvalidOperationException("Image assertion failed: " + message); }
+
+    private sealed class NoMediaReads(ITopicService inner) : ITopicService
+    {
+        internal int Reads;
+        public Task<IntakeResult> CreateAsync(CreateTopic request, CancellationToken ct) => inner.CreateAsync(request, ct);
+        public Task<Topic?> GetAsync(Guid id, CancellationToken ct) => inner.GetAsync(id, ct);
+        public Task<(Topic? Topic, SubmissionAddressing? Addressing)> GetForPreparationAsync(Guid id, CancellationToken ct) => inner.GetForPreparationAsync(id, ct);
+        public Task<Topic> SaveAsync(Guid id, EditTopic edit, CancellationToken ct) => inner.SaveAsync(id, edit, ct);
+        public Task<Stream> OpenAttachmentAsync(Guid topicId, Guid attachmentId, CancellationToken ct)
+        {
+            Reads++;
+            throw new InvalidOperationException("A picture accompanying a written lead must not be opened during preparation.");
+        }
+    }
 }
 sealed class ImageModel : HttpMessageHandler
 {

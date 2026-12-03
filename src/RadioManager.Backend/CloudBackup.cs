@@ -66,6 +66,7 @@ public static class CloudBackup
         var sources = new Dictionary<string, CloudSourceRecord>(StringComparer.Ordinal); var completions = new List<CloudCompletionRecord>();
         var processing = new List<ProcessingDiagnostics>(); CloudCurrentRecord? current = null;
         var headlineTopics = new HashSet<Guid>();
+        var duplicateLinks = new List<DuplicateLinks>();
         foreach (var entry in package.Manifest.Records)
         {
             var key = entry.Key!;
@@ -114,6 +115,12 @@ public static class CloudBackup
                 var h = Decode<ReportHeadline>(bytes, "TopicId", "TitleHash", "IncludeTitle");
                 if (!h.IsValid || key != ReportHeadline.Key(h.TopicId) || !headlineTopics.Add(h.TopicId)) throw new InvalidDataException("Invalid report headline decision.");
             }
+            else if (key.StartsWith(DuplicateLinks.Prefix, StringComparison.Ordinal))
+            {
+                var links = Decode<DuplicateLinks>(bytes, "TopicId", "AttemptId", "TargetIds");
+                if (!links.IsValid || key != DuplicateLinks.Key(links.TopicId)) throw new InvalidDataException("Invalid duplicate link identity.");
+                duplicateLinks.Add(links);
+            }
             else if (key == "current")
             {
                 current = Decode<CloudCurrentRecord>(bytes, "Generation", "EpisodeId");
@@ -161,6 +168,11 @@ public static class CloudBackup
         if (headlineTopics.Any(id => !topics.ContainsKey(id))) throw new InvalidDataException("Report headline Topic recovery reference is missing.");
         foreach (var row in completions)
             if (!topics.TryGetValue(row.TopicId, out var topic) || topic.Revision < row.TopicRevision) throw new InvalidDataException("Completion Topic recovery reference is inconsistent.");
+        var completionLinks = completions.Where(c => DuplicateLinks.IsRelevant(c.FinalFolder)).ToDictionary(c => c.AttemptId, c => c.TopicId);
+        foreach (var links in duplicateLinks)
+            if (!DuplicateLinks.IsRelevant(locations.GetValueOrDefault(links.TopicId)?.Folder) ||
+                links.AttemptId is Guid attempt && completionLinks.GetValueOrDefault(attempt) != links.TopicId)
+                throw new InvalidDataException("Duplicate link recovery reference is inconsistent.");
     }
 
     internal static string SourceKey(string sourceId) => "source:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sourceId)));

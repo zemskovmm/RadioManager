@@ -51,7 +51,9 @@ internal static class ReviewTests
                 (reportId is long message ? $"'Sent',{message},-100)" : "'Pending',NULL,NULL)"));
             return new(settings.BotId, "q-" + original, 42, settings.BotId, -100, reportId ?? 999999, token, accept);
         }
-        async Task<(Topic Topic, TelegramReviewAction Action)> Create(bool accept = true, bool send = true)
+        var originalTopic = (await topics.CreateAsync(new("Known original", "Original headline", "", "fixture"))).Topic;
+        var other = (await topics.CreateAsync(new("Other possible original", "Another headline", "", "fixture"))).Topic;
+        async Task<(Topic Topic, TelegramReviewAction Action)> Create(bool accept = true, bool send = true, Guid[]? targets = null)
         {
             var n = ++sequence;
             var created = (await intake.Handle(Submission(n, "Original Review material " + n), default)).Topic!.Value;
@@ -62,7 +64,8 @@ internal static class ReviewTests
             Check(TelegramTestMessages.Thread(server, -100, n) is [var receipt] && TelegramTestMessages.IsReceipt(receipt),
                 "Review fixture first receives its acceptance on the original media message: " + n);
             var attempt = (await processing.TryClaimAsync(created, TimeSpan.FromMinutes(2)))!;
-            var topic = await processing.PublishAsync(attempt, new("Final article with [source](https://source.test)", "Prepared Review title", PreparationDisposition.Review));
+            var topic = await processing.PublishAsync(attempt, new("Final article with [source](https://source.test)", "Prepared Review title", PreparationDisposition.Review,
+                DuplicateTargetIds: targets ?? [originalTopic.Id]));
             return (topic, await LegacyReport(topic, attempt, n, accept, send));
         }
         JsonElement Callback(TelegramReviewAction action, long? updateId = null, string? data = null, object? message = null) => JsonSerializer.SerializeToElement(new
@@ -105,6 +108,20 @@ internal static class ReviewTests
             await Unthrottle(); await notification.Drain(await owner.OwnerId(default), default);
             Check(server.SendCalls == sendsBeforeReviewAction && TelegramTestMessages.Thread(server, -100, 3001).Length == 2,
                 "accepting Review changes the live folder but sends no third chat message");
+            foreach (var candidates in new[] { Array.Empty<Guid>(), new[] { originalTopic.Id, other.Id } })
+            {
+                var unresolved = await Create(false, targets: candidates);
+                var markupBeforeBlocked = server.MarkupEdits.Count;
+                var sendsBeforeBlocked = server.SendCalls;
+                Check((await intake.Handle(Callback(unresolved.Action), default)).Outcome == "review-choose-original" &&
+                    (await intake.Handle(Callback(unresolved.Action), default)).Outcome == "review-choose-original" &&
+                    server.MarkupEdits.Count == markupBeforeBlocked && server.SendCalls == sendsBeforeBlocked &&
+                    server.Answers.Count(a => a.GetProperty("callback_query_id").GetString() == unresolved.Action.QueryId &&
+                        a.GetProperty("text").GetString()!.Contains("choose the original in the console", StringComparison.Ordinal)) == 2 &&
+                    (await composition.GetDuplicateTargetsAsync(unresolved.Topic.Id)).Select(t => t.Id).SequenceEqual(candidates),
+                    "unresolved Telegram rejection and replay request a choice without messaging or changing controls or candidates: " + candidates.Length);
+                await Preserve(unresolved.Topic, SystemFolder.Review, increments: 0);
+            }
             var second = await Create(false); var rejected = await intake.Handle(Callback(second.Action), default);
             Check(rejected.Outcome == "review-rejected", "actual callback path rejects Review duplicate through shared backend");
             await Preserve(second.Topic, SystemFolder.Duplicates);
@@ -124,6 +141,8 @@ internal static class ReviewTests
             Check((await intake.Handle(Callback(oldUntitled.Action with { QueryId = "reject-untitled", Accept = false }), default)).Outcome == "review-rejected",
                 "a refused accept does not prevent rejecting the same untitled duplicate");
             await Preserve(beforeUntitled, SystemFolder.Duplicates);
+            Check((await composition.GetDuplicateTargetsAsync(beforeUntitled.Id)).Single().Id == originalTopic.Id,
+                "titleless rejection saves the known original rather than an unlinked Duplicate");
             var queuedLegacy = await Create(send: false);
             var originalId = sequence;
             await Unthrottle(); await notification.Drain(await owner.OwnerId(default), default);
@@ -287,7 +306,8 @@ internal static class ReviewTests
             await notification.Drain(await historyOwner.OwnerId(default), default);
         }
         var polledAttempt = (await processing.TryClaimAsync(polledTopic, TimeSpan.FromMinutes(2)))!;
-        var historicalTopic = await processing.PublishAsync(polledAttempt, new("Polled article", "Polled Review", PreparationDisposition.Review));
+        var historicalTopic = await processing.PublishAsync(polledAttempt, new("Polled article", "Polled Review", PreparationDisposition.Review,
+            DuplicateTargetIds: [originalTopic.Id]));
         Check(historicalTopic.Location.Folder == SystemFolder.Review, "poll fixture starts with a published Review story before issuing its legacy controls");
         var historicalAction = await LegacyReport(historicalTopic, polledAttempt, 99999, accept: false, send: true);
         await Unthrottle();

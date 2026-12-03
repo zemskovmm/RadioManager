@@ -7,6 +7,8 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using MySqlConnector;
 using RadioManager.Backend;
 using RadioManager.Web;
@@ -61,7 +63,15 @@ internal static class ConsoleTests
             foreach (var folder in Enum.GetValues<SystemFolder>().Where(f=>f!=SystemFolder.Inbox))
             {
                 var t = (await topics.CreateAsync(new("Original " + folder + (folder == SystemFolder.AiProcessing ? " https://processing.example/source" : ""), folder == SystemFolder.Review ? "Possible duplicate bulletin" : null, "", "Fixture source"))).Topic;
-                await composition.MoveToFolderAsync(t.Id, t.Revision, folder);
+                if (folder == SystemFolder.Duplicates)
+                {
+                    // This fixture represents a predecessor filing with no recorded original; the browser repairs it.
+                    await using var c = new MySqlConnection(connection); await c.OpenAsync();
+                    await using var seed = new MySqlCommand("UPDATE TopicLocations SET Folder='Duplicates' WHERE TopicId=@id; UPDATE Topics SET Revision=Revision+1 WHERE Id=@id", c);
+                    seed.Parameters.AddWithValue("id", t.Id.ToString());
+                    if (await seed.ExecuteNonQueryAsync() != 2) throw new Exception("Legacy Duplicate fixture was not filed");
+                }
+                else await composition.MoveToFolderAsync(t.Id, t.Revision, folder);
             }
             // A genuine processing attempt supplies actual workflow diagnostics.
             var active = (await composition.GetFolderAsync(SystemFolder.AiProcessing)).Single();
@@ -97,6 +107,18 @@ internal static class ConsoleTests
             }) factory.Transport.IdentitiesByCode.Add(code, JsonSerializer.Serialize(new { sub = subject, email, email_verified = verified, name = email }));
             factory.UseKestrel(o=>o.Listen(IPAddress.Loopback,port,l=>l.UseHttps(cert)));
             using var client = factory.CreateClient(new() { BaseAddress=new Uri(origin), AllowAutoRedirect=false });
+            // Only this test's newly created database: confirm the host cannot report ready without migration 019.
+            await using (var c = new MySqlConnection(connection))
+            {
+                await c.OpenAsync();
+                var readiness = factory.Services.GetServices<IHostedService>().OfType<StorageReadiness>().Single();
+                await new MySqlCommand("RENAME TABLE TopicDuplicateLinks TO MissingDuplicateLinks", c).ExecuteNonQueryAsync();
+                try { await readiness.StartAsync(default); throw new Exception("Web readiness accepted a missing duplicate-link table"); }
+                catch (InvalidOperationException ex) when (ex.Message.StartsWith("Storage readiness failed.", StringComparison.Ordinal)) { }
+                finally { await new MySqlCommand("RENAME TABLE MissingDuplicateLinks TO TopicDuplicateLinks", c).ExecuteNonQueryAsync(); }
+                await readiness.StartAsync(default);
+                Console.WriteLine("PASS MySQL Web readiness requires the duplicate-link schema and recovers when it is present.");
+            }
             var fixture = Path.Combine(root,"fixture.json");
             var evidence = Environment.GetEnvironmentVariable("RADIOMANAGER_UI_EVIDENCE") ?? ".local";
             await File.WriteAllTextAsync(fixture,JsonSerializer.Serialize(new { origin, hybrid=qdrant is not null,topic=editable.Id, active=active.Id, historyTopic=historicalTopic.Id, image=editable.Attachments.Single(a=>a.Kind==AttachmentKind.OriginalImage).Id, unsafeFile=editable.Attachments.Single(a=>a.MediaType=="text/html").Id, historical=aired.HistoricalEpisode.Id, screenshot=Path.GetFullPath(Path.Combine(evidence, "presenter-console.png")),

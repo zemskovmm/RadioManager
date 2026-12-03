@@ -93,21 +93,22 @@ public sealed partial class CloudProcessingService(AzureWorkspace workspace) : I
         ArgumentNullException.ThrowIfNull(result.FinalContent);
         if (string.IsNullOrWhiteSpace(result.FinalContent)) throw new ArgumentException("A successful preparation requires article content.", nameof(result));
         if (!Enum.IsDefined(result.Disposition)) throw new ArgumentOutOfRangeException(nameof(result));
+        ArgumentNullException.ThrowIfNull(attempt);
+        var candidates = DuplicateLinks.Normalize(attempt.TopicId, result.DuplicateTargetIds);
         return Owned(attempt, async (tx, topic, work, token) =>
         {
             var title = result.ResolveTitle(topic.Title);
-            var location = title is null ? topic.Location : new TopicLocation(result.Disposition switch
-            {
-                PreparationDisposition.Inbox => SystemFolder.Inbox,
-                PreparationDisposition.Review => SystemFolder.Review,
-                _ => SystemFolder.Duplicates
-            }, null, null);
+            var targets = title is null || result.Disposition == PreparationDisposition.Inbox ? [] : await CloudDuplicateLinks.ExistingAsync(tx, candidates, token);
+            var location = title is null ? topic.Location : new TopicLocation(result.ResolveFolder(targets.Length), null, null);
             // Do not call the manual-movement helper: publication completes this attempt instead of cancelling it.
             var published = topic with
             {
                 Title = title, FinalContent = result.FinalContent, Revision = checked(topic.Revision + 1), Location = location
             };
             CloudRecords.SetTopic(tx, published);
+            if (DuplicateLinks.IsRelevant(location.Folder))
+                CloudDuplicateLinks.Write(tx, new(topic.Id, attempt.AttemptId, targets));
+            else CloudDuplicateLinks.Clear(tx, topic.Id);
             var now = tx.UtcNow;
             tx.Set(CloudRecords.ProcessingKey(attempt.TopicId), work with
             {

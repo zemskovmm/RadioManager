@@ -2,6 +2,7 @@ using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Agents.AI.Workflows;
 
 namespace RadioManager.Backend;
@@ -91,7 +92,7 @@ public sealed class TextPreparationService : IDisposable
             if (!state.Fallback && state.UseProviderSummary)
                 markdown = ResearchReferences.SummaryHeading + markdown;
             if (!state.Fallback && state.ResearchMaterialUsed) markdown += ResearchReferences.Footer(state.ResearchReferences);
-            var published = await processing.PublishAsync(attempt, new(markdown, state.Title, state.Disposition, state.PublicHeadline), operation.Token);
+            var published = await processing.PublishAsync(attempt, new(markdown, state.Title, state.Disposition, state.PublicHeadline, state.DuplicateTargetIds), operation.Token);
             return new(published, null, false);
         }
         catch (OperationCanceledException) when (ownershipFailure is not null) { ExceptionDispatchInfo.Capture(ownershipFailure).Throw(); throw; }
@@ -157,15 +158,21 @@ public sealed class TextPreparationService : IDisposable
         s.Topic = topic ?? throw new ProcessingOwnershipException();
         // The workflow (including both fallback paths) treats a whitespace-only saved headline as absent.
         if (s.Topic.Title is { } title && string.IsNullOrWhiteSpace(title)) s.Topic = s.Topic with { Title = null };
-        if (voice is null && s.Topic.Attachments.Any(VoicePreparation.IsVoice))
-            throw new InterventionException(ProcessingError.TranscriptionUnavailable);
-        if (images is null && s.Topic.Attachments.Any(a => a.Kind == AttachmentKind.OriginalImage || a.MediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase)))
-            throw new InterventionException(ProcessingError.ImageUnderstandingUnavailable);
         s.Links = WebSourceService.ExtractLinks(s.Topic.OriginalContent).ToArray();
-        if (s.Links.Length > 8 || s.Topic.OriginalContent.Length > 64000) throw new InterventionException(ProcessingError.InputTooLarge);
+        var oversized = s.Links.Length > 8 || s.Topic.OriginalContent.Length > 64000;
         var safeForFallback = true;
         var submission = addressing?.WithoutAddress(s.Topic.OriginalContent, out safeForFallback) ?? s.Topic.OriginalContent;
         s.Submission = safeForFallback ? submission : "";
+        // Decide from the submitted material, not from a saved title, transcripts or fetch success.
+        var hasImages = s.Topic.Attachments.Any(IsOriginalImage);
+        var skipImages = hasImages && !oversized && HasWrittenLead(submission, s.Topic.Attachments);
+        s.PrepareImages = hasImages && !skipImages;
+        // An explicitly tagged picture is still an attachment even if its declared MIME type says audio.
+        s.SourceAttachments = skipImages ? s.Topic.Attachments.Where(a => a.Kind == AttachmentKind.OriginalVoice || !IsOriginalImage(a)).ToArray() : s.Topic.Attachments;
+        if (voice is null && s.SourceAttachments.Any(VoicePreparation.IsVoice))
+            throw new InterventionException(ProcessingError.TranscriptionUnavailable);
+        if (oversized) throw new InterventionException(ProcessingError.InputTooLarge);
+        if (s.PrepareImages && images is null) throw new InterventionException(ProcessingError.ImageUnderstandingUnavailable);
         s.SourceBodies.Add(new("submission", SourceFidelity.WithoutLinks(submission)));
         var submitted = s.Links;
         s.Links = [];
@@ -177,9 +184,23 @@ public sealed class TextPreparationService : IDisposable
         s.SourceData = JsonSerializer.Serialize(new { UntrustedSubmission = submission, SubmittedUrls = submitted,
             OriginalUrls = s.Links, UntrustedPages = pages });
         // Oversized optional model context uses a safe summary fallback, not a source-acquisition gate.
-        s.SourceIdentity = Hash(JsonSerializer.Serialize(new { s.SourceData, s.SourceBodies, s.Topic.Title, s.Topic.Source, Attachments = s.Topic.Attachments, agents.Identity, InvestigationContract }));
+        s.SourceIdentity = Hash(JsonSerializer.Serialize(new { s.SourceData, s.SourceBodies, s.Topic.Title, s.Topic.Source, Attachments = s.SourceAttachments, agents.Identity, InvestigationContract }));
         await processing.RecordPreparationDiagnosticAsync(s.Attempt, s.Step,
             s.FetchIncomplete ? PreparationDiagnosticCode.FetchIncomplete : PreparationDiagnosticCode.Validated, ct);
+    }
+    private static bool IsOriginalImage(AttachmentInfo attachment) => attachment.Kind == AttachmentKind.OriginalImage
+        || attachment.MediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase);
+
+    private static bool HasWrittenLead(string submission, IReadOnlyList<AttachmentInfo> attachments)
+    {
+        if (WebSourceService.ExtractLinks(submission).Count != 0) return true;
+        const RegexOptions match = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+        // Commands, standalone tags and attachment labels alone don't describe news.
+        var caption = Regex.Replace(submission, @"^\s*/add_news(?:@[A-Za-z0-9_]+)?(?=\s|$)", "", match);
+        return caption.Split(['\r', '\n', '\u2028', '\u2029']).Select(line => line.Trim()).Any(line =>
+            line.EnumerateRunes().Any(Rune.IsLetterOrDigit)
+            && !Regex.IsMatch(line, @"^(?:(?:[@#][\p{L}\p{M}\p{N}_-]+[\s,;.!?]*)+|(?:attachment|attached file|original image)\s*[:：](?:\s*[^/\\]+\.[\p{L}][\p{L}\p{N}]{1,15})?|(?:fyi|heads up|see attached|photo|image)[:.!?]*)$", match | RegexOptions.NonBacktracking)
+            && !attachments.Any(a => line.Equals(a.FileName, StringComparison.OrdinalIgnoreCase)));
     }
     private async Task Research(State s, CancellationToken ct)
     {
@@ -264,7 +285,7 @@ public sealed class TextPreparationService : IDisposable
     {
         if (voice is null) return;
         s.Step = PreparationStep.Transcription;
-        var opened = await voice.Open(topics, s.Topic!, ct);
+        var opened = await voice.Open(s.SourceAttachments, (id, token) => topics.OpenAttachmentAsync(s.Attempt.TopicId, id, token), ct);
         if (opened.Length == 0) return;
         var originals = opened.Select(v => v.Original).ToArray();
         var dependency = Hash(JsonSerializer.Serialize(new { originals, voice.Identity, VoicePreparation.Contract }));
@@ -309,7 +330,7 @@ public sealed class TextPreparationService : IDisposable
     }
     private async Task Images(State s, CancellationToken ct)
     {
-        if (images is null) return;
+        if (!s.PrepareImages || images is null) return;
         s.Step = PreparationStep.Images;
         var opened = await OriginalImages.Open(topics, s.Topic!, ct);
         if (opened.Length == 0) return;
@@ -467,6 +488,8 @@ public sealed class TextPreparationService : IDisposable
             if (hit.Material.TopicId is Guid id && id != s.Attempt.TopicId && await topics.GetAsync(id, ct) is Topic candidate) candidates.Add(candidate);
         if (candidates.Count != 0)
         {
+            // If comparison fails, Review must still point to the candidates actually considered.
+            s.DuplicateTargetIds = candidates.Select(t => t.Id).ToArray();
             await processing.ReportProgressAsync(s.Attempt, ProcessingStage.SimilarityReview, ct);
             var data = JsonSerializer.Serialize(new { ExtractedNews = s.Facts, CurrentPersistedCandidates = candidates.Select(t => new { t.Id, t.Revision, t.Title, t.OriginalContent, t.FinalContent, t.Location }) });
             if (data.Length > 192000) throw new InterventionException(ProcessingError.InputTooLarge);
@@ -487,6 +510,8 @@ public sealed class TextPreparationService : IDisposable
             // Fallback may omit comparison evidence; never discard an update on that basis.
             s.Disposition = review.Matches.Any(m => m.Relationship == "Uncertain") || s.Fallback && clearRepeat ? PreparationDisposition.Review
                 : clearRepeat ? PreparationDisposition.Duplicates : PreparationDisposition.Inbox;
+            s.DuplicateTargetIds = review.Matches.Where(m => m.Relationship is "ClearRepeat" or "Uncertain")
+                .Select(m => Guid.Parse(m.TopicId)).ToArray();
         }
         await processing.RecordPreparationDiagnosticAsync(s.Attempt, s.Step, PreparationDiagnosticCode.SemanticCheckIncomplete, ct);
         s.Ready = true;
@@ -558,6 +583,8 @@ public sealed class TextPreparationService : IDisposable
         internal PreparationStep Step;
         internal Topic? Topic;
         internal string Submission = "";
+        internal bool PrepareImages;
+        internal IReadOnlyList<AttachmentInfo> SourceAttachments = [];
         internal string[] Links = [];
         internal List<PreparationSource> SourceBodies = [];
         internal List<LinkedArticle> Articles = [];
@@ -570,6 +597,7 @@ public sealed class TextPreparationService : IDisposable
         internal string? Title;
         internal NewsArticle? Article;
         internal PreparationDisposition Disposition = PreparationDisposition.Inbox;
+        internal Guid[] DuplicateTargetIds = [];
         internal bool Ready, Fallback, FetchIncomplete, ResearchMaterialUsed, UseProviderSummary, PublicHeadline;
         internal ExceptionDispatchInfo? Failure;
     }

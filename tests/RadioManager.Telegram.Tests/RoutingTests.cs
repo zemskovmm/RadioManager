@@ -108,14 +108,14 @@ internal static class RoutingTests
                 "cutover retains predecessor decision, response identity and staged originals");
 
             var processing = new ProcessingService(mysql);
-            async Task<Guid> Legacy(long id, string state, PreparationDisposition disposition)
+            async Task<Guid> Legacy(long id, string state, PreparationDisposition disposition, params Guid[] targets)
             {
                 var source = $"telegram:42:{id}";
                 var saved = (await topics.CreateAsync(new("Legacy original " + id, null, "", "Legacy source", source))).Topic;
                 await Sql("INSERT INTO TelegramOrigins (SourceUniqueId,BotId,ChatId,MessageId,SenderId,InternalUser) VALUES (@source,123456,42,@id,42,'editor-one')",
                     ("source", source), ("id", id));
                 var attempt = (await processing.TryClaimAsync(saved.Id, TimeSpan.FromMinutes(2)))!;
-                await processing.PublishAsync(attempt, new("Legacy article", "Legacy headline " + id, disposition));
+                await processing.PublishAsync(attempt, new("Legacy article", "Legacy headline " + id, disposition, DuplicateTargetIds: targets));
                 await Sql("""
                     INSERT INTO TelegramCompletionDelivery (AttemptId,BotId,State,ResponseMessageId,ResponseChatId)
                     VALUES (@attempt,123456,@state,IF(@state='Sent',9876,NULL),IF(@state='Sent',42,NULL))
@@ -125,7 +125,7 @@ internal static class RoutingTests
             var legacy = await Legacy(720, "Pending", PreparationDisposition.Inbox);
             await Legacy(721, "Sent", PreparationDisposition.Inbox);
             await Legacy(722, "Uncertain", PreparationDisposition.Inbox);
-            await Legacy(723, "Pending", PreparationDisposition.Duplicates);
+            await Legacy(723, "Pending", PreparationDisposition.Duplicates, legacy);
             await Legacy(724, "Unauthorized", PreparationDisposition.Inbox);
             await Legacy(725, "Pending", PreparationDisposition.Inbox);
             await Sql("UPDATE TelegramOrigins SET BotId=999 WHERE SourceUniqueId='telegram:42:725'");

@@ -11,10 +11,21 @@ internal enum Regeneration { None, TextOnly, TextAndTitle }
 public sealed record ProcessingAttempt(Guid TopicId, Guid AttemptId);
 public sealed record ProcessingDiagnostics(Guid TopicId, Guid? AttemptId, long AttemptNumber, DateTime? LeaseUntilUtc,
     DateTime? RetryAtUtc, long FailureCount, ProcessingStage Stage, ProcessingError? Error, DateTime UpdatedAtUtc);
-public sealed record PreparationResult(string FinalContent, string? GeneratedTitle, PreparationDisposition Disposition, bool PublicHeadline = false)
+public sealed record PreparationResult(string FinalContent, string? GeneratedTitle, PreparationDisposition Disposition, bool PublicHeadline = false,
+    IReadOnlyList<Guid>? DuplicateTargetIds = null)
 {
+    public void Deconstruct(out string finalContent, out string? generatedTitle, out PreparationDisposition disposition, out bool publicHeadline)
+        => (finalContent, generatedTitle, disposition, publicHeadline) = (FinalContent, GeneratedTitle, Disposition, PublicHeadline);
+
     internal string? ResolveTitle(string? savedTitle) => !string.IsNullOrWhiteSpace(savedTitle) ? savedTitle
         : !string.IsNullOrWhiteSpace(GeneratedTitle) ? GeneratedTitle : null;
+
+    internal SystemFolder ResolveFolder(int existingTargets) => Disposition switch
+    {
+        PreparationDisposition.Inbox => SystemFolder.Inbox,
+        PreparationDisposition.Duplicates when existingTargets > 0 => SystemFolder.Duplicates,
+        _ => SystemFolder.Review
+    };
 }
 public sealed class ProcessingOwnershipException() : Exception("The processing attempt is expired, cancelled or no longer current.");
 
@@ -90,6 +101,8 @@ public sealed partial class ProcessingService(string connectionString) : IProces
         ArgumentNullException.ThrowIfNull(result.FinalContent);
         if (string.IsNullOrWhiteSpace(result.FinalContent)) throw new ArgumentException("A successful preparation requires article content.", nameof(result));
         if (!Enum.IsDefined(result.Disposition)) throw new ArgumentOutOfRangeException(nameof(result));
+        ArgumentNullException.ThrowIfNull(attempt);
+        var candidates = DuplicateLinks.Normalize(attempt.TopicId, result.DuplicateTargetIds);
         Topic? published = null;
         await Owned(attempt, async (c, tx, topic) =>
         {
@@ -104,8 +117,10 @@ public sealed partial class ProcessingService(string connectionString) : IProces
                 published = (await TopicService.ReadTopic(c, tx, attempt.TopicId, ct))!;
                 return; // A hold is neither a failure nor a completion and cannot earn a ready receipt.
             }
-            var folder = result.Disposition switch { PreparationDisposition.Inbox => SystemFolder.Inbox, PreparationDisposition.Review => SystemFolder.Review, _ => SystemFolder.Duplicates };
-            await CompositionService.ApplyMovement(c, tx, topic, folder, null, ct);
+            var targets = result.Disposition == PreparationDisposition.Inbox ? [] : await SqlDuplicateLinks.ExistingAsync(c, tx, candidates, ct);
+            var folder = result.ResolveFolder(targets.Length);
+            var links = DuplicateLinks.IsRelevant(folder) ? new DuplicateLinks(topic.Id, attempt.AttemptId, targets) : null;
+            await CompositionService.ApplyMovement(c, tx, topic, folder, null, ct, links);
             await Execute(c, tx, "UPDATE Topics SET FinalContent=@final,Title=@title WHERE Id=@id", ct,
                 ("final", result.FinalContent), ("title", title), ("id", attempt.TopicId.ToString()));
             if (string.IsNullOrWhiteSpace(topic.Title) && ReportHeadline.For(topic.Id, title, result.PublicHeadline && !TextPreparationService.IsSubmissionOnly(result.FinalContent)) is { } headline)

@@ -97,7 +97,7 @@ static class HeadlineTests
             var decision = await ReportHeadline.ReadAsync(connection, tx, saved.Id, default);
             Check(decision is { IncludeTitle: false } && decision.Matches(saved), "the saved fallback title has private provenance");
             try { ListenerFollowUp.Format([saved], new Dictionary<Guid, ReportHeadline> { [saved.Id] = decision! }); throw new Exception("A private fallback entered listener copy"); }
-            catch (ReportTitlesNeededException ex) { Check(ex.Message == "A complete follow-up needs a listener-facing title for story 1.", "identify the affected story without disclosing the fallback headline or the submitted excerpt"); }
+            catch (ReportTitlesNeededException ex) { Check(ex.Message == "No report generated. No public headline is recorded for story 1 (in episode order). A title shown in the console may be private or may have no record that it can be shared.", "identify the affected story without disclosing the fallback headline or the submitted excerpt"); }
         }
         pass("ready lead: Review title is the news headline alone");
         await Exercise("Alderwick opens library", opening, true, toReview: true);

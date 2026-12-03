@@ -110,7 +110,9 @@ static class CompositionTests
         first = await service.RemoveToInboxAsync(first.Id, first.Revision, historical.Revision);
         Check(first.Location.Folder == SystemFolder.Inbox && first.SourceUniqueId == "composition:original" && first.Source == "source" && first.OriginalContent == "original" && first.FinalContent == "markdown", "moves retain Topic fields");
         foreach (var folder in new[] { SystemFolder.RawInput, SystemFolder.Review, SystemFolder.Duplicates, SystemFolder.ParsingErrors, SystemFolder.Inbox })
-            first = await service.MoveToFolderAsync(first.Id, first.Revision, folder);
+            first = folder == SystemFolder.Duplicates
+                ? await service.FileDuplicateAsync(first.Id, first.Revision, folder, late.Id)
+                : await service.MoveToFolderAsync(first.Id, first.Revision, folder);
         var oldTitle = first;
         first = await topics.SaveAsync(first.Id, new(first.Revision, first.OriginalContent, "replacement title", first.FinalContent));
         await Throws<EditorialConflictException>(() => topics.SaveAsync(first.Id, new(oldTitle.Revision, "stale", null, "stale")));
@@ -135,7 +137,7 @@ static class CompositionTests
         pass("historical/current/folder movement, removal, stale generation and prepared-content entry barrier");
 
         var raceTopic = first;
-        var moves = await Task.WhenAll(Win(() => service.MoveToFolderAsync(raceTopic.Id, raceTopic.Revision, SystemFolder.Review)), Win(() => service.MoveToFolderAsync(raceTopic.Id, raceTopic.Revision, SystemFolder.Duplicates)));
+        var moves = await Task.WhenAll(Win(() => service.MoveToFolderAsync(raceTopic.Id, raceTopic.Revision, SystemFolder.Review)), Win(() => service.FileDuplicateAsync(raceTopic.Id, raceTopic.Revision, SystemFolder.Duplicates, late.Id)));
         Check(moves.Count(x => x) == 1, "conflicting moves one winner");
         first = (await topics.GetAsync(first.Id))!;
         raceTopic = first;

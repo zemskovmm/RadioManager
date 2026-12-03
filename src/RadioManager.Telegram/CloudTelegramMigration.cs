@@ -481,7 +481,7 @@ public sealed class CloudTelegramMigration : ICloudMySqlOperationalConverter
         {
             var bot = Bot(row); var query = row.Required("QueryId"); Need(QueryValid(query), "invalid-review-query-id");
             var hash = row.Required("RequestHash"); Need(HashValid(hash), "invalid-review-receipt-hash");
-            var outcome = row.Required("Outcome"); Need(outcome is "accepted" or "rejected" or "stale" or "unauthorized" or "invalid" or "title-required", "unsupported-review-receipt-outcome");
+            var outcome = row.Required("Outcome"); Need(outcome is "accepted" or "rejected" or "stale" or "unauthorized" or "invalid" or "title-required" or "choose-original", "unsupported-review-receipt-outcome");
             var topic = row.OptionalId("TopicId"); Need(topic is null || topics.ContainsKey(topic.Value), "review-receipt-topic-missing");
             var key = "telegram-review:" + N(bot) + ":" + CloudTelegramRecords.Hash(query);
             Receipt(row, key);
@@ -622,6 +622,6 @@ public sealed class CloudTelegramMigration : ICloudMySqlOperationalConverter
             "clarification-sent" or "clarification-rejected" or "clarification-uncertain" or "clarification-expired" or "clarification-declined" or
             "clarification-confirmed" or "clarification-confirmed-pending" or "clarification-invalid" or "clarification-stale" or
             "clarification-unauthorized" or "clarification-already-handled" or "clarification-attachment-rejected" or "clarification-empty-submission" or
-            "clarification-routing-unauthorized" or "review-accepted" or "review-rejected" or "review-already-handled" or "review-stale" or "review-unauthorized" or "review-invalid" or "review-title-required";
+            "clarification-routing-unauthorized" or "review-accepted" or "review-rejected" or "review-already-handled" or "review-stale" or "review-unauthorized" or "review-invalid" or "review-title-required" or "review-choose-original";
     }
 }

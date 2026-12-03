@@ -92,8 +92,21 @@ public static class CloudConsoleTests
             var running = (await topics.CreateAsync(new("Current original", "Cloud running order item", "Cloud running order item\nCurrent programme notes.", "Fixture presenter"))).Topic;
             await composition.AppendToCurrentAsync(running.Id, running.Revision, await episodes.GetCurrentAsync());
             var current = await episodes.GetCurrentAsync();
-            var review = (await topics.CreateAsync(new("Review original", "Cloud review item", "Review notes.", "Fixture reviewer"))).Topic;
-            await composition.MoveToFolderAsync(review.Id, review.Revision, SystemFolder.Review);
+            var review = (await topics.CreateAsync(new("Review original", "Cloud review item", "", "Fixture reviewer"))).Topic;
+            // Predecessor-shaped assessment: two possible matches and one unrelated retrieval hit.
+            var processing = new CloudProcessingService(workspace);
+            var oldAttempt = (await processing.TryClaimAsync(review.Id, TimeSpan.FromMinutes(2)))!;
+            await processing.RecordFailureAsync(oldAttempt, ProcessingError.ImageUnderstandingUnavailable, true, TimeSpan.Zero);
+            var failed = (await topics.GetAsync(review.Id))!;
+            await processing.RetryAsync(failed.Id, failed.Revision);
+            var assessment = (await processing.TryClaimAsync(review.Id, TimeSpan.FromMinutes(2)))!;
+            var matches = new SimilarityReview([new(editable.Id.ToString(), "Uncertain", false, "Possibly the same announcement."),
+                new(running.Id.ToString(), "Unrelated", false, "Different event."), new(archive.Id.ToString(), "Uncertain", false, "Possibly the same bulletin.")]);
+            await processing.SaveIntermediateAsync(assessment, PreparationStep.Similarity, new string('A', 64), JsonSerializer.Serialize(matches));
+            await processing.RecordPreparationDiagnosticAsync(assessment, PreparationStep.Similarity, PreparationDiagnosticCode.Validated);
+            await processing.PublishAsync(assessment, new("Review notes.", null, PreparationDisposition.Review));
+            // Before explicit links existed, only the completed attempt and its validated judgments were stored.
+            await workspace.MutateAsync((tx, _) => { tx.Delete($"duplicate-links:{review.Id:D}"); return Task.FromResult(true); });
             var index = new CloudVectorIndex(workspace, vectors.Embedding, vectors.Options);
             for (var i = 0; ; i++)
             {
@@ -154,7 +167,7 @@ public static class CloudConsoleTests
                     if (action == "assert-saved")
                         Require(actual.Title == "Cloud browser saved title" && actual.FinalContent == "## Browser article\nDurable **cloud** notes."
                             && actual.OriginalContent == editable.OriginalContent && actual.Revision > editable.Revision && actual.Location.Folder == SystemFolder.Inbox
-                            && !(await reopened.ReadAsync(deadline.Token)).Keys("processing:").Any(), "browser Save durable and editorial-only");
+                            && (await reopened.ReadAsync(deadline.Token)).Keys("processing:").SequenceEqual([CloudRecords.ProcessingKey(review.Id)]), "browser Save durable and editorial-only; the Review fixture is the only processed story");
                     if (action == "concurrent-save")
                         await reader.SaveAsync(actual.Id, new(actual.Revision, actual.OriginalContent, "Other presenter title", "## Concurrent article\nOther presenter durable note."), deadline.Token);
                     if (action == "assert-conflict")

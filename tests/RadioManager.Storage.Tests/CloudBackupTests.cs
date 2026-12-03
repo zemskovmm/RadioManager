@@ -309,6 +309,17 @@ public static class CloudBackupTests
             // Only the two fixture runners have ever owned these rows, and both have been disposed above.
             // Reconcile that evidence in the fixture, never in the migration reader.
             await Sql("DELETE FROM QRTZ_SCHEDULER_STATE WHERE SCHED_NAME IN ('RadioManager.Preparation.v1','RadioManager.Vector.v1.rmv_migration_test')");
+            var sourceTopics = new TopicService(sourceConnection, new ManagedAttachmentStore(root));
+            var sourceProcessing = new ProcessingService(sourceConnection);
+            var rawDuplicate = (await sourceTopics.CreateAsync(new("Imported repeat", null, "", "Controlled source"))).Topic;
+            var duplicateAttempt = (await sourceProcessing.TryClaimAsync(rawDuplicate.Id, TimeSpan.FromMinutes(2)))!;
+            var linkedDuplicate = await sourceProcessing.PublishAsync(duplicateAttempt,
+                new("Repeat summary", "Repeat headline", PreparationDisposition.Duplicates, DuplicateTargetIds: [inbox[0]]));
+            var historical = Guid.NewGuid(); var legacyAttempt = Guid.NewGuid();
+            await Sql("INSERT INTO Topics VALUES (@id,'Old repeat','Old headline','Old copy','fixture',NULL,12); INSERT INTO TopicLocations VALUES (@id,'Duplicates',NULL,NULL)", ("id", historical.ToString("D")));
+            await Sql("INSERT INTO ProcessingCompletions(AttemptId,TopicId,Title,FinalFolder) VALUES (@attempt,@id,'Old headline','Duplicates'); INSERT INTO PreparationDiagnostics(TopicId,AttemptId,Stage,Code,UpdatedAt) VALUES (@id,@attempt,'Similarity','Validated',UTC_TIMESTAMP(6)); INSERT INTO PreparationStages VALUES (@id,'Similarity',REPEAT('A',64),@result,@attempt,UTC_TIMESTAMP(6))",
+                ("id", historical.ToString("D")), ("attempt", legacyAttempt.ToString("D")),
+                ("result", JsonSerializer.Serialize(new SimilarityReview([new(inbox[0].ToString("D"), "ClearRepeat", false, "Same news")]))));
             var pending = Guid.NewGuid();
             await Sql("INSERT INTO Topics VALUES (@topic,'pending original',NULL,'','isolated test',NULL,1)", ("topic", pending.ToString("D")));
             await Sql("INSERT INTO TopicLocations VALUES (@topic,'AI Processing',NULL,NULL)", ("topic", pending.ToString("D")));
@@ -327,10 +338,14 @@ public static class CloudBackupTests
             {
                 check(plan.Report.SourceRows["QRTZ_JOB_DETAILS"] == 2 && plan.Report.SourceRows["QRTZ_TRIGGERS"] == 2 && plan.Report.SourceRows["QRTZ_SIMPLE_TRIGGERS"] == 2 &&
                     plan.Report.SourceRows["QRTZ_FIRED_TRIGGERS"] == 0 && plan.Report.SourceRows["QRTZ_SCHEDULER_STATE"] == 0, "real Quartz definitions remain after shutdown and fixture-only ownership reconciliation");
-                check(plan.Report.CutoverAllowed && plan.Report.SourceRows["Topics"] == 4 && plan.Report.SourceRows["TopicAttachments"] == 1, "known retained Quartz definitions do not block migration");
+                check(plan.Report.CutoverAllowed && plan.Report.SourceRows["Topics"] == 6 && plan.Report.SourceRows["TopicAttachments"] == 1, "known retained Quartz definitions do not block migration");
                 var target = await empty(); await plan.ImportIntoEmptyAsync(target); var snapshot = await target.ReadAsync();
-                check(plan.Report.SourceRows["InboxPositions"] == 2 && (await new CloudCompositionService(target).GetFolderAsync(SystemFolder.Inbox)).Select(t => t.Id).SequenceEqual(savedInbox),
+                var importedComposition = new CloudCompositionService(target);
+                check(plan.Report.SourceRows["InboxPositions"] == 2 && (await importedComposition.GetFolderAsync(SystemFolder.Inbox)).Select(t => t.Id).SequenceEqual(savedInbox),
                     "current SQL-to-Storage conversion preserves the committed Inbox positions");
+                check(plan.Report.SourceRows["TopicDuplicateLinks"] == 1 && (await importedComposition.GetDuplicateTargetsAsync(linkedDuplicate.Id)).Single().Id == inbox[0] &&
+                    (await importedComposition.GetDuplicateTargetsAsync(historical)).Count == 0,
+                    "SQL-to-Storage conversion keeps committed duplicate links but does not mistake an import-time revision for historical proof");
                 var restored = await snapshot.GetAsync<CloudTopicRecord>(CloudRecords.TopicKey(topic));
                 check(restored?.Revision == 31 && restored.SourceUniqueId == "telegram:-123:4" && restored.OriginalContent.Length == 180_000 && restored.FinalContent.Length == 220_000 &&
                     await snapshot.GetAsync<CloudCurrentRecord>("current") == new CloudCurrentRecord(23, episode) &&

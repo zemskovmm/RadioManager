@@ -141,9 +141,15 @@ static class PreparationTests
             // Ensure the intended persisted candidate outranks incidental common words from
             // the expanded research fixtures; this is a routing test, not a retrieval-rank lottery.
             var evidence = (await topics.CreateAsync(new(token, "Persisted evidence " + token, "An earlier report " + token, token))).Topic;
-            evidence = await new CompositionService(cs).MoveToFolderAsync(evidence.Id, evidence.Revision, SystemFolder.Duplicates);
+            // A predecessor could file this comparison fixture without another search candidate.
+            await using (var seed = new MySqlCommand("UPDATE TopicLocations SET Folder='Duplicates' WHERE TopicId=@id; UPDATE Topics SET Revision=Revision+1 WHERE Id=@id", sql))
+            {
+                seed.Parameters.AddWithValue("id", evidence.Id.ToString());
+                await seed.ExecuteNonQueryAsync();
+            }
+            var other = (await topics.CreateAsync(new(token, "Different event " + token, "Unrelated report", token))).Topic;
             var item = (await topics.CreateAsync(new(token + " new development", null, "", ""))).Topic;
-            using var handler = new ControlledModel { Relationship = relationship };
+            using var handler = new ControlledModel { Relationship = relationship, MatchOnly = evidence.Id };
             using var http = new HttpClient(handler);
             var attempt = (await processing.TryClaimAsync(item.Id, TimeSpan.FromSeconds(30)))!;
             var result = await Service(cs, root, http).PrepareAsync(attempt);
@@ -151,6 +157,9 @@ static class PreparationTests
             Check(result.PublishedTopic?.Location.Folder == expected, "evidence disposition " + relationship);
             Check(handler.SimilarityInput.Contains("An earlier report") && handler.SimilarityInput.Contains(evidence.Id.ToString())
                 && handler.SimilarityInput.Contains("\"Folder\":4"), "current persisted candidate and actual location");
+            var targets = await new CompositionService(cs).GetDuplicateTargetsAsync(item.Id);
+            Check(handler.SimilarityInput.Contains(other.Id.ToString()) && (expected == SystemFolder.Inbox ? targets.Count == 0 : targets.Select(t => t.Id).SequenceEqual([evidence.Id])),
+                "link only the judged repeat or uncertain candidate, never the unrelated story: " + relationship);
         }
         pass("generated headline, conditional similarity review, all three routes and substantive updates with persisted evidence");
 
@@ -213,6 +222,13 @@ static class PreparationTests
             var saved = (await topics.GetAsync(item.Id))!;
             Check(handler.Calls.ContainsKey(failedStep) && result.Error is null && result.PublishedTopic is not null
                 && (failedStep == "Similarity" ? saved.Location.Folder == SystemFolder.Review : saved.FinalContent.StartsWith("Unconfirmed submitted note:")), "atomic safe publication " + failedStep);
+            if (failedStep == "Similarity")
+            {
+                using var comparison = JsonDocument.Parse(handler.SimilarityInput);
+                var considered = comparison.RootElement.GetProperty("CurrentPersistedCandidates").EnumerateArray().Select(c => c.GetProperty("Id").GetGuid()).ToHashSet();
+                Check(considered.Count > 0 && considered.SetEquals((await new CompositionService(cs).GetDuplicateTargetsAsync(item.Id)).Select(t => t.Id)),
+                    "inconclusive comparison keeps the actual candidates as possible matches");
+            }
         }
 
         var contradictory = await New("Herons nest upstream.");
@@ -228,7 +244,8 @@ static class PreparationTests
 
         foreach (var kind in new[] { AttachmentKind.OriginalVoice, AttachmentKind.OriginalImage })
         {
-            var item = (await topics.CreateAsync(new("text that cannot replace the substantive original", null, "", "", Attachments:
+            var original = kind == AttachmentKind.OriginalVoice ? "text that cannot replace the substantive voice original" : "";
+            var item = (await topics.CreateAsync(new(original, null, "", "", Attachments:
                 [new("original", "application/octet-stream", kind, new MemoryStream([1, 2, 3]))]))).Topic;
             var attempt = (await processing.TryClaimAsync(item.Id, TimeSpan.FromSeconds(30)))!;
             using var handler = new ControlledModel(); using var http = new HttpClient(handler);
@@ -753,6 +770,7 @@ sealed class ControlledModel : HttpMessageHandler
         return parts.Length <= 2 ? text : string.Join("; ", parts.Take(parts.Length - 1).Select(p => p.TrimEnd('.', '!', '?'))) + ". " + parts[^1];
     }
     public string Relationship { get; init; } = "Unrelated";
+    public Guid? MatchOnly { get; init; }
     public System.Collections.Concurrent.ConcurrentDictionary<string, int> Calls { get; } = new();
     public Func<string, string, string?>? Override { get; init; }
     public Func<string, string, CancellationToken, Task>? BeforeResponse { get; init; }
@@ -825,7 +843,8 @@ sealed class ControlledModel : HttpMessageHandler
         {
             SimilarityInput = data;
             output = JsonSerializer.Serialize(new SimilarityReview(payload.RootElement.GetProperty("CurrentPersistedCandidates").EnumerateArray()
-                .Select(c => new SimilarityJudgment(c.GetProperty("Id").GetString()!, Relationship, Relationship == "SubstantiveUpdate", "Synthetic evidence judgment.")).ToArray()));
+                .Select(c => { var id = c.GetProperty("Id").GetGuid(); var relation = MatchOnly is null || id == MatchOnly ? Relationship : "Unrelated";
+                    return new SimilarityJudgment(id.ToString(), relation, relation == "SubstantiveUpdate", "Synthetic evidence judgment."); }).ToArray()));
         }
         output = Override?.Invoke(step, data) ?? output;
         var response = JsonSerializer.Serialize(new { id = "controlled", @object = "chat.completion", created = 1, model = "controlled-model",

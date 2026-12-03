@@ -101,11 +101,14 @@
                 @if (loading) { <div class="empty feed-empty"><ConsoleIcon Name="processing" /><p>Loading…</p></div> }
                 else if (feed.Count == 0) { <div class="empty feed-empty"><ConsoleIcon Name="inbox" /><p>No topics here yet.</p><small>Select another location or add material from Inbox.</small></div> }
                 <div class="topic-list" data-order-view="@(CanOrder ? (long?)request : null)" @ontopicreorder="Reorder">
-                    @foreach (var item in feed)
+                    @for (var index = 0; index < feed.Count; index++)
                     {
+                        var item = feed[index];
                         <div class="feed-item" @key="item.Id"><div class="card-tile">
                             <button data-topic-id="@item.Id" class="topic-card @(selected?.Id == item.Id ? "selected" : "")" disabled="@NavigationLocked" @onclick="() => Select(item.Id)">
-                                <span class="card-heading"><ConsoleIcon Name="@(selectedFolder == SystemFolder.AiProcessing ? "processing" : "file")" /><strong title="@TitleOf(item)">@TitleOf(item)</strong></span>
+                                <span class="card-heading"><ConsoleIcon Name="@(selectedFolder == SystemFolder.AiProcessing ? "processing" : "file")" />
+                                    @if (selectedFolder == SystemFolder.Inbox) { <span class="inbox-position" title="Inbox position">@(index + 1)</span> }
+                                    <strong title="@TitleOf(item)">@TitleOf(item)</strong></span>
                                 <span class="excerpt">@Excerpt(item)</span>
                                 <span class="card-meta"><small class="card-source" title="@item.Source">@item.Source</small>@if (item.Attachments.Count > 0) { <small class="card-attachments"><ConsoleIcon Name="paperclip" />@item.Attachments.Count attachment@(item.Attachments.Count == 1 ? "" : "s")</small> }</span>
                             </button>
@@ -132,7 +135,7 @@
                             { <button type="button" disabled="@(ActionsLocked || MissingRequiredTitle)" @onclick="AddToCurrent">Add to current episode</button> }
                             @if (selected.Location.Folder == SystemFolder.AiProcessing)
                             { <button type="button" disabled="@ActionsLocked" @onclick="RegenerateTextAndTitle" title="Regenerate both fields from the saved original.">Regenerate lead text and title</button> }
-                            <details class="topic-actions">
+                            <details class="topic-actions" @key="filingFolder">
                                 <summary aria-label="Topic actions" title="Topic actions"><ConsoleIcon Name="more" /></summary>
                                 <div class="topic-action-menu" aria-label="Topic actions">
                                     <div class="action-menu-heading">Topic actions</div>
@@ -155,6 +158,27 @@
                             </details>
                         </div>
                         <div class="topic-meta"><span title="@selected.Source"><ConsoleIcon Name="user" /><span>@selected.Source</span></span><span title="@ActualLocation(selected)"><ConsoleIcon Name="folder" /><span>@ActualLocation(selected)</span></span></div>
+                        @if (selected.Location.Folder is SystemFolder.Review or SystemFolder.Duplicates)
+                        {
+                            var label = selected.Location.Folder == SystemFolder.Review ? "Possible duplicate of" : "Duplicate of";
+                            <section class="duplicate-links" aria-label="@label"><strong>@label</strong>
+                                @if (duplicateTargets.Count > 0)
+                                {
+                                    <ul>@foreach (var target in duplicateTargets) { <li><a href="@($"/?topic={target.Id:D}")" target="_blank" rel="noopener noreferrer" title="Open story in a new tab">@TitleOf(target) · @ActualLocation(target)</a></li> }</ul>
+                                }
+                                else
+                                {
+                                    <span>No original story is linked.</span>
+                                    <button type="button" disabled="@ActionsLocked" @onclick="() => BeginFiling(selected.Location.Folder.Value)">Link original story</button>
+                                }
+                            </section>
+                        }
+                        @if (filingFolder is SystemFolder folderToFile && selected is { } subject)
+                        {
+                            <DuplicateTargetPicker @key="(subject.Id, folderToFile)" SubjectId="subject.Id" Folder="folderToFile" Candidates="duplicateTargets"
+                                LocationName="ActualLocation" SearchLocationName="ResultLocation" Disabled="ActionsLocked"
+                                OnChoose="target => FileDuplicate(subject.Id, folderToFile, target)" OnCancel="() => filingFolder = null" />
+                        }
                         @if (MissingRequiredTitle) { <div class="notice editing-notice" id="title-required" role="status">A title is required here.</div> }
                         @if (selected.Location.Folder == SystemFolder.AiProcessing)
                         { <div class="notice editing-notice"><ConsoleIcon Name="info" /><span>@(diagnostics?.Stage == ProcessingStage.NeedsTitle ? "No title could be generated. This story stays in Processing until it has one. Use “Regenerate lead text and title” to try again." : "Processing · Viewing only. Manual editing is unavailable.")</span></div> }
@@ -179,11 +203,14 @@
                             @if (diagnostics is null) { <p class="context-muted">No processing recorded.</p> }
                             else
                             {
+                                var activeError = diagnostics.Stage is ProcessingStage.Failed or ProcessingStage.Retrying;
                                 <p class="preparation-status">@DiagnosticHeading(diagnostics.Stage)</p>
                                 <small>Updated @diagnostics.UpdatedAtUtc.ToString("dd MMM HH:mm") UTC</small>
                                 <div class="preparation-facts"><span>@diagnostics.Stage</span><span>Attempt @diagnostics.AttemptNumber</span></div>
-                                @if (diagnostics.Error is not null) { <p class="diagnostic-error"><ConsoleIcon Name="info" /><span>@diagnostics.Error</span></p> }
-                                <details class="workflow-diagnostics"><summary>Workflow diagnostics</summary><p>Failures: @diagnostics.FailureCount</p>@if (diagnostics.RetryAtUtc is not null) { <p>Retry: @diagnostics.RetryAtUtc UTC</p> }@foreach (var step in steps) { <p class="diagnostic-step"><span>@step.Step:</span><span>@step.Code</span></p> }@if (steps.Count == 0) { <p>No stage details recorded.</p> }</details>
+                                @if (activeError && diagnostics.Error is not null) { <p class="diagnostic-error"><ConsoleIcon Name="info" /><span>@diagnostics.Error</span></p> }
+                                <details class="workflow-diagnostics"><summary>Workflow diagnostics</summary><p>Failures: @diagnostics.FailureCount</p>
+                                    @if (!activeError && diagnostics.Error is not null) { <p>Previous error: @diagnostics.Error</p> }
+                                    @if (diagnostics.RetryAtUtc is not null) { <p>Retry: @diagnostics.RetryAtUtc UTC</p> }@foreach (var step in steps) { <p class="diagnostic-step"><span>@step.Step:</span><span>@step.Code</span></p> }@if (steps.Count == 0) { <p>No stage details recorded.</p> }</details>
                             }
                         </section>
                         <section class="context-panel sources-panel">
@@ -330,6 +357,8 @@
     }
     private bool currentSelected = true, loading, saving, preview, contextOpen = true;
     private Topic? selected;
+    private IReadOnlyList<Topic> duplicateTargets = [];
+    private SystemFolder? filingFolder;
     private IReadOnlyDictionary<SystemFolder, int>? folderCounts;
     private string title = "", final = "", original = "", message = "", destination = "";
     private ProcessingDiagnostics? diagnostics;
@@ -382,7 +411,7 @@
             if (token != request || Dirty || EpisodeDirty) return;
             current = slot; history = all.Where(e => !e.IsCurrent).ToArray(); feed = items; folderCounts = folders.Counts;
             justAiredId = null; reportText = null;
-            selectedFolder = folder; selectedEpisode = metadata; currentSelected = isCurrent; selected = null; diagnostics = null; steps = []; CopyEpisode();
+            selectedFolder = folder; selectedEpisode = metadata; currentSelected = isCurrent; selected = null; diagnostics = null; steps = []; duplicateTargets = []; filingFolder = null; CopyEpisode();
         }
         catch { if (token == request) message = "Could not load this location. Your existing view is preserved. Try Refresh."; }
         finally { if (token == request) loading = false; }
@@ -397,8 +426,9 @@
             if (topic.Location.Folder != selectedFolder || (selectedFolder is null && topic.Location.EpisodeId != selectedEpisode?.Id)) { message = "The topic moved while opening. Refresh or search again."; return; }
             var info = await Processing.GetDiagnosticsAsync(id);
             var detail = await Processing.GetLatestPreparationDiagnosticsAsync(id);
+            var targets = topic.Location.Folder is SystemFolder.Review or SystemFolder.Duplicates ? await Composition.GetDuplicateTargetsAsync(id) : [];
             if (token != request || Dirty || EpisodeDirty) return;
-            selected = topic; diagnostics = info; steps = detail; destination = ""; CopyFields(); preview = false;
+            selected = topic; diagnostics = info; steps = detail; duplicateTargets = targets; filingFolder = null; destination = ""; CopyFields(); preview = false;
             reportText = null;
         }
         catch { if (token == request) message = "Could not load this topic. Please refresh and try again."; }
@@ -531,7 +561,16 @@
         selectedEpisode?.Id == topic.Location.EpisodeId ? selectedEpisode.Revision : throw new EpisodeConflictException();
     private Task AddToCurrent() => Act((t, source) => Composition.AppendToCurrentAsync(t.Id, t.Revision, current, source));
     private Task AcceptNews() => Act((t, source) => Composition.MoveToFolderAsync(t.Id, t.Revision, SystemFolder.Inbox, source));
-    private Task RejectDuplicate() => Act((t, source) => Composition.MoveToFolderAsync(t.Id, t.Revision, SystemFolder.Duplicates, source));
+    private Task RejectDuplicate() => BeginFiling(SystemFolder.Duplicates, confirmSoleCandidate: true);
+    private Task BeginFiling(SystemFolder folder, bool confirmSoleCandidate = false)
+    {
+        if (ActionsLocked || selected is null) return Task.CompletedTask;
+        if (confirmSoleCandidate && duplicateTargets is [var only]) return FileDuplicate(selected.Id, folder, only.Id);
+        filingFolder = folder;
+        return Task.CompletedTask;
+    }
+    private Task FileDuplicate(Guid subject, SystemFolder folder, Guid target) => selected?.Id != subject ? Task.CompletedTask
+        : Act((t, source) => Composition.FileDuplicateAsync(t.Id, t.Revision, folder, target, source));
     private Task RetryAi() => Act((t, source) => Processing.RetryAsync(t.Id, t.Revision));
     private Task StopAi() => Act((t, source) => Processing.StopAsync(t.Id, t.Revision));
     private Task Regenerate() => Act((t, source) => Processing.RegenerateAsync(t.Id, t.Revision, source));
@@ -542,7 +581,8 @@
         var target = destination;
         if (target == "current") return AddToCurrent();
         if (target.StartsWith("folder:") && Enum.TryParse<SystemFolder>(target[7..], out var folder))
-            return Act((t, source) => Composition.MoveToFolderAsync(t.Id, t.Revision, folder, source));
+            return folder is SystemFolder.Review or SystemFolder.Duplicates ? BeginFiling(folder)
+                : Act((t, source) => Composition.MoveToFolderAsync(t.Id, t.Revision, folder, source));
         if (target.StartsWith("episode:") && Guid.TryParse(target[8..], out var id) && history.FirstOrDefault(e => e.Id == id) is Episode episode)
             return Act((t, source) => Composition.MoveToEpisodeAsync(t.Id, t.Revision, episode, source));
         return Task.CompletedTask;

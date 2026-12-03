@@ -34,7 +34,7 @@ internal static class ListenerFollowUp
             if (headlines.GetValueOrDefault(topic.Id) is not { IncludeTitle: true } headline || !headline.Matches(topic))
                 needsTitle.Add(i + 1);
         }
-        if (needsTitle.Count != 0) throw new ReportTitlesNeededException(needsTitle);
+        if (needsTitle.Count != 0) throw new ReportTitlesNeededException(needsTitle, topics.Count);
 
         return string.Join('\n', topics.Select(topic =>
         {
@@ -48,7 +48,12 @@ internal static class ListenerFollowUp
 public sealed class EpisodeNotAiredException() : InvalidOperationException("This episode is not marked aired.");
 public sealed class ReportTitlesNeededException : InvalidOperationException
 {
-    internal ReportTitlesNeededException(IReadOnlyList<int> positions) : base(
-        $"A complete follow-up needs a listener-facing title for {(positions.Count == 1 ? "story" : "stories")} {string.Join(", ", positions)}.") { }
+    internal ReportTitlesNeededException(IReadOnlyList<int> positions, int storyCount) : base(
+        $"No report generated. No public headline is recorded for {AffectedStories(positions, storyCount)}. " +
+        "A title shown in the console may be private or may have no record that it can be shared.") { }
+
+    private static string AffectedStories(IReadOnlyList<int> positions, int storyCount) =>
+        positions.Count == storyCount && storyCount > 1 ? $"any of the {storyCount} stories in this episode"
+        : $"{(positions.Count == 1 ? "story" : "stories")} {string.Join(", ", positions)} (in episode order)";
 }
 public sealed class NewsReportWordingConflictException() : Exception("Report wording changed elsewhere. Reload before saving.");

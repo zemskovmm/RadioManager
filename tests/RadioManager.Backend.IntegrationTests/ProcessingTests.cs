@@ -13,6 +13,13 @@ static class ProcessingTests
         var episodes = new EpisodeService(cs);
         await using var sql = new MySqlConnection(cs); await sql.OpenAsync();
         var lease = TimeSpan.FromSeconds(30);
+        await DuplicateLinkTests.RunAsync(cs, topics, pass);
+        var unresolved = await New("A repeat without a surviving original");
+        var unresolvedAttempt = (await processing.TryClaimAsync(unresolved.Id, lease))!;
+        var unresolvedResult = await processing.PublishAsync(unresolvedAttempt, new("Saved copy", null, PreparationDisposition.Duplicates,
+            DuplicateTargetIds: [unresolved.Id, Guid.NewGuid()]));
+        Check(unresolvedResult is { Location.Folder: SystemFolder.Review, FinalContent: "Saved copy" } &&
+            (await composition.GetDuplicateTargetsAsync(unresolved.Id)).Count == 0, "an automatic repeat with no existing original stays in Review");
         foreach (var disposition in Enum.GetValues<PreparationDisposition>())
         {
             var message = 100 + (int)disposition;
@@ -85,7 +92,8 @@ static class ProcessingTests
             if (disposition == PreparationDisposition.Duplicates)
                 t = await composition.MoveToFolderAsync(t.Id, t.Revision, SystemFolder.AiProcessing); // explicit empty entry
             var a = (await processing.TryClaimAsync(t.Id, lease))!;
-            var result = await processing.PublishAsync(a, new("article", "Generated title", disposition));
+            var result = await processing.PublishAsync(a, new("article", "Generated title", disposition,
+                DuplicateTargetIds: disposition == PreparationDisposition.Duplicates ? [preserved.Id] : null));
             Check(result.Title == "Generated title" && result.Location.Folder?.ToString() == disposition.ToString(), "explicit success routing and empty title generation");
         }
         var failureTopic = await New();

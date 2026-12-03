@@ -69,11 +69,12 @@ public sealed class TelegramReviewService(string connectionString, long botId) :
             var topic = (await TopicService.ReadTopic(c, tx, id, ct))!;
             if (topic.Location.Folder != SystemFolder.Review || topic.Revision != revision) outcomeResult = "stale";
             else if (action.Accept && string.IsNullOrWhiteSpace(topic.Title)) outcomeResult = "title-required";
-            else
+            else try
             {
                 await CompositionService.ApplyMovement(c, tx, topic, action.Accept ? SystemFolder.Inbox : SystemFolder.Duplicates, null, ct);
                 outcomeResult = action.Accept ? "accepted" : "rejected";
             }
+            catch (DuplicateTargetRequiredException) { outcomeResult = "choose-original"; }
         }
         // Editorial mutation and receipt are one commit. Lost commit responses/restarts cannot apply it twice.
         await using (var receipt = Command("INSERT INTO TelegramReviewActions (BotId,QueryId,RequestHash,Outcome,TopicId) VALUES (@bot,@query,@hash,@outcome,@topic)",

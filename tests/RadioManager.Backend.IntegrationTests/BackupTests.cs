@@ -46,8 +46,9 @@ static class BackupTests
                 var item = (await topics.CreateAsync(new("incoming " + i, null, "prepared " + i, "sender / channel", "telegram:backup:" + i,
                     i == 0 ? [new("voice.wav", "audio/wav", AttachmentKind.OriginalVoice, new MemoryStream(voice)), new("photo.png", "image/png", AttachmentKind.OriginalImage, new MemoryStream(image))] : null))).Topic;
                 item = await topics.SaveAsync(item.Id, new(item.Revision, "human original " + i, "title " + i, "# edited prepared " + i)); all.Add(item.Id);
-                if (i < 4 || i >= 7) await composition.MoveToFolderAsync(item.Id, item.Revision,
-                    i >= 7 ? SystemFolder.Inbox : new[] { SystemFolder.Inbox, SystemFolder.Review, SystemFolder.Duplicates, SystemFolder.ParsingErrors }[i]);
+                if (i == 2) await composition.FileDuplicateAsync(item.Id, item.Revision, SystemFolder.Duplicates, all[0]);
+                else if (i < 4 || i >= 7) await composition.MoveToFolderAsync(item.Id, item.Revision,
+                    i switch { 1 => SystemFolder.Review, 3 => SystemFolder.ParsingErrors, _ => SystemFolder.Inbox });
             }
             var inbox = (await composition.GetFolderAsync(SystemFolder.Inbox)).Select(t => t.Id).ToArray();
             var savedInboxOrder = inbox.Reverse().ToArray();
@@ -96,6 +97,7 @@ static class BackupTests
             var restoredComposition = new CompositionService(Connection(targetDb));
             Check((await restoredComposition.GetEpisodeAsync(old.Id)).Topics.Select(t => t.Id).SequenceEqual(new[] { all[5], all[4] }), "historical ordering");
             Check((await restoredComposition.GetFolderAsync(SystemFolder.Inbox)).Select(t => t.Id).SequenceEqual(savedInboxOrder), "shared Inbox order after offline MySQL restore");
+            Check((await restoredComposition.GetDuplicateTargetsAsync(all[2])).Single().Id == all[0], "duplicate target after offline MySQL restore");
             var repeated = await reopened.CreateAsync(new("replacement", "replacement", "replacement", "other", "telegram:backup:0"));
             Check(!repeated.Created && repeated.Topic.Id == all[0], "delivery knowledge retained");
             pass("offline full-schema backup and real MySQL/managed-original roundtrip; fresh-service fields, episodes, order, repeat delivery");

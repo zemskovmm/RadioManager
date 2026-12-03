@@ -254,10 +254,10 @@ try
         var handled = await intake.Handle(Message(message, message), default);
         return (await topics.GetAsync(handled.Topic!.Value))!;
     }
-    async Task Complete(Topic topic, PreparationDisposition disposition = PreparationDisposition.Inbox)
+    async Task Complete(Topic topic, PreparationDisposition disposition = PreparationDisposition.Inbox, params Guid[] targets)
     {
         var attempt = (await processing.TryClaimAsync(topic.Id, TimeSpan.FromMinutes(2)))!;
-        await processing.PublishAsync(attempt, new("Prepared article.", "<b>*Plain title*</b>", disposition));
+        await processing.PublishAsync(attempt, new("Prepared article.", "<b>*Plain title*</b>", disposition, DuplicateTargetIds: targets));
     }
     Task<long> Receipt(long source, string condition) => Number($"SELECT COUNT(*) FROM TelegramSubmissionReceipts WHERE BotId=123456 AND ChatId=-100 AND MessageId={source} AND {condition}");
     Task<long> Delivery(Guid topicId, string condition) => Number($"SELECT COUNT(*) FROM TelegramCompletionDelivery d JOIN ProcessingCompletions e ON e.AttemptId=d.AttemptId WHERE d.BotId=123456 AND e.TopicId='{topicId}' AND {condition}");
@@ -339,7 +339,7 @@ try
         edited = (await topics.GetAsync(early.Id))!;
         await new CompositionService(mysql).MoveToFolderAsync(edited.Id, edited.Revision, SystemFolder.RawInput);
         var reviewTopic = await Incoming(202); await Complete(reviewTopic, PreparationDisposition.Review);
-        var duplicate = await Incoming(203); await Complete(duplicate, PreparationDisposition.Duplicates);
+        var duplicate = await Incoming(203); await Complete(duplicate, PreparationDisposition.Duplicates, early.Id);
         var failed = await Incoming(204); var failure = (await processing.TryClaimAsync(failed.Id, TimeSpan.FromMinutes(2)))!;
         await processing.RecordFailureAsync(failure, ProcessingError.ModelUnavailable, true, TimeSpan.Zero);
         await intake.Drain(owner, default); // Repeated delivery after terminal outcome.

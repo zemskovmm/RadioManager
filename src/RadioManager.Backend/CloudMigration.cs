@@ -179,7 +179,7 @@ public sealed class CloudMigrationPlan : IAsyncDisposable
 public static class CloudMigration
 {
     private static readonly HashSet<string> Core = new(StringComparer.Ordinal) { "SchemaVersions", "Topics", "TopicLocations", "TopicAttachments", "Episodes", "EpisodeRevisions", "CurrentEpisode", "NewsReportWording", "ReportHeadlines",
-        "ProcessingWork", "PreparationStages", "PreparationDiagnostics", "PreparationRetrievalDiagnostics", "ProcessingCompletions", "TelegramReviewContexts", "PreparationDiscoveryCursor", "InboxPositions" };
+        "ProcessingWork", "PreparationStages", "PreparationDiagnostics", "PreparationRetrievalDiagnostics", "ProcessingCompletions", "TelegramReviewContexts", "PreparationDiscoveryCursor", "InboxPositions", "TopicDuplicateLinks" };
     private static readonly HashSet<string> Technical = new(StringComparer.Ordinal) { "VectorIndexes", "VectorCollections", "VectorMaterials", "QRTZ_LOCKS", "QRTZ_EXECUTION_HISTORY", "QRTZ_MISFIRE_HISTORY", "QRTZ_JOB_STATUS" };
 
     public static Task<CloudMigrationPlan> PrepareAsync(string sourceConnectionString, string sourceAttachmentPath,
@@ -349,25 +349,30 @@ public static class CloudMigration
         const long inboxVersion = 17;
         if (versions.ContainsKey(inboxVersion) != snapshot.Columns.ContainsKey("InboxPositions"))
             throw new InvalidDataException("Source Inbox order schema and migration history disagree.");
-        if (versions.ContainsKey(18) != snapshot.Columns.ContainsKey("ReportHeadlines"))
+        const long reportVersion = 18;
+        if (versions.ContainsKey(reportVersion) != snapshot.Columns.ContainsKey("ReportHeadlines"))
             throw new InvalidDataException("Source report headline schema and migration history disagree.");
+        const long duplicateVersion = 19;
+        if (versions.ContainsKey(duplicateVersion) != snapshot.Columns.ContainsKey("TopicDuplicateLinks"))
+            throw new InvalidDataException("Source duplicate link schema and migration history disagree.");
         var assembly = typeof(SchemaMigrator).Assembly; var expected = new HashSet<long>();
         var scripts = assembly.GetManifestResourceNames().Where(n => n.EndsWith(".sql", StringComparison.Ordinal))
             .Select(name => (Name: name, Version: long.Parse(name.Split('.')[^2].Split('_')[0], CultureInfo.InvariantCulture))).ToArray();
         // Admit exact additive predecessor histories as well as current. A missing version cannot
         // excuse a hole in the history or a table left by interrupted additive DDL.
         var lastVersion = versions.Keys.DefaultIfEmpty().Max();
-        var currentScripts = scripts.Max(s => s.Version) == 18;
-        var predecessor = currentScripts && lastVersion is 14 or 15 or wordingVersion or inboxVersion;
+        var currentScripts = scripts.Max(s => s.Version) == duplicateVersion;
+        var predecessor = currentScripts && lastVersion is 14 or receiptVersion or wordingVersion or inboxVersion or reportVersion;
         foreach (var (resource, number) in scripts)
         {
             // The released report-only history has 018 but not the independent Inbox migration.
-            if (currentScripts && lastVersion == 18 && !versions.ContainsKey(inboxVersion) &&
+            if (currentScripts && lastVersion == reportVersion && !versions.ContainsKey(inboxVersion) &&
                 resource.EndsWith(".017_inbox_order.sql", StringComparison.Ordinal)) continue;
             if (predecessor && number > lastVersion && (resource.EndsWith(".015_telegram_submission_receipts.sql", StringComparison.Ordinal) ||
                 resource.EndsWith(".016_news_report_wording.sql", StringComparison.Ordinal) ||
                 resource.EndsWith(".017_inbox_order.sql", StringComparison.Ordinal) ||
-                resource.EndsWith(".018_report_headlines.sql", StringComparison.Ordinal))) continue;
+                resource.EndsWith(".018_report_headlines.sql", StringComparison.Ordinal) ||
+                resource.EndsWith(".019_duplicate_links.sql", StringComparison.Ordinal))) continue;
             expected.Add(number);
             await using var stream = assembly.GetManifestResourceStream(resource)!; using var reader = new StreamReader(stream);
             var sql = await reader.ReadToEndAsync(ct); var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sql)));
@@ -472,6 +477,15 @@ public static class CloudMigration
                 row.Time("CompletedAt"), context.Token, context.Token is null ? revision : context.Revision), ct);
         }
         if (contexts.Keys.Any(id => !completed.Contains(id))) throw new InvalidDataException("Review context lacks a completion.");
+        await foreach (var row in source.RowsAsync("TopicDuplicateLinks", ct))
+        {
+            var id = row.Id("TopicId");
+            var targets = DuplicateLinks.ParseIds(row.Required("TargetIds"));
+            if (targets is null) throw new InvalidDataException("Invalid duplicate link targets.");
+            var links = new DuplicateLinks(id, row.OptionalId("AttemptId"), targets);
+            if (!links.IsValid || !topicRevisions.ContainsKey(id)) throw new InvalidDataException("Invalid duplicate link identity.");
+            await sink.SetAsync(DuplicateLinks.Key(id), links, ct);
+        }
         await foreach (var row in source.RowsAsync("PreparationStages", ct))
         {
             var topic = row.Id("TopicId"); var step = Parse<PreparationStep>(row.Required("Stage"));

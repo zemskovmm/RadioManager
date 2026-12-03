@@ -102,6 +102,7 @@ function check(value,label) { if(!value) throw new Error(label); checks++; }
  await page.waitForSelector('.console[data-interactive="true"]');
  // Wait for the interactive circuit: an actual state-changing event must produce its expected view.
  async function location(name) {await page.getByRole('button',{name,exact:true}).click(); await page.waitForFunction(t=>document.querySelector('.location-header h1')?.textContent===t,name); await page.waitForFunction(()=>document.querySelector('.feed')?.getAttribute('aria-busy')==='false');}
+ await page.locator('.feed[aria-busy="false"] .topic-card').first().waitFor();
  check(await page.getByText('This week’s programme',{exact:true}).count()===1 && await page.locator('.topic-card.selected').count()===0 && await page.locator('.location-header h1').innerText()==='Current episode','plain root opens persisted current contents without selecting a Topic');
  const folders=['Raw Input','Processing','Inbox','Review','Duplicates','Parsing Errors'];
  const folderCount=name=>page.getByRole('button',{name,exact:true}).locator('.folder-count');
@@ -184,8 +185,20 @@ function check(value,label) { if(!value) throw new Error(label); checks++; }
  const regenerateBoth=page.getByRole('button',{name:'Regenerate lead text and title',exact:true});
  for(const name of folders) {
    await location(name);check(await page.locator('.topic-card').count()===1 && parseInt(await folderCount(name).textContent())===1,'actual '+name+' feed and sidebar count');
+   const positions=await page.locator('.topic-card .inbox-position').allTextContents();
+   check(positions.join() === (name==='Inbox' ? '1' : ''),'only Inbox cards display their one-based position: '+name);
    await page.locator('.topic-card').click();await page.locator('#topic-title').waitFor();
    check(await regenerateBoth.count()===(name==='Processing'?1:0),'two-field regeneration visibility in '+name);
+   if(name==='Duplicates') {
+     const links=page.getByRole('region',{name:'Duplicate of',exact:true});
+     check(await links.getByRole('link').count()===0 && (await links.innerText()).includes('No original story is linked.'),'legacy filing with no evidence never guesses an original');
+     await links.getByRole('button',{name:'Link original story'}).click();
+     const picker=page.getByRole('region',{name:'Choose original story'});
+     await picker.getByLabel('Find original story').fill('Historical programme item'); await picker.getByRole('button',{name:'Find stories'}).click();
+     await picker.getByRole('button',{name:/Link to Historical programme item/}).click();
+     await links.getByRole('link',{name:/Historical programme item/}).waitFor();
+     check((await links.getByRole('link').getAttribute('href'))==='/?topic='+f.historyTopic,'repairing a legacy Duplicate records the presenter-selected original');
+   }
  }
  await location('Processing');await page.locator('.topic-card').click();await page.locator('#topic-title').waitFor();
  check(await regenerateBoth.isEnabled(),'the two-field regeneration command is available in Processing');
@@ -301,9 +314,23 @@ function check(value,label) { if(!value) throw new Error(label); checks++; }
  await topicAction('Accept news'); await page.getByText('Action completed. The view has been refreshed.').waitFor();
  check((await page.locator('.topic-meta').innerText()).includes('Inbox'),'accept moves review topic to Inbox');
  check(parseInt(await folderCount('Review').textContent())===0 && parseInt(await folderCount('Inbox').textContent())===1,'folder counts update on movement, including zero');
- await moveTo('folder:Review'); await page.getByText('Action completed. The view has been refreshed.').waitFor();
+ await moveTo('folder:Review');
+ const choose=page.getByRole('region',{name:'Choose original story'});
+ await choose.getByLabel('Find original story').fill('Historical programme item'); await choose.getByRole('button',{name:'Find stories'}).click();
+ check(await page.locator('.location-header h1').innerText()==='Inbox','opening the picker or searching does not file the story');
+ await choose.getByRole('button',{name:/Link to Historical programme item/}).click();
+ await page.getByRole('region',{name:'Possible duplicate of'}).getByRole('link',{name:/Historical programme item/}).waitFor();
+ await moveTo('folder:Duplicates');
+ await page.waitForFunction(()=>document.querySelector('.duplicate-picker') || document.querySelector('.location-header h1')?.textContent==='Duplicates');
+ check(await choose.isVisible() && await page.locator('.location-header h1').innerText()==='Review','manual filing offers a choice instead of confirming the sole suggested original');
+ await choose.getByLabel('Find original story').fill('This week’s programme'); await choose.getByRole('button',{name:'Find stories'}).click();
+ await choose.getByRole('button',{name:/Link to This week’s programme/}).waitFor();
+ await choose.getByRole('button',{name:'Cancel',exact:true}).click();
+ check(await page.getByRole('region',{name:'Possible duplicate of'}).getByRole('link').getAttribute('href')==='/?topic='+f.historyTopic,'cancelling the manual move keeps the prior candidate');
  await topicAction('Reject as duplicate'); await page.waitForFunction(()=>document.querySelector('.location-header h1')?.textContent==='Duplicates');
- check((await page.locator('.topic-meta').innerText()).includes('Duplicates'),'reject moves review topic to Duplicates');
+ const retained=page.getByRole('region',{name:'Duplicate of',exact:true}).getByRole('link',{name:/Historical programme item/});
+ await retained.waitFor();
+ check((await page.locator('.topic-meta').innerText()).includes('Duplicates') && await retained.getAttribute('href')==='/?topic='+f.historyTopic,'reject moves the review topic to Duplicates with its chosen original');
  // A stale current-slot action must not follow rollover to the successor.
  const movedId=await page.locator('.topic-card.selected').getAttribute('data-topic-id');
  fs.writeFileSync(path.join(path.dirname(fixturePath),'action-rollover'),'');
@@ -364,6 +391,7 @@ function check(value,label) { if(!value) throw new Error(label); checks++; }
  const inboxOrder=await cardIds(page);
  check(inboxOrder.length===2 && inboxOrder.includes(movedId) && inboxOrder.includes(f.historyTopic),'both returned Topics are in Inbox');
  await dragTopic(page,inboxOrder[0],inboxOrder[1],true); await waitOrder(page,[inboxOrder[1],inboxOrder[0]]);
+ check(await row(page,inboxOrder[1]).locator('.inbox-position').innerText()==='1' && await row(page,inboxOrder[0]).locator('.inbox-position').innerText()==='2','dragging renumbers both stories without changing their identities');
  await location('Review'); await location('Inbox'); await waitOrder(page,[inboxOrder[1],inboxOrder[0]]); checks++;
  await row(page,inboxOrder[0]).getByRole('button',{name:/^Reorder /}).press('ArrowUp');
  await waitOrder(page,inboxOrder); checks++;

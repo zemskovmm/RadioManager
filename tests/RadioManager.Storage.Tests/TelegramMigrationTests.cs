@@ -111,15 +111,18 @@ public static class TelegramMigrationTests
             async Task<Guid> FailPreparation(Guid id, long message)
             {
                 var sourceId = "telegram:71:" + message;
-                await Sql("INSERT INTO Topics VALUES (@id,'Unparsed news',NULL,'','Editor / Telegram',@source,1)", ("id", id.ToString("D")), ("source", sourceId));
-                await Sql("INSERT INTO TopicLocations VALUES (@id,'Raw Input',NULL,NULL)", ("id", id.ToString("D")));
+                // This database is intentionally still on 014. Record the predecessor's committed
+                // terminal state rather than invoking a current writer against an unmigrated schema.
+                await Sql("INSERT INTO Topics VALUES (@id,'Unparsed news',NULL,'','Editor / Telegram',@source,3)", ("id", id.ToString("D")), ("source", sourceId));
+                await Sql("INSERT INTO TopicLocations VALUES (@id,'Parsing Errors',NULL,NULL)", ("id", id.ToString("D")));
                 await Sql("INSERT INTO TelegramOrigins VALUES (@source,900,71,@message,71,'editor')", ("source", sourceId), ("message", message));
                 await Sql("INSERT INTO TelegramUpdates (BotId,UpdateId,Payload,Outcome,InternalUser,TopicId) VALUES (900,@update,@payload,'persisted','editor',@topic)",
                     ("update", update), ("payload", Payload(update++, message, "/add_news Unparsed news")), ("topic", id.ToString("D")));
-                var processing = new ProcessingService(settings.ConnectionString);
-                var attempt = (await processing.TryClaimAsync(id, TimeSpan.FromMinutes(1)))!;
-                await processing.RecordFailureAsync(attempt, ProcessingError.ModelUnavailable, terminal: true, TimeSpan.Zero);
-                return attempt.AttemptId;
+                var attempt = Guid.NewGuid();
+                await Sql("INSERT INTO ProcessingWork (TopicId,AttemptNumber,FailureCount,Stage,ErrorCode,UpdatedAt) VALUES (@id,1,1,'Failed','ModelUnavailable',UTC_TIMESTAMP(6))", ("id", id.ToString("D")));
+                await Sql("INSERT INTO ProcessingCompletions (AttemptId,TopicId,SourceUniqueId,Title,FinalFolder) VALUES (@attempt,@id,@source,NULL,'ParsingErrors')",
+                    ("attempt", attempt.ToString("D")), ("id", id.ToString("D")), ("source", sourceId));
+                return attempt;
             }
             var failedAttempt = await FailPreparation(failed, 13);
             await Sql("INSERT INTO TelegramCompletionDelivery (AttemptId,BotId,State,ResponseMessageId,ResponseChatId) VALUES (@attempt,900,'Sent',5013,71)",
@@ -495,6 +498,12 @@ public static class TelegramMigrationTests
                 check(preHeadlines.Report.CutoverAllowed && !preHeadlines.Report.SourceRows.ContainsKey("ReportHeadlines"), "wording-only predecessor imports without fabricating headline provenance");
             await Sql(Migration(18));
             await RejectSchema("Source report headline schema and migration history disagree.", "interrupted headline decision DDL is not an exact predecessor");
+            await Sql("INSERT INTO SchemaVersions VALUES (18,@hash)", ("hash", CloudTelegramRecords.Hash(Migration(18))));
+            await using (var preDuplicate = await CloudMigration.PrepareAsync(settings.ConnectionString, root, new CloudTelegramMigration()))
+                check(preDuplicate.Report.CutoverAllowed && !preDuplicate.Report.SourceRows.ContainsKey("TopicDuplicateLinks"),
+                    "report-only predecessor remains importable without fabricated duplicate links");
+            await Sql(Migration(19));
+            await RejectSchema("Source duplicate link schema and migration history disagree.", "interrupted duplicate-link DDL is not an exact predecessor");
             await SchemaMigrator.ApplyAsync(settings.ConnectionString);
             var sqlReports = new SqlNewsReportService(settings.ConnectionString);
             var defaults = await sqlReports.GetWordingAsync();
@@ -520,7 +529,7 @@ public static class TelegramMigrationTests
             check(await sqlReports.GenerateAsync(reportEpisode.Id) == listenerCopy && await sqlReports.GetWordingAsync() == wording,
                 "MySQL generates the exact bullet and public citation without summaries or the saved opening");
             privateLead = await comp.MoveToEpisodeAsync(privateLead.Id, privateLead.Revision, (await reportEpisodes.GetAsync(reportEpisode.Id))!);
-            check(await EditorialTests.NeedsListenerTitles(sqlReports, reportEpisode.Id, "story 2") &&
+            check(await EditorialTests.NeedsListenerTitles(sqlReports, reportEpisode.Id, "story 2 (in episode order)") &&
                 (await reportTopics.GetAsync(privateLead.Id))!.FinalContent == unreviewed,
                 "MySQL refuses a partial copy and retains the private material without disclosing it");
             await using (var withWording = await CloudMigration.PrepareAsync(settings.ConnectionString, root, new CloudTelegramMigration()))
@@ -529,7 +538,7 @@ public static class TelegramMigrationTests
                 var wordingTarget = await Empty(); await withWording.ImportIntoEmptyAsync(wordingTarget);
                 var reports = new CloudNewsReportService(wordingTarget);
                 check(await reports.GetWordingAsync() == wording, "import preserves multiline opening, blank closing and wording revision");
-                check(withWording.Report.SourceRows["ReportHeadlines"] == 2 && await EditorialTests.NeedsListenerTitles(reports, reportEpisode.Id, "story 2"),
+                check(withWording.Report.SourceRows["ReportHeadlines"] == 2 && await EditorialTests.NeedsListenerTitles(reports, reportEpisode.Id, "story 2 (in episode order)"),
                     "SQL-to-Storage migration preserves both title decisions and does not release a private title");
                 var importedComposition = new CloudCompositionService(wordingTarget);
                 var importedEpisode = await importedComposition.GetEpisodeAsync(reportEpisode.Id);

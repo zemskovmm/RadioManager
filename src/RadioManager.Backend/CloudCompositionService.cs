@@ -4,6 +4,23 @@ namespace RadioManager.Backend;
 
 public sealed class CloudCompositionService(AzureWorkspace workspace) : ICompositionService
 {
+    public async Task<IReadOnlyList<Topic>> GetDuplicateTargetsAsync(Guid topicId, CancellationToken ct = default)
+    {
+        var snapshot = await workspace.ReadAsync(ct);
+        var topic = await CloudRecords.TopicAsync(snapshot, topicId, ct);
+        if (topic is null || await CloudDuplicateLinks.ReadAsync(snapshot, topic, ct) is not { } links) return [];
+        var targets = new Topic?[links.TargetIds.Length];
+        await Parallel.ForEachAsync(Enumerable.Range(0, targets.Length), new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct },
+            async (i, token) => targets[i] = await CloudRecords.TopicAsync(snapshot, links.TargetIds[i], token));
+        return targets.Where((target, i) => target?.Id == links.TargetIds[i]).OfType<Topic>().ToArray();
+    }
+
+    public Task<Topic> FileDuplicateAsync(Guid id, long expectedRevision, SystemFolder folder, Guid targetId, long? expectedSourceEpisodeRevision = null, CancellationToken ct = default)
+    {
+        DuplicateLinks.ValidateChoice(id, folder, targetId);
+        return MoveAsync(id, expectedRevision, folder, null, null, expectedSourceEpisodeRevision, false, ct, duplicateTarget: targetId);
+    }
+
     public async Task<EpisodeContents> GetEpisodeAsync(Guid id, CancellationToken cancellationToken = default)
         => await ReadEpisodeAsync(await workspace.ReadAsync(cancellationToken), id, cancellationToken);
 
@@ -79,7 +96,8 @@ public sealed class CloudCompositionService(AzureWorkspace workspace) : IComposi
     // The frozen integration parameter appendCurrent retains the old Move's requireEpisode
     // semantics: RemoveToInbox sets it; current appends are identified by the current argument.
     internal Task<Topic> MoveAsync(Guid id, long expectedRevision, SystemFolder? folder, Episode? destination, CurrentEpisode? current,
-        long? expectedSourceEpisodeRevision, bool appendCurrent, CancellationToken ct, Regeneration regeneration = Regeneration.None, SystemFolder? requiredSource = null)
+        long? expectedSourceEpisodeRevision, bool appendCurrent, CancellationToken ct, Regeneration regeneration = Regeneration.None,
+        SystemFolder? requiredSource = null, Guid? duplicateTarget = null)
         => workspace.MutateAsync(async (tx, token) =>
         {
             var slot = await CloudRecords.CurrentAsync(tx, token);
@@ -108,21 +126,47 @@ public sealed class CloudCompositionService(AzureWorkspace workspace) : IComposi
             }
             else if (expectedSourceEpisodeRevision is not null) throw new EpisodeConflictException();
             EditorialTitle.Validate(topic.Title, folder, current is not null || (target is not null && target == slot.EpisodeId));
+            DuplicateLinks? replacement = null;
+            if (duplicateTarget is Guid targetId)
+            {
+                if ((await CloudDuplicateLinks.ExistingAsync(tx, [targetId], token)).Length != 1)
+                    throw new KeyNotFoundException("The duplicate target no longer exists.");
+                replacement = new(id, null, [targetId]);
+            }
             if (current is not null && target is null) target = CloudEpisodeService.InsertCurrent(tx, slot).Id;
             if (regeneration != Regeneration.None)
                 topic = topic with { FinalContent = "", Title = regeneration == Regeneration.TextAndTitle ? null : topic.Title };
             var restartProcessing = regeneration == Regeneration.TextAndTitle;
             if (restartProcessing) CloudProcessingService.ClearHeadlineAndEditorialCache(tx, id);
             if (restartProcessing || topic.Location.EpisodeId != target || topic.Location.Folder != folder)
-                await ApplyMovementAsync(tx, topic, folder, target, token, restartProcessing);
+                await ApplyMovementAsync(tx, topic, folder, target, token, restartProcessing, replacement);
+            else if (replacement is not null)
+            {
+                CloudDuplicateLinks.Write(tx, replacement);
+                CloudRecords.SetTopic(tx, topic with { Revision = checked(topic.Revision + 1) });
+            }
             return await CloudRecords.TopicAsync(tx, id, token) ?? throw new InvalidDataException("Moved Topic is missing.");
         }, ct);
 
     internal static async Task ApplyMovementAsync(WorkspaceTransaction tx, Topic topic, SystemFolder? folder, Guid? episodeId, CancellationToken ct,
-        bool restartProcessing = false)
+        bool restartProcessing = false, DuplicateLinks? replacement = null)
     {
         if (folder is SystemFolder destinationFolder) ValidateFolder(destinationFolder);
         if ((folder is null) == (episodeId is null)) throw new ArgumentException("A Topic requires exactly one folder or Episode location.");
+        if (DuplicateLinks.IsRelevant(folder))
+        {
+            if (folder == SystemFolder.Duplicates && replacement is not { TargetIds.Length: > 0 })
+            {
+                // Resolve against the leased manifest, never a preflight read or a new search.
+                var previous = await CloudDuplicateLinks.ReadAsync(tx, topic, ct);
+                if (previous is not { TargetIds.Length: 1 } || (await CloudDuplicateLinks.ExistingAsync(tx, previous.TargetIds, ct)).Length != 1)
+                    throw new DuplicateTargetRequiredException();
+                replacement = previous;
+            }
+            CloudDuplicateLinks.Write(tx, replacement ?? new(topic.Id, null, []));
+        }
+        else if (DuplicateLinks.IsRelevant(topic.Location.Folder) || folder == SystemFolder.AiProcessing)
+            CloudDuplicateLinks.Clear(tx, topic.Id);
         if ((topic.Location.Folder == SystemFolder.AiProcessing || folder is SystemFolder.RawInput or SystemFolder.AiProcessing)
             && await tx.GetAsync<ProcessingDiagnostics>(CloudRecords.ProcessingKey(topic.Id), ct) is { } work
             && (restartProcessing || topic.Location.Folder == SystemFolder.AiProcessing || work.Stage == ProcessingStage.Cancelled))

@@ -1,0 +1,54 @@
+@using RadioManager.Backend
+@inject IHybridSearchService Search
+
+<section class="duplicate-picker" aria-label="Choose original story">
+    <strong>Choose the original story</strong>
+    <p>Linking an original files this item in @Folder.DisplayName(). Cancel to leave it unchanged.</p>
+    <form @onsubmit="Find" @onsubmit:preventDefault>
+        <label class="sr-only" for="original-search">Find original story</label>
+        <input id="original-search" type="search" placeholder="Search for a story…" @bind="query" @bind:event="oninput" disabled="@(Disabled || searching)" />
+        <button type="submit" disabled="@(Disabled || searching || string.IsNullOrWhiteSpace(query))">Find stories</button>
+    </form>
+    <div class="target-options">
+        @foreach (var target in Candidates)
+        {
+            <button type="button" disabled="@Disabled" @onclick="() => OnChoose.InvokeAsync(target.Id)">Link to @(string.IsNullOrWhiteSpace(target.Title) ? "Untitled" : target.Title) · @LocationName(target)</button>
+        }
+        @foreach (var hit in found)
+        {
+            <button type="button" disabled="@Disabled" @onclick="() => OnChoose.InvokeAsync(hit.TopicId!.Value)">Link to @(string.IsNullOrWhiteSpace(hit.Title) ? "Untitled" : hit.Title) · @SearchLocationName(hit)</button>
+        }
+    </div>
+    @if (feedback is not null) { <small role="status">@feedback</small> }
+    <button type="button" disabled="@Disabled" @onclick="OnCancel">Cancel</button>
+</section>
+
+@code {
+    [Parameter, EditorRequired] public Guid SubjectId { get; set; }
+    [Parameter, EditorRequired] public SystemFolder Folder { get; set; }
+    [Parameter, EditorRequired] public IReadOnlyList<Topic> Candidates { get; set; } = [];
+    [Parameter, EditorRequired] public Func<Topic, string> LocationName { get; set; } = default!;
+    [Parameter, EditorRequired] public Func<TextSearchHit, string> SearchLocationName { get; set; } = default!;
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public EventCallback<Guid> OnChoose { get; set; }
+    [Parameter] public EventCallback OnCancel { get; set; }
+    private IReadOnlyList<TextSearchHit> found = [];
+    private string query = "";
+    private string? feedback;
+    private bool searching;
+
+    private async Task Find()
+    {
+        if (Disabled || searching || string.IsNullOrWhiteSpace(query)) return;
+        searching = true; found = []; feedback = "Searching…";
+        try
+        {
+            var results = await Search.SearchAsync(query.Trim());
+            var known = Candidates.Select(t => t.Id).Append(SubjectId).ToHashSet();
+            found = results.Hits.Select(h => h.Material).Where(h => h.TopicId is Guid id && known.Add(id)).ToArray();
+            feedback = found.Count == 0 ? "No other stories found. Try a different search." : null;
+        }
+        catch { feedback = "Could not search for stories. Try again."; }
+        finally { searching = false; }
+    }
+}

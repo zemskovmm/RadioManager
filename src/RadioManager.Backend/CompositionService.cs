@@ -14,6 +14,24 @@ public sealed class CompositionService(string connectionString) : ICompositionSe
 {
     private const string InboxMembers = "FROM TopicLocations l LEFT JOIN InboxPositions p USING (TopicId) WHERE l.Folder='Inbox' ORDER BY p.Position IS NULL,p.Position,l.TopicId";
 
+    public async Task<IReadOnlyList<Topic>> GetDuplicateTargetsAsync(Guid topicId, CancellationToken ct = default)
+    {
+        await using var c = await Connect(ct);
+        await using var tx = await c.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+        var result = new List<Topic>();
+        if (await TopicService.ReadTopic(c, tx, topicId, ct) is { } topic && await SqlDuplicateLinks.ReadAsync(c, tx, topic, ct) is { } links)
+            foreach (var targetId in links.TargetIds)
+                if (await TopicService.ReadTopic(c, tx, targetId, ct) is { } target) result.Add(target);
+        await tx.CommitAsync(ct);
+        return result.AsReadOnly();
+    }
+
+    public Task<Topic> FileDuplicateAsync(Guid id, long expectedRevision, SystemFolder folder, Guid targetId, long? expectedSourceEpisodeRevision = null, CancellationToken ct = default)
+    {
+        DuplicateLinks.ValidateChoice(id, folder, targetId);
+        return Move(id, expectedRevision, folder, null, null, expectedSourceEpisodeRevision, false, ct, duplicateTarget: targetId);
+    }
+
     public async Task<EpisodeContents> GetEpisodeAsync(Guid id, CancellationToken cancellationToken = default)
     {
         await using var c = await Connect(cancellationToken);
@@ -105,7 +123,7 @@ public sealed class CompositionService(string connectionString) : ICompositionSe
     public Task<Topic> AppendToCurrentAsync(Guid id, long expectedRevision, CurrentEpisode observedCurrent, long? expectedSourceEpisodeRevision = null, CancellationToken cancellationToken = default)
         => Move(id, expectedRevision, null, null, observedCurrent, expectedSourceEpisodeRevision, false, cancellationToken);
 
-    internal async Task<Topic> Move(Guid id, long expectedRevision, SystemFolder? folder, Episode? destination, CurrentEpisode? observedCurrent, long? sourceRevision, bool requireEpisode, CancellationToken ct, Regeneration regeneration = Regeneration.None, SystemFolder? requiredSource = null)
+    internal async Task<Topic> Move(Guid id, long expectedRevision, SystemFolder? folder, Episode? destination, CurrentEpisode? observedCurrent, long? sourceRevision, bool requireEpisode, CancellationToken ct, Regeneration regeneration = Regeneration.None, SystemFolder? requiredSource = null, Guid? duplicateTarget = null)
     {
         await using var c = await Connect(ct);
         await using var tx = await c.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
@@ -137,6 +155,13 @@ public sealed class CompositionService(string connectionString) : ICompositionSe
         else if (sourceRevision is not null) throw new EpisodeConflictException();
         // Check the saved title before touching location, work ownership, or a virtual current slot.
         EditorialTitle.Validate(topic.Title, folder, observedCurrent is not null || (target is not null && target == slot.Id));
+        DuplicateLinks? replacement = null;
+        if (duplicateTarget is Guid targetId)
+        {
+            if ((await SqlDuplicateLinks.ExistingAsync(c, tx, [targetId], ct)).Length != 1)
+                throw new KeyNotFoundException("The duplicate target no longer exists.");
+            replacement = new(id, null, [targetId]);
+        }
         if (observedCurrent is not null && target is null)
         {
             target = await EpisodeService.Insert(c, tx, ct);
@@ -145,7 +170,12 @@ public sealed class CompositionService(string connectionString) : ICompositionSe
         var changesLocation = topic.Location.EpisodeId != target || topic.Location.Folder != folder;
         if (changesLocation)
         {
-            await ApplyMovement(c, tx, topic, folder, target, ct);
+            await ApplyMovement(c, tx, topic, folder, target, ct, replacement);
+        }
+        else if (replacement is not null)
+        {
+            await SqlDuplicateLinks.WriteAsync(c, tx, replacement, ct);
+            await Execute(c, tx, "UPDATE Topics SET Revision=Revision+1 WHERE Id=@id", ct, ("id", id.ToString()));
         }
         if (regeneration != Regeneration.None)
             await Execute(c, tx, "UPDATE Topics SET FinalContent='',Title=@title,Revision=Revision+@increment WHERE Id=@id", ct,
@@ -153,6 +183,7 @@ public sealed class CompositionService(string connectionString) : ICompositionSe
         if (regeneration == Regeneration.TextAndTitle)
         {
             // Same-folder regeneration also invalidates the old attempt under the publisher's gate.
+            if (!changesLocation) await SqlDuplicateLinks.ClearAsync(c, tx, id, ct);
             await Execute(c, tx, "UPDATE ProcessingWork SET AttemptId=NULL,LeaseUntil=NULL,RetryAt=NULL,Stage='Waiting',UpdatedAt=UTC_TIMESTAMP(6) WHERE TopicId=@id", ct, ("id", id.ToString()));
             await Execute(c, tx, "DELETE FROM PreparationStages WHERE TopicId=@id AND Stage IN ('Headline','Editorial')", ct, ("id", id.ToString()));
         }
@@ -161,8 +192,23 @@ public sealed class CompositionService(string connectionString) : ICompositionSe
         return result;
     }
 
-    internal static async Task ApplyMovement(MySqlConnection c, MySqlTransaction tx, Topic topic, SystemFolder? folder, Guid? target, CancellationToken ct)
+    internal static async Task ApplyMovement(MySqlConnection c, MySqlTransaction tx, Topic topic, SystemFolder? folder, Guid? target, CancellationToken ct,
+        DuplicateLinks? replacement = null)
     {
+        if (DuplicateLinks.IsRelevant(folder))
+        {
+            if (folder == SystemFolder.Duplicates && replacement is not { TargetIds.Length: > 0 })
+            {
+                // Resolve under the writer gate; a missing target does not make an ambiguous filing unambiguous.
+                var previous = await SqlDuplicateLinks.ReadAsync(c, tx, topic, ct);
+                if (previous is not { TargetIds.Length: 1 } || (await SqlDuplicateLinks.ExistingAsync(c, tx, previous.TargetIds, ct)).Length != 1)
+                    throw new DuplicateTargetRequiredException();
+                replacement = previous;
+            }
+            await SqlDuplicateLinks.WriteAsync(c, tx, replacement ?? new(topic.Id, null, []), ct);
+        }
+        else if (DuplicateLinks.IsRelevant(topic.Location.Folder) || folder == SystemFolder.AiProcessing)
+            await SqlDuplicateLinks.ClearAsync(c, tx, topic.Id, ct);
         if (topic.Location.Folder == SystemFolder.Inbox && folder != SystemFolder.Inbox)
             await Execute(c, tx, "DELETE FROM InboxPositions WHERE TopicId=@id", ct, ("id", topic.Id.ToString()));
         if (topic.Location.Folder == SystemFolder.AiProcessing)

@@ -10,7 +10,7 @@ public static class EditorialTests
     internal static async Task<bool> NeedsListenerTitles(INewsReportService reports, Guid episode, string expected)
     {
         try { await reports.GenerateAsync(episode); }
-        catch (ReportTitlesNeededException diagnostic) { return diagnostic.Message == "A complete follow-up needs a listener-facing title for " + expected + "."; }
+        catch (ReportTitlesNeededException diagnostic) { return diagnostic.Message == "No report generated. No public headline is recorded for " + expected + ". A title shown in the console may be private or may have no record that it can be shared."; }
         return false;
     }
 
@@ -144,7 +144,7 @@ public static class EditorialTests
         var removed = await composition.RemoveToInboxAsync(historicalEdit.Id, historicalEdit.Revision, contents.Episode.Revision);
         check(removed.Location == new TopicLocation(SystemFolder.Inbox, null, null) && (await episodes.GetAsync(episode.Id))!.Revision == contents.Episode.Revision + 1, "episode removal returns same Topic to Inbox and bumps source once");
         await Expect<EditorialConflictException>(() => composition.RemoveToInboxAsync(removed.Id, removed.Revision, contents.Episode.Revision + 1), "remove-to-inbox requires episode membership");
-        var moveRace = await Task.WhenAll(Try(() => composition.MoveToFolderAsync(removed.Id, removed.Revision, SystemFolder.Review)), Try(() => new CloudCompositionService(workspace).MoveToFolderAsync(removed.Id, removed.Revision, SystemFolder.Duplicates)));
+        var moveRace = await Task.WhenAll(Try(() => composition.MoveToFolderAsync(removed.Id, removed.Revision, SystemFolder.Review)), Try(() => new CloudCompositionService(workspace).FileDuplicateAsync(removed.Id, removed.Revision, SystemFolder.Duplicates, absent[1].Topic.Id)));
         check(moveRace.Count(x => x is null) == 1 && moveRace.Count(x => x is EditorialConflictException) == 1, "competing moves preserve one location with one revision winner");
 
         var appendSlot = await episodes.GetCurrentAsync();
@@ -252,15 +252,15 @@ public static class EditorialTests
         routed = await processor.PublishAsync(attempt, new("Unconfirmed submitted note: “" + offAir + "”. Supporting details could not be verified.", privateTitle, PreparationDisposition.Inbox));
         var target = airedSecond.HistoricalEpisode;
         routed = await composition.MoveToEpisodeAsync(routed.Id, routed.Revision, target);
-        check(privateTitle == offAir + "." && await NeedsListenerTitles(reports, target.Id, "story 1"),
+        check(privateTitle == offAir + "." && await NeedsListenerTitles(reports, target.Id, "story 1 (in episode order)"),
             "the original private fallback blocks the whole report without offering its text");
         var privateBody = privateTitle.Replace("555 0142", "555.0142") + "\nThe briefing starts on Friday.";
         routed = await topics.SaveAsync(routed.Id, new(routed.Revision, callback, offAir, privateBody));
-        check(await NeedsListenerTitles(reports, target.Id, "story 1"), "correcting private title punctuation and repeating it in a saved body does not make it public");
+        check(await NeedsListenerTitles(reports, target.Id, "story 1 (in episode order)"), "correcting private title punctuation and repeating it in a saved body does not make it public");
         routed = await topics.SaveAsync(routed.Id, new(routed.Revision, callback, null, privateBody));
-        check(await NeedsListenerTitles(reports, target.Id, "story 1"), "clearing a private title does not release its saved body as a substitute");
+        check(await NeedsListenerTitles(reports, target.Id, "story 1 (in episode order)"), "clearing a private title does not release its saved body as a substitute");
         routed = await topics.SaveAsync(routed.Id, new(routed.Revision, callback, "Briefing starts Friday", privateBody));
-        check(await NeedsListenerTitles(reports, target.Id, "story 1"), "clearing and rewriting a formerly private title does not create public provenance");
+        check(await NeedsListenerTitles(reports, target.Id, "story 1 (in episode order)"), "clearing and rewriting a formerly private title does not create public provenance");
 
         using var photo = new MemoryStream([1, 2, 3]);
         var broadcast = (await topics.CreateAsync(new("photo", null, "", "Telegram", "telegram:313:101", [new("local.png", "image/png", AttachmentKind.OriginalImage, photo)]))).Topic;
@@ -272,9 +272,14 @@ public static class EditorialTests
         var untitled = (await topics.CreateAsync(new("Producer only", null, "An untitled saved summary.", "Controlled source"))).Topic;
         await composition.MoveToEpisodeAsync(untitled.Id, untitled.Revision, (await episodes.GetAsync(target.Id))!);
         var beforeFailedReport = await workspace.ReadAsync();
-        check(await NeedsListenerTitles(reports, target.Id, "stories 1, 3, 4"), "one non-disclosing diagnostic lists every private, unclassified or missing title in saved order");
+        check(await NeedsListenerTitles(reports, target.Id, "stories 1, 3, 4 (in episode order)"), "one non-disclosing diagnostic lists every private, unclassified or missing title in saved order");
         check((await workspace.ReadAsync()).Generation == beforeFailedReport.Generation && (await topics.GetAsync(routed.Id))!.FinalContent == privateBody,
             "an incomplete follow-up commits nothing and leaves the saved private material untouched");
+        var programme = await composition.GetEpisodeAsync(target.Id);
+        var publicStory = programme.Topics.Single(t => t.Id == broadcast.Id);
+        publicStory = await composition.RemoveToInboxAsync(publicStory.Id, publicStory.Revision, programme.Episode.Revision);
+        check(await NeedsListenerTitles(reports, target.Id, "any of the 3 stories in this episode"), "when every story lacks a shareable headline, explain it once without enumerating the entire episode");
+        await composition.MoveToEpisodeAsync(publicStory.Id, publicStory.Revision, (await episodes.GetAsync(target.Id))!);
         foreach (var id in new[] { routed.Id, legacy.Id, untitled.Id })
         {
             var member = (await topics.GetAsync(id))!;

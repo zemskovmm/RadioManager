@@ -1,7 +1,10 @@
+using System.Net;
+using System.Text.Json;
 using Azure.Core.Pipeline;
 using Azure.Storage.Blobs;
 using RadioManager.Backend;
 using RadioManager.Storage;
+using RadioManager.Telegram;
 
 internal static class CloudReviewLeaseTests
 {
@@ -75,9 +78,76 @@ internal static class CloudReviewLeaseTests
             && await review.DecideAsync(acceptUntitled, _ => "editor") is { Outcome: "title-required", ClearControls: false }
             && await topics.GetAsync(subject.Id) is { Location.Folder: SystemFolder.Review } unchanged && unchanged.Revision == untitled.Revision,
             "cloud Review: legacy accept and replay refuse an untitled story and leave controls and revision untouched");
-        check(await review.DecideAsync(action with { QueryId = "reject-untitled", Accept = false }, _ => "editor") is { Outcome: "rejected" }
-            && await topics.GetAsync(subject.Id) is { Location.Folder: SystemFolder.Duplicates } rejected && rejected.Title == untitled.Title,
-            "cloud Review: the same titleless duplicate can still be rejected");
+        var composition = new CloudCompositionService(workspace);
+        var original = (await topics.CreateAsync(new("First possible original", null, "", "fixture"))).Topic;
+        var other = (await topics.CreateAsync(new("Second possible original", null, "", "fixture"))).Topic;
+        var reject = action with { QueryId = "reject-untitled", Accept = false };
+        foreach (var candidates in new[] { Array.Empty<Guid>(), new[] { original.Id, other.Id } })
+        {
+            await SetCandidates(candidates);
+            var blocked = reject with { QueryId = "unresolved-reject-" + candidates.Length };
+            check(await review.DecideAsync(blocked, _ => "editor") is { Outcome: "choose-original", ClearControls: false } &&
+                await review.DecideAsync(blocked, _ => "editor") is { Outcome: "choose-original", ClearControls: false } &&
+                await topics.GetAsync(subject.Id) is { Location.Folder: SystemFolder.Review } kept && kept.Revision == untitled.Revision &&
+                (await composition.GetDuplicateTargetsAsync(subject.Id)).Select(t => t.Id).SequenceEqual(candidates),
+                "cloud Review: unresolved legacy rejection and replay request an original, preserving revision and candidates: " + candidates.Length);
+        }
+        using (var telegram = new ReviewFeedback())
+        using (var client = new HttpClient(telegram))
+        using (var runtime = new CloudTelegramRuntime(workspace, new(900, "fixture_bot", "synthetic", () => new Dictionary<long, string> { [42] = "editor" },
+            new Uri("https://console.example.test")), client))
+        {
+            // Same callback query on two admitted envelopes; only feedback is sent both times.
+            const string query = "wire-choose-original";
+            foreach (var update in new[] { 701L, 702L })
+                await runtime.AcceptAsync(900, update, JsonSerializer.Serialize(new
+                {
+                    update_id = update, callback_query = new
+                    {
+                        id = query, data = "rv:" + reviewToken + ":r", from = new { id = 42, is_bot = false },
+                        message = new { message_id = 88, chat = new { id = 71 }, from = new { id = 900, is_bot = true } }
+                    }
+                }));
+            await runtime.DrainAsync();
+            check(telegram.Calls.Count == 2 && telegram.Calls.All(call => call.Method == "answerCallbackQuery" &&
+                call.Body.GetProperty("callback_query_id").GetString() == query &&
+                call.Body.GetProperty("text").GetString()!.Contains("choose the original in the console", StringComparison.Ordinal)) &&
+                (await topics.GetAsync(subject.Id)) is { Location.Folder: SystemFolder.Review } after && after.Revision == untitled.Revision,
+                "cloud Review: replays answer via the real callback adapter without marking controls handled or sending a chat message");
+        }
+        await SetCandidates([other.Id]);
+        probe.BeforeAcquire = () => workspace.MutateAsync((tx, _) =>
+        {
+            tx.Delete(CloudRecords.TopicKey(other.Id));
+            tx.Delete(CloudRecords.LocationKey(other.Id));
+            tx.Delete($"signal:prepare:{other.Id:D}");
+            return Task.FromResult(true);
+        });
+        check(await review.DecideAsync(reject with { QueryId = "target-disappeared" }, _ => "editor") is { Outcome: "choose-original", ClearControls: false } &&
+            await topics.GetAsync(other.Id) is null && await topics.GetAsync(subject.Id) is { Location.Folder: SystemFolder.Review } still && still.Revision == untitled.Revision,
+            "cloud Review: concurrent deletion of the only saved original wins before the actual write lease");
+        await SetCandidates([original.Id]);
+        check(await review.DecideAsync(reject, _ => "editor") is { Outcome: "rejected", ClearControls: true } &&
+            await topics.GetAsync(subject.Id) is { Location.Folder: SystemFolder.Duplicates } rejected && rejected.Title == untitled.Title &&
+            (await composition.GetDuplicateTargetsAsync(subject.Id)).Single().Id == original.Id,
+            "cloud Review: the same titleless duplicate can still be rejected when it has a known original");
+
+        Task<bool> SetCandidates(Guid[] ids) => workspace.MutateAsync((tx, _) =>
+        {
+            tx.Set($"duplicate-links:{subject.Id:D}", new { TopicId = subject.Id, AttemptId = attempt, TargetIds = ids });
+            return Task.FromResult(true);
+        });
+    }
+
+    private sealed class ReviewFeedback : HttpMessageHandler
+    {
+        internal List<(string Method, JsonElement Body)> Calls { get; } = [];
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+            Calls.Add((request.RequestUri!.Segments[^1], body.RootElement.Clone()));
+            return new(HttpStatusCode.OK) { Content = new StringContent("{\"ok\":true,\"result\":true}") };
+        }
     }
 
     private sealed class LeaseReads(string workspace) : DelegatingHandler(new HttpClientHandler())

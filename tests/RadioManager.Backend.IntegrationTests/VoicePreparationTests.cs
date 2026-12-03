@@ -49,6 +49,12 @@ static class VoicePreparationTests
         using (var service = new TextPreparationService(topics, processing, new TextSearchService(cs), new WebSourceService(), PreparationTests.Model, modelTransport: text,
             imageCapability: new(PreparationTests.Model), imageTransport: image, voiceCapability: Options(), voiceTransport: v))
             Check((await service.PrepareAsync(await Claim(mixed))).PublishedTopic is not null && th.ExtractionInput.Contains("voice:") && th.ExtractionInput.Contains("image:"), "mixed image voice");
+        var captionedMixed = await New("The mayor said the bridge may open Tuesday.", wav, image: true, imageMediaType: "audio/ogg");
+        using (var vh = new VoiceModel()) using (var v = new HttpClient(vh)) using (var th = new ControlledModel()) using (var text = new HttpClient(th))
+        using (var service = Service(text, v))
+            Check((await service.PrepareAsync(await Claim(captionedMixed))).PublishedTopic?.Attachments.SequenceEqual(captionedMixed.Attachments) == true
+                && vh.Calls == 1 && th.ExtractionInput.Contains("FallibleTranscriptionEvidence") && !th.ExtractionInput.Contains("FallibleImageEvidence"),
+                "written lead skips accompanying picture but does not suppress original voice");
         var disabled = await New();
         using (var th = new ControlledModel()) using (var text = new HttpClient(th)) using (var service = new TextPreparationService(topics, processing, new TextSearchService(cs), new WebSourceService(), PreparationTests.Model, modelTransport: text))
             Check((await service.PrepareAsync(await Claim(disabled))).Error == ProcessingError.TranscriptionUnavailable && th.Calls.Count == 0, "disabled capability");
@@ -170,8 +176,8 @@ static class VoicePreparationTests
         VoicePreparationOptions Options(string model = "synthetic-model") => new(new("https://controlled.invalid/v1/audio/transcriptions"), "synthetic-private-key", model, ffmpeg);
         TextPreparationService Service(HttpClient text, HttpClient voice, TextPreparationOptions? policy = null, string model = "synthetic-model") => new(topics, processing, new TextSearchService(cs), new WebSourceService(), PreparationTests.Model,
             policy ?? new() { MaximumModelAttempts = 1, RetryDelay = TimeSpan.Zero }, text, voiceCapability: Options(model), voiceTransport: voice);
-        async Task<Topic> New(string caption = "", byte[]? bytes = null, bool image = false)
-        { var attachments = new List<IncomingAttachment> { new("untrusted.exe", "application/octet-stream", AttachmentKind.OriginalVoice, new MemoryStream(bytes ?? wav)) }; if (image) attachments.Add(new("x", "x", AttachmentKind.OriginalImage, new MemoryStream(ImagePreparationTests.Image()))); return (await topics.CreateAsync(new(caption, "Human title", "", "sender", Attachments: attachments))).Topic; }
+        async Task<Topic> New(string caption = "", byte[]? bytes = null, bool image = false, string imageMediaType = "x")
+        { var attachments = new List<IncomingAttachment> { new("untrusted.exe", "application/octet-stream", AttachmentKind.OriginalVoice, new MemoryStream(bytes ?? wav)) }; if (image) attachments.Add(new("x", imageMediaType, AttachmentKind.OriginalImage, new MemoryStream(ImagePreparationTests.Image()))); return (await topics.CreateAsync(new(caption, "Human title", "", "sender", Attachments: attachments))).Topic; }
         async Task<ProcessingAttempt> Claim(Topic t) => await processing.TryClaimAsync(t.Id, TimeSpan.FromSeconds(30)) ?? throw new InvalidOperationException("claim");
         async Task Invalid(Topic t, ProcessingError expected) { using var vh = new VoiceModel(); using var v = new HttpClient(vh); using var th = new ControlledModel(); using var text = new HttpClient(th); using var service = Service(text, v); var result = await service.PrepareAsync(await Claim(t)); Check(result.Error == expected && result.InterventionRequired && vh.Calls == 0, "input " + expected + " actual " + result.Error); }
         async Task<string?> Scalar(string query, Guid id) { await using var cmd = new MySqlCommand(query, sql); cmd.Parameters.AddWithValue("id", id.ToString()); return (await cmd.ExecuteScalarAsync())?.ToString(); }

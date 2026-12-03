@@ -24,7 +24,9 @@ internal static class HybridPreparationTests
             var topics = new TopicService(cs, new ManagedAttachmentStore(root));
             var processing = new ProcessingService(cs);
             var evidence = (await topics.CreateAsync(new("A public reading facility starts welcoming visitors.", "Earlier report", "Retained earlier facts", "Agency"))).Topic;
-            evidence = await new CompositionService(cs).MoveToFolderAsync(evidence.Id, evidence.Revision, SystemFolder.Duplicates);
+            // Simulate a predecessor filing so the semantic-only fixture still has exactly one candidate.
+            await Sql(sql, "UPDATE TopicLocations SET Folder='Duplicates' WHERE TopicId=@id; UPDATE Topics SET Revision=Revision+1 WHERE Id=@id", ("id", evidence.Id.ToString()));
+            evidence = (await topics.GetAsync(evidence.Id))!;
             await Sweep();
             var retrieval = new HybridSearchService(cs, options, embedding, store);
             TextPreparationService Service(HttpClient model, HybridSearchService? search = null) => new(topics, processing, search ?? retrieval, new WebSourceService(), PreparationTests.Model, modelTransport: model);

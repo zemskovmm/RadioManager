@@ -22,6 +22,14 @@ public static class CloudProcessingTests
         var attachment = new AttachmentInfo(blobId, "original.ogg", "audio/ogg", AttachmentKind.OriginalVoice, stored.ByteLength, stored.Sha256);
         var connection = Environment.GetEnvironmentVariable("RADIOMANAGER_TEST_STORAGE")
             ?? throw new InvalidOperationException("Use the isolated test-storage-local.py fixture.");
+        await DuplicateLinkTests.RunAsync(workspace, connection, check);
+        var unresolved = await New("A repeat without a surviving original");
+        var unresolvedAttempt = (await processing.TryClaimAsync(unresolved.Id, lease))!;
+        await processing.PublishAsync(unresolvedAttempt, new("Saved copy", null, PreparationDisposition.Duplicates,
+            DuplicateTargetIds: [unresolved.Id, Guid.NewGuid()]));
+        check(await Read(unresolved.Id) is { Location.Folder: SystemFolder.Review, FinalContent: "Saved copy" } &&
+            await (await workspace.ReadAsync()).GetAsync<CloudCompletionRecord>(CloudRecords.CompletionKey(unresolvedAttempt.AttemptId)) is { FinalFolder: SystemFolder.Review } &&
+            (await composition.GetDuplicateTargetsAsync(unresolved.Id)).Count == 0, "an automatic repeat with no existing original completes in Review, never Duplicates");
         foreach (var disposition in Enum.GetValues<PreparationDisposition>())
         {
             var message = 100 + (int)disposition;
@@ -161,7 +169,8 @@ public static class CloudProcessingTests
         {
             var topic = await New(disposition == PreparationDisposition.Inbox ? "" : null);
             var attempt = (await processing.TryClaimAsync(topic.Id, lease))!;
-            var result = await processing.PublishAsync(attempt, new("A news summary.", "Generated title", disposition));
+            var result = await processing.PublishAsync(attempt, new("A news summary.", "Generated title", disposition,
+                DuplicateTargetIds: disposition == PreparationDisposition.Duplicates ? [original.Id] : null));
             var outbox = await (await workspace.ReadAsync()).GetAsync<CloudCompletionRecord>(CloudRecords.CompletionKey(attempt.AttemptId));
             check(result.Title == "Generated title" && result.Location.Folder?.ToString() == disposition.ToString(), "cloud processing: empty title and explicit disposition " + disposition);
             check(outbox?.TopicRevision == result.Revision && outbox.ReviewToken is null,

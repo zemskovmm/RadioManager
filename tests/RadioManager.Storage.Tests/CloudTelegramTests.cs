@@ -42,10 +42,10 @@ public static class CloudTelegramTests
             var row = (await (await workspace.ReadAsync()).ListAsync<CloudTopicRecord>("topic:")).Single(t => t.SourceUniqueId == Source(chat, message));
             return (await topics.GetAsync(row.Id))!;
         }
-        async Task<ProcessingAttempt> Publish(Topic topic, string title, PreparationDisposition disposition)
+        async Task<ProcessingAttempt> Publish(Topic topic, string title, PreparationDisposition disposition, params Guid[] targets)
         {
             var attempt = (await processing.TryClaimAsync(topic.Id, TimeSpan.FromMinutes(2)))!;
-            await processing.PublishAsync(attempt, new("Prepared article.", title, disposition));
+            await processing.PublishAsync(attempt, new("Prepared article.", title, disposition, DuplicateTargetIds: targets));
             return attempt;
         }
         async Task Drain()
@@ -138,7 +138,7 @@ public static class CloudTelegramTests
             !(await failed.ListAsync<CloudTopicRecord>("topic:")).Any(t => t.SourceUniqueId == Source(Editor, 18)),
             "a rejected physical original creates no partial Topic, origin or acceptance receipt");
 
-        var duplicate = await Publish(subject, "Published title", PreparationDisposition.Duplicates);
+        var duplicate = await Publish(subject, "Published title", PreparationDisposition.Duplicates, (await TopicFor(5)).Id);
         await Drain();
         var afterDuplicate = await workspace.ReadAsync();
         check(await afterDuplicate.GetAsync<CloudCompletionRecord>(CloudRecords.CompletionKey(duplicate.AttemptId)) is { FinalFolder: SystemFolder.Duplicates } &&

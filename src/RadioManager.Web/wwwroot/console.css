@@ -158,6 +158,7 @@ summary { cursor: pointer; }
 .topic-card:disabled { color: var(--ink); background: #fff; }
 .topic-card.selected, .topic-card.selected:disabled { border-color: #4e81ff; background: #eef4ff; box-shadow: 0 0 0 1px rgb(58 114 255 / 9%), var(--panel-shadow); }
 .card-heading { display: flex; align-items: flex-start; gap: 8px; }
+.inbox-position { flex: none; min-width: 1.6em; padding: 1px 4px; border-radius: 4px; background: var(--blue-soft); color: #174cbf; text-align: center; font-size: 11px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .card-heading > .console-icon { width: 15px; height: 15px; margin-top: 1px; color: #6e8ec9; }
 .selected .card-heading > .console-icon { color: var(--blue); }
 .card-heading strong { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; min-width: 0; overflow: hidden; color: #29354b; font-size: 12px; line-height: 1.4; font-weight: 650; }
@@ -211,6 +212,15 @@ summary { cursor: pointer; }
 .topic-meta > span:last-child { flex: 0 1 42%; }
 .topic-meta > span > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .topic-meta .console-icon { width: 14px; height: 14px; color: #7b8ca8; }
+.duplicate-links, .duplicate-picker { margin-bottom: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); overflow-wrap: anywhere; }
+.duplicate-links strong, .duplicate-picker strong { display: block; }
+.duplicate-links ul, .target-options { max-height: 7em; overflow-y: auto; margin: 3px 0; padding: 0; list-style: none; }
+.duplicate-links a { color: #174cbf; }
+.duplicate-links button { margin-left: 6px; }
+.duplicate-picker p { margin: 0 0 6px; }
+.duplicate-picker form { display: flex; flex-wrap: wrap; gap: 5px; }
+.duplicate-picker input { flex: 1; min-width: 0; }
+.target-options button { display: block; margin: 3px 0; text-align: left; }
 .markdown-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 1px; padding: 4px 5px; border: 1px solid var(--line-strong); border-radius: 7px 7px 0 0; background: linear-gradient(#fcfdff, #f5f7fc); }
 .markdown-toolbar button { min-width: 28px; min-height: 28px; padding: 4px 7px; border-color: transparent; border-radius: 4px; background: transparent; font-size: 12px; }
 .markdown-toolbar button:last-child { margin-left: auto; color: #466693; font-size: 11px; }

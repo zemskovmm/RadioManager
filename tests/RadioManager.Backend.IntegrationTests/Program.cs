@@ -97,8 +97,8 @@ try
     await SchemaMigrator.ApplyAsync(connectionString);
     var versions = typeof(SchemaMigrator).Assembly.GetManifestResourceNames().Where(n => n.EndsWith(".sql", StringComparison.Ordinal))
         .Select(n => int.Parse(n.Split('.')[^2].Split('_')[0], System.Globalization.CultureInfo.InvariantCulture)).Order().ToArray();
-    Check(versions.Contains(16) && versions.Contains(17) && versions.Contains(18) && (string?)await Scalar(sql, "SELECT GROUP_CONCAT(Version ORDER BY Version) FROM SchemaVersions") == string.Join(',', versions),
-        "every declared schema version, including 016, 017 and 018, is recorded exactly once after rerun");
+    Check(versions.Contains(16) && versions.Contains(17) && versions.Contains(18) && versions.Contains(19) && (string?)await Scalar(sql, "SELECT GROUP_CONCAT(Version ORDER BY Version) FROM SchemaVersions") == string.Join(',', versions),
+        "every declared schema version, including 016–019, is recorded exactly once after rerun");
     Pass("versioned repeatable schema");
     // A small bounded pool also guards against opening a second connection while retaining the first.
     var serviceString = new MySqlConnectionStringBuilder(connectionString) { MaximumPoolSize = 4 }.ConnectionString;
