@@ -95,29 +95,33 @@ public sealed partial class CloudProcessingService(AzureWorkspace workspace) : I
         if (!Enum.IsDefined(result.Disposition)) throw new ArgumentOutOfRangeException(nameof(result));
         return Owned(attempt, async (tx, topic, work, token) =>
         {
-            var folder = result.Disposition switch
+            var title = result.ResolveTitle(topic.Title);
+            var location = title is null ? topic.Location : new TopicLocation(result.Disposition switch
             {
                 PreparationDisposition.Inbox => SystemFolder.Inbox,
                 PreparationDisposition.Review => SystemFolder.Review,
                 _ => SystemFolder.Duplicates
-            };
+            }, null, null);
             // Do not call the manual-movement helper: publication completes this attempt instead of cancelling it.
             var published = topic with
             {
-                Title = string.IsNullOrEmpty(topic.Title) ? result.GeneratedTitle : topic.Title,
-                FinalContent = result.FinalContent, Revision = checked(topic.Revision + 1), Location = new(folder, null, null)
+                Title = title, FinalContent = result.FinalContent, Revision = checked(topic.Revision + 1), Location = location
             };
             CloudRecords.SetTopic(tx, published);
-            if (string.IsNullOrEmpty(topic.Title) && ReportHeadline.For(topic.Id, result.GeneratedTitle, result.PublicHeadline && !TextPreparationService.IsSubmissionOnly(result.FinalContent)) is { } headline)
-                headline.Save(tx);
             var now = tx.UtcNow;
             tx.Set(CloudRecords.ProcessingKey(attempt.TopicId), work with
             {
-                AttemptId = null, LeaseUntilUtc = null, RetryAtUtc = null, Stage = ProcessingStage.Completed, UpdatedAtUtc = now
+                AttemptId = null, LeaseUntilUtc = null, RetryAtUtc = null,
+                Stage = title is null ? ProcessingStage.NeedsTitle : ProcessingStage.Completed,
+                Error = title is null ? null : work.Error, UpdatedAtUtc = now
             });
+            tx.Delete(PrepareSignalKey(attempt.TopicId));
+            // Non-empty prepared content prevents automatic rediscovery. No completion or delivery signal for a hold.
+            if (title is null) return published;
+            if (string.IsNullOrWhiteSpace(topic.Title) && ReportHeadline.For(topic.Id, title, result.PublicHeadline && !TextPreparationService.IsSubmissionOnly(result.FinalContent)) is { } headline)
+                headline.Save(tx);
             var completion = CaptureCompletion(tx, attempt, published, now);
             await BindReadyAsync(tx, completion, token);
-            tx.Delete(PrepareSignalKey(attempt.TopicId));
             return published;
         }, ct);
     }

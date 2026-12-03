@@ -103,6 +103,9 @@ function check(value,label) { if(!value) throw new Error(label); checks++; }
  // Wait for the interactive circuit: an actual state-changing event must produce its expected view.
  async function location(name) {await page.getByRole('button',{name,exact:true}).click(); await page.waitForFunction(t=>document.querySelector('.location-header h1')?.textContent===t,name); await page.waitForFunction(()=>document.querySelector('.feed')?.getAttribute('aria-busy')==='false');}
  check(await page.getByText('This week’s programme',{exact:true}).count()===1 && await page.locator('.topic-card.selected').count()===0 && await page.locator('.location-header h1').innerText()==='Current episode','plain root opens persisted current contents without selecting a Topic');
+ const folders=['Raw Input','Processing','Inbox','Review','Duplicates','Parsing Errors'];
+ const folderCount=name=>page.getByRole('button',{name,exact:true}).locator('.folder-count');
+ check(await page.locator('.navigation .folder-count').count()===folders.length,'all six folder rows show a count even while viewing an episode');
  check(await page.locator('.topbar .profile').getByText('Team Presenter').count()===1 && await page.locator('.topbar .profile').getByRole('button',{name:'Sign out'}).count()===1,'profile and sign-out in upper area');
  check(await page.locator('.navigation .settings').getByText('Settings',{exact:true}).count()===1,'labelled settings in navigation');
  check(await page.locator('.navigation .nav-row svg').count()>=6,'navigation uses consistent outline icons');
@@ -178,19 +181,30 @@ function check(value,label) { if(!value) throw new Error(label); checks++; }
  await page.locator('.search-results').getByRole('button',{name:'Close'}).click();
  await location('Current episode');
  await page.getByRole('button',{name:/01 Nov 2026/}).click();await page.getByText('Historical programme item',{exact:true}).waitFor();checks++;
- for(const name of ['Raw Input','AI Processing','Inbox','Review','Duplicates','Parsing Errors']) {
-   await location(name);check(await page.locator('.topic-card').count()===1,'actual '+name+' feed');
+ const regenerateBoth=page.getByRole('button',{name:'Regenerate lead text and title',exact:true});
+ for(const name of folders) {
+   await location(name);check(await page.locator('.topic-card').count()===1 && parseInt(await folderCount(name).textContent())===1,'actual '+name+' feed and sidebar count');
+   await page.locator('.topic-card').click();await page.locator('#topic-title').waitFor();
+   check(await regenerateBoth.count()===(name==='Processing'?1:0),'two-field regeneration visibility in '+name);
  }
- await location('AI Processing');await page.locator('.topic-card').click();await page.locator('#topic-title').waitFor();
+ await location('Processing');await page.locator('.topic-card').click();await page.locator('#topic-title').waitFor();
+ check(await regenerateBoth.isEnabled(),'the two-field regeneration command is available in Processing');
  check(await page.locator('#topic-title').isDisabled() && await page.locator('#final-content').isDisabled(),'processing fields read-only');
  check(await page.getByRole('button',{name:'Insert into text'}).first().isDisabled(),'source insertion disabled during processing');
  check(await page.locator('.preparation-facts').getByText('Acquired',{exact:true}).count()===1 && await page.locator('.preparation-facts').getByText('Attempt 1',{exact:true}).count()===1,'real processing diagnostics');
  await page.getByText('Workflow diagnostics',{exact:true}).click();check(await page.getByText('Failures: 0',{exact:true}).count()===1,'expand actual details');
  await location('Inbox');await page.locator('.topic-card').click();await page.locator('#topic-title').waitFor();
+ const addToShow=page.locator('.editor-heading > button').filter({hasText:'Add to current episode'});
+ check(await addToShow.isVisible(),'Inbox puts Add beside Save');
+ await page.locator('#topic-title').fill('   ');
+ await page.getByText('A title is required here.',{exact:true}).waitFor();
+ check(await page.getByRole('button',{name:'Save',exact:true}).isDisabled() && await addToShow.isDisabled(),'a blank title cannot be saved or added to the episode');
+ await page.getByRole('button',{name:'Discard changes'}).click();
+ await page.waitForFunction(()=>document.querySelector('#topic-title')?.value==='City announces new radio programme');
  check(await page.locator('.original').evaluate(e=>e.open)===false,'original initially collapsed');
  check(await page.locator('details.topic-actions').count()===1 && !await page.locator('details.topic-actions').evaluate(e=>e.open),'secondary topic actions are initially collapsed, not mixed into the editor');
  await page.locator('.topic-actions summary').focus(); await page.keyboard.press('Enter');
- check(await page.getByRole('button',{name:'Add to current episode',exact:true}).isVisible(),'secondary actions open from the keyboard');
+ check(await page.locator('#move-destination').isVisible(),'secondary actions open from the keyboard');
  await page.locator('.topic-actions summary').press('Enter');
  check(!await page.locator('.topic-actions').evaluate(e=>e.open),'secondary actions close from the keyboard');
  await page.locator('.settings').getByRole('button',{name:'Hide context'}).click();
@@ -201,7 +215,7 @@ function check(value,label) { if(!value) throw new Error(label); checks++; }
  await page.waitForFunction(()=>document.querySelector('#final-content')?.value.includes('[Source link](')); check((await page.locator('#final-content').inputValue()).includes('[Source link](https://news.example/story)'),'link inserted in local draft');
  await page.getByRole('button',{name:'Discard changes'}).click(); await page.waitForFunction(v=>document.querySelector('#final-content')?.value===v,oldFinal); check(await page.locator('#final-content').inputValue()===oldFinal,'discard removes unsaved insertion');
  await page.getByRole('button',{name:'Insert into text'}).first().click(); await page.getByRole('button',{name:'Save',exact:true}).click();
- await page.getByText('Saved. Manual edits do not start AI processing.',{exact:true}).waitFor();
+ await page.getByText('Saved. Manual edits do not start processing.',{exact:true}).waitFor();
  await page.getByRole('button',{name:'Refresh',exact:true}).click(); await page.locator('.topic-card').click();
  await page.waitForFunction(()=>document.querySelector('#final-content')?.value.includes('[Source link](https://news.example/story)'));
  check((await page.locator('#final-content').inputValue()).includes('[Source link](https://news.example/story)'),'saved insertion persists after reload');
@@ -234,7 +248,7 @@ function check(value,label) { if(!value) throw new Error(label); checks++; }
  check(await page.getByRole('button',{name:'Add to current episode'}).isDisabled(),'draft prevents topic actions');
  await page.getByRole('button',{name:'Refresh',exact:true}).isDisabled().then(v=>check(v,'draft prevents refresh'));
  await page.getByText('Original material · comparison and correction',{exact:true}).click();await page.locator('#original-content').fill('Corrected original https://news.example/story');
- await page.getByRole('button',{name:'Save',exact:true}).click();await page.getByText('Saved. Manual edits do not start AI processing.',{exact:true}).waitFor();checks++;
+ await page.getByRole('button',{name:'Save',exact:true}).click();await page.getByText('Saved. Manual edits do not start processing.',{exact:true}).waitFor();checks++;
  await page.getByRole('button',{name:'Refresh',exact:true}).click();await page.locator('.topic-card').click();await page.locator('#topic-title').waitFor();
  check(await page.locator('#topic-title').inputValue()==='Edited programme headline','saved title reloads from MySQL');
  check(await page.locator('#final-content').inputValue()==='## Edited article\nA saved **fact**.','saved final reloads');
@@ -269,7 +283,7 @@ function check(value,label) { if(!value) throw new Error(label); checks++; }
  for(let i=0;i<100&&!fs.existsSync(path.join(path.dirname(fixturePath),'processing-done'));i++) await new Promise(r=>setTimeout(r,100));
  check(fs.existsSync(path.join(path.dirname(fixturePath),'processing-done')),'topic moved to processing concurrently');
  await page.locator('#topic-title').fill('Draft while processing started');await page.getByRole('button',{name:'Save',exact:true}).click();
- await page.getByText(/This topic is now in AI Processing/).waitFor();
+ await page.getByText(/This topic is now in Processing/).waitFor();
  check(await page.locator('#topic-title').inputValue()==='Draft while processing started','processing prohibition keeps unsaved draft');
  await page.getByRole('button',{name:'Discard changes',exact:true}).click();
  await search('This week’s programme');
@@ -286,6 +300,7 @@ function check(value,label) { if(!value) throw new Error(label); checks++; }
  await location('Review'); await page.locator('.topic-card').click();
  await topicAction('Accept news'); await page.getByText('Action completed. The view has been refreshed.').waitFor();
  check((await page.locator('.topic-meta').innerText()).includes('Inbox'),'accept moves review topic to Inbox');
+ check(parseInt(await folderCount('Review').textContent())===0 && parseInt(await folderCount('Inbox').textContent())===1,'folder counts update on movement, including zero');
  await moveTo('folder:Review'); await page.getByText('Action completed. The view has been refreshed.').waitFor();
  await topicAction('Reject as duplicate'); await page.waitForFunction(()=>document.querySelector('.location-header h1')?.textContent==='Duplicates');
  check((await page.locator('.topic-meta').innerText()).includes('Duplicates'),'reject moves review topic to Duplicates');
@@ -317,7 +332,8 @@ function check(value,label) { if(!value) throw new Error(label); checks++; }
  await generate.click();
  const report=page.getByLabel('Report text',{exact:true}); await report.waitFor();
  const firstReport=await report.inputValue();
- check(firstReport.includes('Concurrent action title\n\nHistorical programme item\nPast article') && !firstReport.includes('Past original'),'report uses saved news in programme order, not original submissions');
+ const expectedReport='• Concurrent action title\n• Historical programme item — https://news.example.org/bulletin';
+ check(firstReport===expectedReport,'one click yields only the two ordered headline bullets and the available source link');
  // Capture the browser clipboard call without reading or replacing the operator's clipboard.
  await page.evaluate(()=>{ navigator.clipboard.writeText=async text=>{ window.copiedReport=text; }; });
  await page.getByRole('button',{name:'Copy report',exact:true}).click(); await page.getByText('Report copied.',{exact:true}).waitFor();
@@ -329,18 +345,17 @@ function check(value,label) { if(!value) throw new Error(label); checks++; }
  await wording.getByRole('button',{name:'Save wording'}).waitFor();
  await wording.screenshot({path:path.join(evidence,'news-report-settings.png')});
  const defaultOpening=await opening.inputValue(), defaultClosing=await closing.inputValue();
- check(defaultOpening.length>0 && defaultClosing.length>0 && firstReport.startsWith(defaultOpening+'\n\n') && firstReport.endsWith('\n\n'+defaultClosing),'default opening and closing wrap the first report');
+ check(defaultOpening.length>0 && defaultClosing.length>0 && !firstReport.includes(defaultOpening) && !firstReport.includes(defaultClosing),'reusable wording is retained separately from the listener list');
  await opening.fill('Hello, listeners!\nHere is the programme.'); await closing.fill('');
  await wording.getByRole('button',{name:'Save wording'}).click(); await wording.getByText('Report wording saved.',{exact:true}).waitFor();
  await wording.reload(); await wording.getByLabel('Opening text').waitFor();
  check(await opening.inputValue()==='Hello, listeners!\nHere is the programme.' && await closing.inputValue()==='','shared wording survives reload, including a deliberately blank sign-off');
  await wording.close(); await generate.click();
- const expectedReport='Hello, listeners!\nHere is the programme.\n\nConcurrent action title\n\nHistorical programme item\nPast article';
  await page.waitForFunction(text=>document.querySelector('#news-report-text')?.value===text,expectedReport);
- check(await report.inputValue()===expectedReport,'regeneration reads the shared wording saved by a different circuit');
+ check(await report.inputValue()===expectedReport,'saved wording in another circuit does not add anything to the follow-up');
  await page.getByRole('button',{name:'Return Concurrent action title to Inbox'}).click(); await page.getByText('Topic moved to Inbox.').waitFor();
  check(await page.locator(`.topic-card[data-topic-id="${movedId}"]`).count()===0,'historical removal persists');
- await page.locator(`.topic-card[data-topic-id="${f.historyTopic}"]`).click(); await topicAction('Regenerate: clear FinalContent and start AI'); await page.waitForFunction(()=>document.querySelector('.location-header h1')?.textContent==='AI Processing');
+ await page.locator(`.topic-card[data-topic-id="${f.historyTopic}"]`).click(); await topicAction('Regenerate: clear FinalContent and start AI'); await page.waitForFunction(()=>document.querySelector('.location-header h1')?.textContent==='Processing');
  check(await page.locator('#final-content').inputValue()==='' && await page.locator('#topic-title').inputValue()==='Historical programme item','regeneration clears final and preserves title');
  fs.writeFileSync(path.join(path.dirname(fixturePath),'claim-regenerated'),'');
  for(let i=0;i<100&&!fs.existsSync(path.join(path.dirname(fixturePath),'claim-regenerated-done'));i++) await new Promise(r=>setTimeout(r,100));
@@ -354,7 +369,7 @@ function check(value,label) { if(!value) throw new Error(label); checks++; }
  await waitOrder(page,inboxOrder); checks++;
  await location('Parsing Errors'); await page.locator('.topic-card').click(); await topicAction('Retry AI'); await page.getByText('Action completed. The view has been refreshed.').waitFor();
  check((await page.locator('.topic-meta').innerText()).includes('Raw Input'),'retry returns to Raw Input');
- await location('AI Processing'); await page.locator(`.topic-card[data-topic-id="${f.active}"]`).click(); await topicAction('Stop AI'); await page.getByText('Action completed. The view has been refreshed.').waitFor();
+ await location('Processing'); await page.locator(`.topic-card[data-topic-id="${f.active}"]`).click(); await topicAction('Stop AI'); await page.getByText('Action completed. The view has been refreshed.').waitFor();
  check((await page.locator('.topic-meta').innerText()).includes('Raw Input'),'stop returns to Raw Input');
  // Episode controls operate against the real database and preserve drafts.
  await location('Current episode');

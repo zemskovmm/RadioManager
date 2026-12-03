@@ -4,14 +4,18 @@ using MySqlConnector;
 namespace RadioManager.Backend;
 
 // Closed diagnostic vocabulary: no raw provider text, credentials, URLs or source text can be persisted here.
-public enum ProcessingStage { Waiting, Acquired, Extracting, Preparing, SimilarityReview, Retrying, Completed, Failed, Cancelled }
+public enum ProcessingStage { Waiting, Acquired, Extracting, Preparing, SimilarityReview, Retrying, Completed, Failed, Cancelled, NeedsTitle }
 public enum ProcessingError { SourceUnavailable, TranscriptionUnavailable, ModelUnavailable, InvalidResult, SemanticCheckIncomplete, UnexpectedFailure, ImageUnderstandingUnavailable, InputTooLarge, ImageMissing, ImageUnsupported, ImageInvalid, ImageUnusable, VoiceMissing, VoiceUnsupported, VoiceInvalid, VoiceDecodeLimit, TranscriptionRejected }
 public enum PreparationDisposition { Inbox, Review, Duplicates }
 internal enum Regeneration { None, TextOnly, TextAndTitle }
 public sealed record ProcessingAttempt(Guid TopicId, Guid AttemptId);
 public sealed record ProcessingDiagnostics(Guid TopicId, Guid? AttemptId, long AttemptNumber, DateTime? LeaseUntilUtc,
     DateTime? RetryAtUtc, long FailureCount, ProcessingStage Stage, ProcessingError? Error, DateTime UpdatedAtUtc);
-public sealed record PreparationResult(string FinalContent, string? GeneratedTitle, PreparationDisposition Disposition, bool PublicHeadline = false);
+public sealed record PreparationResult(string FinalContent, string? GeneratedTitle, PreparationDisposition Disposition, bool PublicHeadline = false)
+{
+    internal string? ResolveTitle(string? savedTitle) => !string.IsNullOrWhiteSpace(savedTitle) ? savedTitle
+        : !string.IsNullOrWhiteSpace(GeneratedTitle) ? GeneratedTitle : null;
+}
 public sealed class ProcessingOwnershipException() : Exception("The processing attempt is expired, cancelled or no longer current.");
 
 // These primitives do not dispatch jobs or perform inference. The durable runner owns discovery and invocation.
@@ -89,11 +93,22 @@ public sealed partial class ProcessingService(string connectionString) : IProces
         Topic? published = null;
         await Owned(attempt, async (c, tx, topic) =>
         {
+            var title = result.ResolveTitle(topic.Title);
+            if (title is null)
+            {
+                // Non-empty prepared content makes this ineligible until explicit regeneration clears it.
+                await Execute(c, tx, "UPDATE Topics SET FinalContent=@final,Title=NULL,Revision=Revision+1 WHERE Id=@id", ct,
+                    ("final", result.FinalContent), ("id", attempt.TopicId.ToString()));
+                await Execute(c, tx, "UPDATE ProcessingWork SET AttemptId=NULL,LeaseUntil=NULL,RetryAt=NULL,Stage='NeedsTitle',ErrorCode=NULL,UpdatedAt=UTC_TIMESTAMP(6) WHERE TopicId=@id", ct,
+                    ("id", attempt.TopicId.ToString()));
+                published = (await TopicService.ReadTopic(c, tx, attempt.TopicId, ct))!;
+                return; // A hold is neither a failure nor a completion and cannot earn a ready receipt.
+            }
             var folder = result.Disposition switch { PreparationDisposition.Inbox => SystemFolder.Inbox, PreparationDisposition.Review => SystemFolder.Review, _ => SystemFolder.Duplicates };
             await CompositionService.ApplyMovement(c, tx, topic, folder, null, ct);
-            await Execute(c, tx, "UPDATE Topics SET FinalContent=@final,Title=CASE WHEN Title IS NULL OR CHAR_LENGTH(Title)=0 THEN @title ELSE Title END WHERE Id=@id", ct,
-                ("final", result.FinalContent), ("title", result.GeneratedTitle), ("id", attempt.TopicId.ToString()));
-            if (string.IsNullOrEmpty(topic.Title) && ReportHeadline.For(topic.Id, result.GeneratedTitle, result.PublicHeadline && !TextPreparationService.IsSubmissionOnly(result.FinalContent)) is { } headline)
+            await Execute(c, tx, "UPDATE Topics SET FinalContent=@final,Title=@title WHERE Id=@id", ct,
+                ("final", result.FinalContent), ("title", title), ("id", attempt.TopicId.ToString()));
+            if (string.IsNullOrWhiteSpace(topic.Title) && ReportHeadline.For(topic.Id, title, result.PublicHeadline && !TextPreparationService.IsSubmissionOnly(result.FinalContent)) is { } headline)
                 await headline.SaveAsync(c, tx, ct);
             await Execute(c, tx, "UPDATE ProcessingWork SET Stage='Completed',UpdatedAt=UTC_TIMESTAMP(6) WHERE TopicId=@id", ct, ("id", attempt.TopicId.ToString()));
             published = (await TopicService.ReadTopic(c, tx, attempt.TopicId, ct))!;

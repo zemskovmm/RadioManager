@@ -68,6 +68,7 @@ public sealed class TelegramReviewService(string connectionString, long botId) :
             await CompositionService.LockLocation(c, tx, id, ct);
             var topic = (await TopicService.ReadTopic(c, tx, id, ct))!;
             if (topic.Location.Folder != SystemFolder.Review || topic.Revision != revision) outcomeResult = "stale";
+            else if (action.Accept && string.IsNullOrWhiteSpace(topic.Title)) outcomeResult = "title-required";
             else
             {
                 await CompositionService.ApplyMovement(c, tx, topic, action.Accept ? SystemFolder.Inbox : SystemFolder.Duplicates, null, ct);
@@ -79,6 +80,6 @@ public sealed class TelegramReviewService(string connectionString, long botId) :
             ("bot", botId), ("query", action.QueryId), ("hash", hash), ("outcome", outcomeResult), ("topic", topicId?.ToString())))
             await receipt.ExecuteNonQueryAsync(ct);
         await tx.CommitAsync(ct);
-        return new(outcomeResult, topicId, topicId is not null);
+        return new(outcomeResult, topicId, outcomeResult is "accepted" or "rejected" or "stale");
     }
 }

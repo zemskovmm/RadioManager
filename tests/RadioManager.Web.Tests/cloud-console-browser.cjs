@@ -71,12 +71,14 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     passed.push('Generated lead link: anonymous challenge, denied identity, approved callback and exact hydrated Inbox selection, no stored change');
 
     const regenerate = page.locator('.editor-heading').getByRole('button', {name: 'Regenerate lead text and title', exact: true});
-    check(await regenerate.isVisible() && await regenerate.isEnabled(), 'Regenerate lead text and title is available beside Save without opening Topic actions');
+    const add = page.locator('.editor-heading > button').filter({hasText: 'Add to current episode'});
+    const count = async name => parseInt(await page.getByRole('button', {name, exact: true}).locator('.folder-count').textContent());
+    check(await regenerate.count() === 0 && await add.isEnabled() && await count('Inbox') === 3 && await count('Processing') === 0, 'Inbox exposes Add beside Save and shows real counts including zero');
 
     await page.locator('#topic-title').fill('Keep this lead draft');
     await page.locator('#final-content').fill('Unfinished editor notes');
     await page.getByRole('button', {name: 'Discard changes', exact: true}).waitFor();
-    check(await regenerate.isDisabled(), 'regeneration cannot discard a dirty lead');
+    check(await add.isDisabled() && await regenerate.count() === 0, 'adding cannot discard a dirty lead and regeneration is not offered');
     await page.evaluate(url => Blazor.navigateTo(url), f.reviewUrl);
     await page.getByRole('status').filter({hasText: 'Finish the current action or discard edits'}).waitFor();
     check(page.url() === leadUrl && await linkedCard.count() === 1 && await page.locator('#topic-title').inputValue() === 'Keep this lead draft' &&
@@ -173,7 +175,7 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     check(await page.getByRole('button', {name: 'Review', exact: true}).isDisabled(), 'unsaved draft protects navigation');
     check(await row(page, f.topic).getByRole('button', {name: /^Reorder /}).isDisabled(), 'unsaved draft disables Inbox reordering');
     await page.getByRole('button', {name: 'Save', exact: true}).click();
-    await page.getByText('Saved. Manual edits do not start AI processing.', {exact: true}).waitFor();
+    await page.getByText('Saved. Manual edits do not start processing.', {exact: true}).waitFor();
     await signal('assert-saved');
     // A full document/circuit reload is stronger than redisplaying the editor's saved local state.
     await page.reload(); await page.waitForSelector('.console[data-interactive="true"]');
@@ -187,7 +189,7 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     check(await page.locator('#topic-title').inputValue() === 'Unsaved conflicting title' && await page.locator('#final-content').inputValue() === 'Unsaved conflicting note', 'stale save retains both unsaved fields');
     await signal('assert-conflict');
     await page.getByRole('button', {name: 'Discard changes', exact: true}).click();
-    await regenerate.click();
+    await add.click();
     await page.getByText('The topic or episode changed elsewhere. Refresh before trying again.', {exact: true}).waitFor();
     await page.getByRole('button', {name: 'Refresh', exact: true}).click();
     await select(f.topic, 'Other presenter title');
@@ -201,10 +203,10 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     check(await download.failure() === null && hash(fs.readFileSync(await download.path())) === f.sha256, 'actual Chromium attachment link downloads exact Blob bytes');
     await page.screenshot({path: path.join(f.evidence, 'cloud-console-editor.png'), fullPage: true});
 
-    await actions(); await page.getByRole('button', {name: 'Add to current episode', exact: true}).click();
+    await add.click();
     await page.getByText('Action completed. The view has been refreshed.', {exact: true}).waitFor();
     await page.waitForFunction(() => document.querySelector('.location-header h1')?.textContent === 'Current episode');
-    check((await ids()).join(',') === [f.running, f.topic].join(','), 'add to current appends the existing Topic identity');
+    check((await ids()).join(',') === [f.running, f.topic].join(',') && await count('Inbox') === 2 && await regenerate.count() === 0, 'Add appends the existing Topic, updates the Inbox count and exposes no regeneration in the episode');
     check(await page.getByRole('button', {name: /^Move .* (up|down)$/}).count() === 0 && await page.getByText('Remove to Inbox', {exact: true}).count() === 0, 'episode cards have no old reorder arrows or footer button');
     const notes = page.locator('#final-content');
     const lateDraft = (await notes.inputValue()) + '\nLast-minute presenter note.';
@@ -221,7 +223,7 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     check(await notes.inputValue() === lateDraft && await page.getByRole('button', {name: 'Save', exact: true}).isEnabled(), 'episode drop keeps notes typed before the busy render as an unsaved draft');
     await signal('assert-order');
     await page.getByRole('button', {name: 'Save', exact: true}).click();
-    await page.getByText('Saved. Manual edits do not start AI processing.', {exact: true}).waitFor();
+    await page.getByText('Saved. Manual edits do not start processing.', {exact: true}).waitFor();
     await page.getByRole('button', {name: 'Refresh', exact: true}).click();
     await select(f.topic, 'Other presenter title');
     check(await notes.inputValue() === lateDraft, 'the draft can be saved using the revision after the reorder');
@@ -236,40 +238,17 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     await page.getByText('Episode aired. A new current episode is ready.', {exact: true}).waitFor();
     check(await page.getByText('Virtual empty episode', {exact: true}).count() === 1 && (await ids()).length === 0, 'airing immediately rolls to virtual empty successor');
     await page.getByRole('button', {name: 'Generate report for aired episode', exact: true}).click();
-    const includeHeadline = page.getByRole('button', {name: 'Use reviewed summary and headline', exact: true});
-    await includeHeadline.waitFor();
-    const summaryReview = page.getByLabel('Summary to review', {exact: true});
-    check(await summaryReview.inputValue() === 'Cloud running order item\nCurrent programme notes.' &&
-      await page.getByRole('button', {name: 'Copy report', exact: true}).count() === 0, 'the full legacy summary must be reviewed before its headline can enter copyable text');
-    await page.getByRole('button', {name: 'Use reviewed summary only', exact: true}).click();
-    const summaryOnly = page.getByLabel('Report text', {exact: true}); await summaryOnly.waitFor();
-    check((await summaryOnly.inputValue()).includes('Current programme notes.') && !(await summaryOnly.inputValue()).includes('Cloud running order item'), 'omitting the older headline keeps its summary');
-    await page.getByRole('button', {name: 'Close report', exact: true}).click();
-    await page.getByRole('button', {name: 'Generate news report', exact: true}).click();
-    await includeHeadline.click();
     const report = page.getByLabel('Report text', {exact: true}); await report.waitFor();
     const recap = await report.inputValue();
-    check(recap.includes('Other presenter durable note.') && recap.includes('Cloud running order item\nCurrent programme notes.') &&
-      recap.indexOf('Cloud running order item') === recap.lastIndexOf('Cloud running order item') &&
-      recap.indexOf('Other presenter title') < recap.indexOf('Cloud running order item') && !recap.includes('Cloud original') && !recap.includes('Archived astronomy bulletin.'),
-      'rollover shortcut generates only the just-aired stories from the current Storage snapshot');
+    check(recap === '• Other presenter title — https://news.example.org/report\n• Cloud running order item' &&
+      await page.getByRole('button', {name: /Use reviewed/}).count() === 0, 'one click generates only the just-aired listener headlines and public source link in order');
     await page.screenshot({path: path.join(f.evidence, 'episode-news-report.png'), fullPage: true});
     await page.getByRole('button', {name: 'Close report', exact: true}).click();
     await page.getByRole('button', {name: /01 Nov 2026/}).click();
     await page.getByRole('button', {name: 'Generate news report', exact: true}).click();
-    await summaryReview.waitFor();
-    check(await summaryReview.inputValue() === 'Archived astronomy bulletin.' && await report.count() === 0 &&
-      await page.getByRole('button', {name: 'Copy report', exact: true}).count() === 0, 'changed private provenance requires review of the actual summary before there is a report to copy');
-    await page.getByRole('button', {name: 'Cancel report', exact: true}).click();
-    await summaryReview.waitFor({state: 'hidden'});
-    check(await report.count() === 0, 'cancelling summary review leaves no listener report');
-    await page.getByRole('button', {name: 'Generate news report', exact: true}).click();
-    await page.getByRole('button', {name: 'Use reviewed summary only', exact: true}).click();
-    await report.waitFor();
-    check((await report.inputValue()).includes('Archived astronomy bulletin.') && !(await report.inputValue()).includes('Archive cloud item') &&
-      !(await report.inputValue()).includes('Call the producer'), 'summary-only decision includes no old or new headline');
-    await page.getByRole('button', {name: 'Close report', exact: true}).click();
-    passed.push('A changed private headline requires review of the current listener summary before copying');
+    await page.getByRole('status').filter({hasText: 'A complete follow-up needs a listener-facing title for'}).waitFor();
+    check(await report.count() === 0 && await page.getByRole('button', {name: /Use reviewed|Copy report/}).count() === 0, 'a private historical title never becomes listener copy or a per-story review prompt');
+    passed.push('Private historical material stays outside the listener follow-up');
     await page.getByRole('button', {name: /12 Nov 2026/}).click();
     await page.waitForFunction(id => document.querySelector(`.topic-card[data-topic-id="${id}"]`) !== null && document.querySelector('.feed')?.getAttribute('aria-busy') === 'false', f.topic);
     check((await ids()).join(',') === [f.topic, f.running].join(',') && await page.getByLabel('Episode aired').isChecked(), 'aired historical identity preserves running order');
@@ -306,15 +285,24 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     await signal('assert-final');
     passed.push('Current append/reorder, dated airing/virtual rollover and historical-to-Inbox movement persist with one identity');
     check(hash(await (await context.request.get(f.origin + attachmentPath)).body()) === f.sha256, 'original attachment remains intact after editorial moves');
+    await actions(); await page.getByRole('button', {name: 'Regenerate: clear FinalContent and start AI', exact: true}).click();
+    await page.waitForFunction(() => document.querySelector('.location-header h1')?.textContent === 'Processing' && document.querySelector('#topic-title')?.value === 'Other presenter title');
     await regenerate.click();
     await page.getByText('Queued to regenerate the lead text and title.', {exact: true}).waitFor();
     await page.goto(leadUrl);
     await linkedCard.waitFor();
-    check(await page.locator('.location-header h1').innerText() === 'AI Processing' && await regenerate.isDisabled() &&
+    check(await page.locator('.location-header h1').innerText() === 'Processing' && await regenerate.isVisible() &&
       await page.locator('#topic-title').inputValue() === '' && await page.locator('#final-content').inputValue() === '' &&
-      await page.locator('#original-content').inputValue() === 'Cloud original https://news.example.test/report' &&
+      await page.locator('#original-content').inputValue() === 'https://news.example.org/report' &&
       hash(await (await context.request.get(f.origin + attachmentPath)).body()) === f.sha256, 'same lead reopens queued with both fields cleared and its original text and attachment intact');
-    passed.push('One-click regeneration clears both saved fields, preserves originals and rejects dirty, stale and already-processing actions');
+    await signal('no-headline'); await page.reload(); await linkedCard.waitFor();
+    await page.getByText('Waiting for a title', {exact: true}).waitFor();
+    await actions();
+    check(await page.locator('.location-header h1').innerText() === 'Processing' && await count('Processing') === 1 && await page.locator('#final-content').inputValue() === 'Saved preparation.' && await page.locator('#move-destination option[value="current"]').isDisabled() && await page.locator('#move-destination option[value="folder:Inbox"]').isDisabled(), 'no headline: the retained story cannot be sent to Inbox or the current episode');
+    await regenerate.click(); await page.getByText('Queued to regenerate the lead text and title.', {exact: true}).waitFor();
+    await signal('new-headline'); await page.reload(); await linkedCard.waitFor();
+    check(await page.locator('#topic-title').inputValue() === 'Ferry service resumes' && await count('Processing') === 0 && await regenerate.count() === 0 && await add.isEnabled(), 'retry with a headline: story reaches Inbox and can be added to the show');
+    passed.push('A missing title holds the story in Processing; explicit retry retains originals and releases only a titled result');
     await page.getByRole('button', {name: 'Sign out', exact: true}).click();
     await page.getByText('Signed out.', {exact: false}).waitFor();
     check((await context.request.get(f.origin + attachmentPath, {maxRedirects: 0})).status() === 302 && (await context.request.get(leadUrl, {maxRedirects: 0})).status() === 302 &&

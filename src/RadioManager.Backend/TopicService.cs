@@ -176,12 +176,12 @@ public sealed class TopicService(string connectionString, ManagedAttachmentStore
         await using var connection = await Connect(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         // Shared writer order: current-slot gate, location, then Topic row.
-        await EpisodeService.LockCurrent(connection, transaction, cancellationToken);
-        await using var check = Command(connection, transaction, "SELECT Folder FROM TopicLocations WHERE TopicId=@id FOR UPDATE", ("id", id.ToString()));
-        var folder = await check.ExecuteScalarAsync(cancellationToken);
-        if (folder is null) throw new KeyNotFoundException("Topic not found.");
-        if (folder is string name && name == "AI Processing") throw new EditingProhibitedException();
-        var before = (await ReadTopic(connection, transaction, id, cancellationToken))!;
+        var slot = await EpisodeService.LockCurrent(connection, transaction, cancellationToken);
+        await CompositionService.LockLocation(connection, transaction, id, cancellationToken);
+        var before = await ReadTopic(connection, transaction, id, cancellationToken) ?? throw new KeyNotFoundException("Topic not found.");
+        if (before.Location.Folder == SystemFolder.AiProcessing) throw new EditingProhibitedException();
+        if (before.Revision != edit.ExpectedRevision) throw new EditorialConflictException();
+        EditorialTitle.Validate(edit.Title, before.Location.Folder, slot.Id is not null && before.Location.EpisodeId == slot.Id);
         await using var update = Command(connection, transaction,
             "UPDATE Topics SET OriginalContent=@original,Title=@title,FinalContent=@final,Revision=Revision+1 WHERE Id=@id AND Revision=@revision",
             ("original", edit.OriginalContent), ("title", edit.Title), ("final", edit.FinalContent), ("id", id.ToString()), ("revision", edit.ExpectedRevision));

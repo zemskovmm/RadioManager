@@ -138,6 +138,7 @@ public sealed class CloudTelegramReviewService(AzureWorkspace workspace, long bo
             {
                 var topic = await CloudRecords.TopicAsync(tx, context.TopicId, token);
                 if (topic is null || topic.Location.Folder != SystemFolder.Review || topic.Revision != context.TopicRevision) outcome = "stale";
+                else if (action.Accept && string.IsNullOrWhiteSpace(topic.Title)) outcome = "title-required";
                 else
                 {
                     await CloudCompositionService.ApplyMovementAsync(tx, topic, action.Accept ? SystemFolder.Inbox : SystemFolder.Duplicates, null, token);
@@ -145,7 +146,7 @@ public sealed class CloudTelegramReviewService(AzureWorkspace workspace, long bo
                 }
             }
             tx.Set(key, new Receipt(hash, outcome, context?.TopicId));
-            return new TelegramReviewResult(outcome, context?.TopicId, context is not null);
+            return new TelegramReviewResult(outcome, context?.TopicId, outcome is "accepted" or "rejected" or "stale");
         }, ct);
     }
 }

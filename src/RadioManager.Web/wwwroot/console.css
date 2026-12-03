@@ -64,6 +64,7 @@ summary { cursor: pointer; }
 .nav-row:hover:not(:disabled) { background: #edf2fb; border-color: transparent; }
 .nav-icon { color: #6b7a93; }
 .nav-copy { display: block; min-width: 0; }
+.folder-count { margin-left: auto; padding: 1px 6px; border-radius: 6px; background: var(--line); font-variant-numeric: tabular-nums; font-size: 11px; }
 .nav-copy > span { display: block; font-weight: 600; }
 .nav-copy small { margin-top: 2px; font-size: 10px; letter-spacing: -.1px; }
 .nav-row.active, .nav-row.active:disabled { background: #e6eeff; border-color: #dce7ff; color: #1553dc; box-shadow: inset 3px 0 var(--blue); }

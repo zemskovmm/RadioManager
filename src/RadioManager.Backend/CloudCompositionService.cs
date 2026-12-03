@@ -9,24 +9,41 @@ public sealed class CloudCompositionService(AzureWorkspace workspace) : IComposi
 
     internal static async Task<EpisodeContents> ReadEpisodeAsync(WorkspaceSnapshot snapshot, Guid id, CancellationToken ct)
         => new(await CloudRecords.EpisodeAsync(snapshot, id, ct) ?? throw new KeyNotFoundException("Episode not found."),
-            await ReadContentsAsync(snapshot, l => l.EpisodeId == id, false, ct));
+            await ReadEpisodeTopicsAsync(snapshot, id, ct));
 
     public async Task<CurrentEpisodeContents> GetCurrentAsync(CancellationToken cancellationToken = default)
     {
         var snapshot = await workspace.ReadAsync(cancellationToken);
         var slot = await CloudRecords.CurrentAsync(snapshot, cancellationToken);
         var episode = slot.EpisodeId is Guid id ? await CloudRecords.EpisodeAsync(snapshot, id, cancellationToken) : null;
-        var topics = slot.EpisodeId is Guid currentId ? await ReadContentsAsync(snapshot, l => l.EpisodeId == currentId, false, cancellationToken) : [];
+        var topics = slot.EpisodeId is Guid currentId ? await ReadEpisodeTopicsAsync(snapshot, currentId, cancellationToken) : [];
         return new(new(slot.Generation, episode), topics);
+    }
+
+    public async Task<FolderOverview> GetFolderOverviewAsync(SystemFolder? selectedFolder, CancellationToken cancellationToken = default)
+    {
+        if (selectedFolder.HasValue) ValidateFolder(selectedFolder.Value);
+        var snapshot = await workspace.ReadAsync(cancellationToken);
+        var locations = await snapshot.ListAsync<CloudLocationRecord>("location:", cancellationToken);
+        var counts = locations.Where(l => l.Folder.HasValue).CountBy(l => l.Folder!.Value).ToDictionary();
+        var topics = selectedFolder is { } folder ? await ReadFolderAsync(snapshot, locations, folder, cancellationToken) : [];
+        return new(counts, topics);
     }
 
     public async Task<IReadOnlyList<Topic>> GetFolderAsync(SystemFolder folder, CancellationToken cancellationToken = default)
     {
         ValidateFolder(folder);
         var snapshot = await workspace.ReadAsync(cancellationToken);
-        if (folder != SystemFolder.Inbox) return await ReadContentsAsync(snapshot, l => l.Folder == folder, true, cancellationToken);
-        var members = await ReadInboxAsync(snapshot, cancellationToken);
-        return await ReadTopicsAsync(snapshot, members.Select(x => x.Id).ToArray(), cancellationToken);
+        var locations = await snapshot.ListAsync<CloudLocationRecord>("location:", cancellationToken);
+        return await ReadFolderAsync(snapshot, locations, folder, cancellationToken);
+    }
+
+    private static async Task<IReadOnlyList<Topic>> ReadFolderAsync(WorkspaceSnapshot snapshot, IReadOnlyList<CloudLocationRecord> locations, SystemFolder folder, CancellationToken ct)
+    {
+        var ids = folder == SystemFolder.Inbox
+            ? (await ReadInboxAsync(snapshot, locations, ct)).Select(x => x.Id)
+            : locations.Where(x => x.Folder == folder).Select(x => x.TopicId).Order();
+        return await ReadTopicsAsync(snapshot, ids.ToArray(), ct);
     }
 
     public Task ReorderInboxAsync(IReadOnlyList<Guid> expectedOrder, IReadOnlyList<Guid> topicIds, CancellationToken cancellationToken = default)
@@ -34,7 +51,7 @@ public sealed class CloudCompositionService(AzureWorkspace workspace) : IComposi
         var expected = expectedOrder.ToArray(); var ids = topicIds.ToArray();
         return workspace.MutateAsync(async (tx, ct) =>
         {
-            var current = await ReadInboxAsync(tx, ct);
+            var current = await ReadInboxAsync(tx, await tx.ListAsync<CloudLocationRecord>("location:", ct), ct);
             InboxOrder.Validate(current.Select(x => x.Id), expected, ids);
             if (!expected.SequenceEqual(ids))
             {
@@ -80,7 +97,7 @@ public sealed class CloudCompositionService(AzureWorkspace workspace) : IComposi
             }
             var topic = await CloudRecords.TopicAsync(tx, id, token) ?? throw new KeyNotFoundException("Topic not found.");
             if (requiredSource is not null && topic.Location.Folder != requiredSource) throw new EditorialConflictException();
-            if (regeneration != Regeneration.None && topic.Location.Folder == SystemFolder.AiProcessing) throw new EditingProhibitedException();
+            if (regeneration == Regeneration.TextOnly && topic.Location.Folder == SystemFolder.AiProcessing) throw new EditingProhibitedException();
             if (folder == SystemFolder.AiProcessing && regeneration == Regeneration.None && topic.FinalContent.Length != 0) throw new ProcessingEntryProhibitedException();
             if (topic.Revision != expectedRevision) throw new EditorialConflictException();
             if (appendCurrent && topic.Location.EpisodeId is null) throw new EditorialConflictException();
@@ -90,26 +107,29 @@ public sealed class CloudCompositionService(AzureWorkspace workspace) : IComposi
                 if (actual.Revision != expectedSourceEpisodeRevision) throw new EpisodeConflictException();
             }
             else if (expectedSourceEpisodeRevision is not null) throw new EpisodeConflictException();
+            EditorialTitle.Validate(topic.Title, folder, current is not null || (target is not null && target == slot.EpisodeId));
             if (current is not null && target is null) target = CloudEpisodeService.InsertCurrent(tx, slot).Id;
             if (regeneration != Regeneration.None)
                 topic = topic with { FinalContent = "", Title = regeneration == Regeneration.TextAndTitle ? null : topic.Title };
-            if (regeneration == Regeneration.TextAndTitle) CloudProcessingService.ClearHeadlineAndEditorialCache(tx, id);
-            if (topic.Location.EpisodeId != target || topic.Location.Folder != folder)
-                await ApplyMovementAsync(tx, topic, folder, target, token);
+            var restartProcessing = regeneration == Regeneration.TextAndTitle;
+            if (restartProcessing) CloudProcessingService.ClearHeadlineAndEditorialCache(tx, id);
+            if (restartProcessing || topic.Location.EpisodeId != target || topic.Location.Folder != folder)
+                await ApplyMovementAsync(tx, topic, folder, target, token, restartProcessing);
             return await CloudRecords.TopicAsync(tx, id, token) ?? throw new InvalidDataException("Moved Topic is missing.");
         }, ct);
 
-    internal static async Task ApplyMovementAsync(WorkspaceTransaction tx, Topic topic, SystemFolder? folder, Guid? episodeId, CancellationToken ct)
+    internal static async Task ApplyMovementAsync(WorkspaceTransaction tx, Topic topic, SystemFolder? folder, Guid? episodeId, CancellationToken ct,
+        bool restartProcessing = false)
     {
         if (folder is SystemFolder destinationFolder) ValidateFolder(destinationFolder);
         if ((folder is null) == (episodeId is null)) throw new ArgumentException("A Topic requires exactly one folder or Episode location.");
         if ((topic.Location.Folder == SystemFolder.AiProcessing || folder is SystemFolder.RawInput or SystemFolder.AiProcessing)
             && await tx.GetAsync<ProcessingDiagnostics>(CloudRecords.ProcessingKey(topic.Id), ct) is { } work
-            && (topic.Location.Folder == SystemFolder.AiProcessing || work.Stage == ProcessingStage.Cancelled))
+            && (restartProcessing || topic.Location.Folder == SystemFolder.AiProcessing || work.Stage == ProcessingStage.Cancelled))
             tx.Set(CloudRecords.ProcessingKey(topic.Id), work with
             {
                 AttemptId = null, LeaseUntilUtc = null, RetryAtUtc = null,
-                Stage = topic.Location.Folder == SystemFolder.AiProcessing ? ProcessingStage.Cancelled : ProcessingStage.Waiting,
+                Stage = topic.Location.Folder == SystemFolder.AiProcessing && !restartProcessing ? ProcessingStage.Cancelled : ProcessingStage.Waiting,
                 UpdatedAtUtc = tx.UtcNow
             });
         long? order = episodeId is Guid target ? await NextOrderAsync(tx, target, ct) : null;
@@ -132,7 +152,7 @@ public sealed class CloudCompositionService(AzureWorkspace workspace) : IComposi
         {
             var episode = await CloudRecords.EpisodeAsync(tx, observed.Id, ct) ?? throw new KeyNotFoundException("Episode not found.");
             if (episode.Revision != observed.Revision || episode.IsCurrent != observed.IsCurrent) throw new EpisodeConflictException();
-            var members = await ReadContentsAsync(tx, l => l.EpisodeId == observed.Id, false, ct);
+            var members = await ReadEpisodeTopicsAsync(tx, observed.Id, ct);
             if (members.Count != ids.Length || !members.Select(x => x.Id).ToHashSet().SetEquals(ids)) throw new EpisodeConflictException();
             // Preserve the old order-overflow guard, though immutable versions need no parking phase.
             _ = checked(await NextOrderAsync(tx, observed.Id, ct) + ids.Length);
@@ -143,22 +163,19 @@ public sealed class CloudCompositionService(AzureWorkspace workspace) : IComposi
                 CloudRecords.SetTopic(tx, topic with { Location = topic.Location with { EpisodeOrder = i }, Revision = checked(topic.Revision + 1) });
             }
             await CloudEpisodeService.BumpAsync(tx, episode.Id, ct);
-            return new EpisodeContents((await CloudRecords.EpisodeAsync(tx, episode.Id, ct))!, await ReadContentsAsync(tx, l => l.EpisodeId == episode.Id, false, ct));
+            return new EpisodeContents((await CloudRecords.EpisodeAsync(tx, episode.Id, ct))!, await ReadEpisodeTopicsAsync(tx, episode.Id, ct));
         }, cancellationToken);
     }
 
-    private static async Task<IReadOnlyList<Topic>> ReadContentsAsync(WorkspaceSnapshot snapshot, Func<CloudLocationRecord, bool> predicate, bool folderOrder, CancellationToken ct)
-    {
-        var locations = (await snapshot.ListAsync<CloudLocationRecord>("location:", ct)).Where(predicate);
-        var ordered = folderOrder
-            ? locations.OrderBy(l => l.TopicId.ToString("D"), StringComparer.Ordinal).ToArray()
-            : locations.OrderBy(l => l.EpisodeOrder).ToArray();
-        return await ReadTopicsAsync(snapshot, ordered.Select(x => x.TopicId).ToArray(), ct);
-    }
-
-    private static async Task<(Guid Id, long? Position)[]> ReadInboxAsync(WorkspaceSnapshot snapshot, CancellationToken ct)
+    private static async Task<IReadOnlyList<Topic>> ReadEpisodeTopicsAsync(WorkspaceSnapshot snapshot, Guid episodeId, CancellationToken ct)
     {
         var locations = await snapshot.ListAsync<CloudLocationRecord>("location:", ct);
+        var ids = locations.Where(l => l.EpisodeId == episodeId).OrderBy(l => l.EpisodeOrder).Select(l => l.TopicId);
+        return await ReadTopicsAsync(snapshot, ids.ToArray(), ct);
+    }
+
+    private static async Task<(Guid Id, long? Position)[]> ReadInboxAsync(WorkspaceSnapshot snapshot, IReadOnlyList<CloudLocationRecord> locations, CancellationToken ct)
+    {
         var positions = (await snapshot.ListAsync<CloudInboxPosition>(CloudRecords.InboxPositionPrefix, ct)).ToDictionary(x => x.TopicId, x => (long?)x.Position);
         return locations.Where(x => x.Folder == SystemFolder.Inbox)
             .Select(x => (Id: x.TopicId, Position: positions.GetValueOrDefault(x.TopicId)))

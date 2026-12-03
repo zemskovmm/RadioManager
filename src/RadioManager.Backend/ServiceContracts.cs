@@ -26,6 +26,7 @@ public interface ICompositionService
     Task<EpisodeContents> GetEpisodeAsync(Guid id, CancellationToken cancellationToken = default);
     Task<CurrentEpisodeContents> GetCurrentAsync(CancellationToken cancellationToken = default);
     Task<IReadOnlyList<Topic>> GetFolderAsync(SystemFolder folder, CancellationToken cancellationToken = default);
+    Task<FolderOverview> GetFolderOverviewAsync(SystemFolder? selectedFolder, CancellationToken cancellationToken = default);
     Task ReorderInboxAsync(IReadOnlyList<Guid> expectedOrder, IReadOnlyList<Guid> topicIds, CancellationToken cancellationToken = default);
     Task<Topic> MoveToFolderAsync(Guid id, long expectedRevision, SystemFolder folder, long? expectedSourceEpisodeRevision = null, CancellationToken cancellationToken = default);
     Task<Topic> RemoveToInboxAsync(Guid id, long expectedRevision, long expectedSourceEpisodeRevision, CancellationToken cancellationToken = default);

@@ -5,6 +5,7 @@ namespace RadioManager.Backend;
 
 public sealed record EpisodeContents(Episode Episode, IReadOnlyList<Topic> Topics);
 public sealed record CurrentEpisodeContents(CurrentEpisode Current, IReadOnlyList<Topic> Topics);
+public sealed record FolderOverview(IReadOnlyDictionary<SystemFolder, int> Counts, IReadOnlyList<Topic> SelectedTopics);
 public sealed class ProcessingEntryProhibitedException() : Exception("Clear FinalContent explicitly with regeneration before processing.");
 
 // All writers acquire the durable current-slot gate before any location/Topic row.
@@ -43,17 +44,35 @@ public sealed class CompositionService(string connectionString) : ICompositionSe
         return new(new(generation, episode), topics);
     }
 
+    public async Task<FolderOverview> GetFolderOverviewAsync(SystemFolder? selectedFolder, CancellationToken cancellationToken = default)
+    {
+        if (selectedFolder.HasValue) ValidateFolder(selectedFolder.Value);
+        await using var connection = await Connect(cancellationToken);
+        await using var tx = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
+        await using var command = new MySqlCommand("SELECT Folder,COUNT(*) FROM TopicLocations WHERE Folder IS NOT NULL GROUP BY Folder", connection, tx);
+        var counts = new Dictionary<SystemFolder, int>();
+        await using (var rows = await command.ExecuteReaderAsync(cancellationToken))
+            while (await rows.ReadAsync(cancellationToken))
+                counts.Add((SystemFolder)Array.IndexOf(TopicService.FolderNames, rows.GetString(0)), rows.GetInt32(1));
+        var topics = selectedFolder is { } folder ? await ReadFolder(connection, tx, folder, cancellationToken) : [];
+        await tx.CommitAsync(cancellationToken);
+        return new(counts, topics);
+    }
+
     public async Task<IReadOnlyList<Topic>> GetFolderAsync(SystemFolder folder, CancellationToken cancellationToken = default)
     {
         ValidateFolder(folder);
         await using var c = await Connect(cancellationToken);
         await using var tx = await c.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
-        var topics = folder == SystemFolder.Inbox
-            ? await ReadTopics(c, tx, await ReadIds(c, tx, "SELECT l.TopicId " + InboxMembers, cancellationToken), cancellationToken)
-            : await ReadContents(c, tx, "Folder=@value ORDER BY TopicId", TopicService.FolderNames[(int)folder], cancellationToken);
+        var topics = await ReadFolder(c, tx, folder, cancellationToken);
         await tx.CommitAsync(cancellationToken);
         return topics;
     }
+
+    private static async Task<IReadOnlyList<Topic>> ReadFolder(MySqlConnection c, MySqlTransaction tx, SystemFolder folder, CancellationToken ct)
+        => folder == SystemFolder.Inbox
+            ? await ReadTopics(c, tx, await ReadIds(c, tx, "SELECT l.TopicId " + InboxMembers, ct), ct)
+            : await ReadContents(c, tx, "Folder=@value ORDER BY TopicId", TopicService.FolderNames[(int)folder], ct);
 
     public async Task ReorderInboxAsync(IReadOnlyList<Guid> expectedOrder, IReadOnlyList<Guid> topicIds, CancellationToken cancellationToken = default)
     {
@@ -106,7 +125,7 @@ public sealed class CompositionService(string connectionString) : ICompositionSe
         await LockLocation(c, tx, id, ct);
         var topic = await TopicService.ReadTopic(c, tx, id, ct) ?? throw new KeyNotFoundException("Topic not found.");
         if (requiredSource is not null && topic.Location.Folder != requiredSource) throw new EditorialConflictException();
-        if (regeneration != Regeneration.None && topic.Location.Folder == SystemFolder.AiProcessing) throw new EditingProhibitedException();
+        if (regeneration == Regeneration.TextOnly && topic.Location.Folder == SystemFolder.AiProcessing) throw new EditingProhibitedException();
         if (folder == SystemFolder.AiProcessing && regeneration == Regeneration.None && topic.FinalContent.Length != 0) throw new ProcessingEntryProhibitedException();
         if (topic.Revision != expectedRevision) throw new EditorialConflictException();
         if (requireEpisode && topic.Location.EpisodeId is null) throw new EditorialConflictException();
@@ -116,20 +135,27 @@ public sealed class CompositionService(string connectionString) : ICompositionSe
             if (actual.Revision != sourceRevision) throw new EpisodeConflictException();
         }
         else if (sourceRevision is not null) throw new EpisodeConflictException();
+        // Check the saved title before touching location, work ownership, or a virtual current slot.
+        EditorialTitle.Validate(topic.Title, folder, observedCurrent is not null || (target is not null && target == slot.Id));
         if (observedCurrent is not null && target is null)
         {
             target = await EpisodeService.Insert(c, tx, ct);
             await Execute(c, tx, "UPDATE CurrentEpisode SET EpisodeId=@id WHERE Singleton=1", ct, ("id", target.ToString()));
         }
-        if (topic.Location.EpisodeId != target || topic.Location.Folder != folder)
+        var changesLocation = topic.Location.EpisodeId != target || topic.Location.Folder != folder;
+        if (changesLocation)
         {
             await ApplyMovement(c, tx, topic, folder, target, ct);
         }
         if (regeneration != Regeneration.None)
-            await Execute(c, tx, "UPDATE Topics SET FinalContent='',Title=@title WHERE Id=@id", ct,
-                ("title", regeneration == Regeneration.TextAndTitle ? null : topic.Title), ("id", id.ToString()));
+            await Execute(c, tx, "UPDATE Topics SET FinalContent='',Title=@title,Revision=Revision+@increment WHERE Id=@id", ct,
+                ("title", regeneration == Regeneration.TextAndTitle ? null : topic.Title), ("increment", changesLocation ? 0 : 1), ("id", id.ToString()));
         if (regeneration == Regeneration.TextAndTitle)
+        {
+            // Same-folder regeneration also invalidates the old attempt under the publisher's gate.
+            await Execute(c, tx, "UPDATE ProcessingWork SET AttemptId=NULL,LeaseUntil=NULL,RetryAt=NULL,Stage='Waiting',UpdatedAt=UTC_TIMESTAMP(6) WHERE TopicId=@id", ct, ("id", id.ToString()));
             await Execute(c, tx, "DELETE FROM PreparationStages WHERE TopicId=@id AND Stage IN ('Headline','Editorial')", ct, ("id", id.ToString()));
+        }
         var result = (await TopicService.ReadTopic(c, tx, id, ct))!;
         await tx.CommitAsync(ct);
         return result;

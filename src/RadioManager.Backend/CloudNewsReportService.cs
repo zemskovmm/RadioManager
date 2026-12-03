@@ -6,14 +6,16 @@ public sealed class CloudNewsReportService(AzureWorkspace workspace) : INewsRepo
 {
     internal const string WordingKey = "news-report-wording";
 
-    public async Task<string?> GenerateAsync(Guid episodeId, CancellationToken ct = default, IReadOnlyDictionary<Guid, ReportHeadlineChoice>? reviewed = null)
+    public async Task<string?> GenerateAsync(Guid episodeId, CancellationToken ct = default)
     {
         var snapshot = await workspace.ReadAsync(ct);
         var episode = await CloudCompositionService.ReadEpisodeAsync(snapshot, episodeId, ct);
+        if (!episode.Episode.Aired) throw new EpisodeNotAiredException();
+        if (episode.Topics.Count == 0) return null;
         var headlines = new Dictionary<Guid, ReportHeadline>();
         foreach (var t in episode.Topics)
             if (await snapshot.GetAsync<ReportHeadline>(ReportHeadline.Key(t.Id), ct) is { } saved) headlines.Add(t.Id, saved);
-        return (await ReadWordingAsync(snapshot, ct)).Format(episode, headlines, reviewed);
+        return ListenerFollowUp.Format(episode.Topics, headlines);
     }
 
     public async Task<NewsReportWording> GetWordingAsync(CancellationToken ct = default)

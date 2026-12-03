@@ -14,10 +14,10 @@ internal sealed record ReportHeadline(Guid TopicId, string TitleHash, bool Inclu
     internal bool Matches(Topic topic) => TopicId == topic.Id && topic.Title is string title && MatchesTitle(title);
     internal bool IsValid => TopicId != Guid.Empty && TitleHash is { Length: 64 } && TitleHash.All(char.IsAsciiHexDigitUpper);
 
-    // A submission-only story still needs summary review when it never had a title.
+    // Keep a private provenance record even for a submission that never had a title.
     internal static ReportHeadline? For(Guid id, string? title, bool include) => include && string.IsNullOrWhiteSpace(title) ? null : new(id, Hash(title ?? ""), include);
     // Null leaves the existing decision bound to its original title. A different title
-    // without a matching decision needs the presenter's report-time confirmation.
+    // without matching public provenance cannot appear in the listener follow-up.
     internal static ReportHeadline? FromEdit(Topic before, EditTopic edit, ReportHeadline? previous)
     {
         var sameTitle = before.Title?.Trim() == edit.Title?.Trim();

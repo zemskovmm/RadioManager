@@ -60,14 +60,14 @@ internal static class ConsoleTests
             editable = await composition.MoveToFolderAsync(editable.Id, editable.Revision, SystemFolder.Inbox);
             foreach (var folder in Enum.GetValues<SystemFolder>().Where(f=>f!=SystemFolder.Inbox))
             {
-                var t = (await topics.CreateAsync(new("Original " + folder + (folder == SystemFolder.AiProcessing ? " https://processing.example/source" : ""), null, "", "Fixture source"))).Topic;
+                var t = (await topics.CreateAsync(new("Original " + folder + (folder == SystemFolder.AiProcessing ? " https://processing.example/source" : ""), folder == SystemFolder.Review ? "Possible duplicate bulletin" : null, "", "Fixture source"))).Topic;
                 await composition.MoveToFolderAsync(t.Id, t.Revision, folder);
             }
             // A genuine processing attempt supplies actual workflow diagnostics.
             var active = (await composition.GetFolderAsync(SystemFolder.AiProcessing)).Single();
             var activeAttempt = (await new ProcessingService(connection).TryClaimAsync(active.Id, TimeSpan.FromMinutes(5)))!;
             var staleTopic = qdrant is null ? null : (await topics.CreateAsync(new("Stale semantic original", "Stale semantic fixture", "", "Stale source"))).Topic;
-            var historicalTopic = (await topics.CreateAsync(new("Past original", "Historical programme item", "Past article", "Archive source"))).Topic;
+            var historicalTopic = (await topics.CreateAsync(new("Past original", "Historical programme item", "Past article.\n\nhttps://news.example.org/bulletin", "Archive source"))).Topic;
             await composition.AppendToCurrentAsync(historicalTopic.Id, historicalTopic.Revision, (await episodes.GetCurrentAsync()));
             var aired = await episodes.AirCurrentAsync(await episodes.GetCurrentAsync());
             var currentTopic = (await topics.CreateAsync(new("Current original", "This week’s programme", "This week's article", "Presenter"))).Topic;
@@ -124,7 +124,18 @@ internal static class ConsoleTests
                 var bulk = Path.Combine(root, "bulk-create");
                 if (File.Exists(bulk)) { File.Delete(bulk); for (int i = 0; i < 105; i++) paginationIds.Add((await topics.CreateAsync(new("paginationfixture", "Paging " + i, "", "Fixture"))).Topic.Id); await File.WriteAllTextAsync(bulk + "-done", ""); }
                 var clearBulk = Path.Combine(root, "bulk-delete");
-                if (File.Exists(clearBulk)) { File.Delete(clearBulk); await using var c = new MySqlConnection(connection); await c.OpenAsync(); paginationIds.Add(staleTopic!.Id); foreach (var id in paginationIds) { await using var cmd = new MySqlCommand("DELETE FROM TopicLocations WHERE TopicId=@id; DELETE FROM Topics WHERE Id=@id", c); cmd.Parameters.AddWithValue("id", id.ToString()); await cmd.ExecuteNonQueryAsync(); } await File.WriteAllTextAsync(clearBulk + "-done", ""); }
+                if (File.Exists(clearBulk))
+                {
+                    File.Delete(clearBulk);
+                    await using var c = new MySqlConnection(connection); await c.OpenAsync();
+                    await using var tx = await c.BeginTransactionAsync();
+                    foreach (var id in paginationIds.Append(staleTopic!.Id))
+                    {
+                        await using var cmd = new MySqlCommand("DELETE FROM ReportHeadlines WHERE TopicId=@id; DELETE FROM TopicLocations WHERE TopicId=@id; DELETE FROM Topics WHERE Id=@id", c, tx);
+                        cmd.Parameters.AddWithValue("id", id.ToString()); await cmd.ExecuteNonQueryAsync();
+                    }
+                    await tx.CommitAsync(); await File.WriteAllTextAsync(clearBulk + "-done", "");
+                }
                 var stale = Path.Combine(root, "stale-edit");
                 if (File.Exists(stale)) { File.Delete(stale); var latest = (await topics.GetAsync(staleTopic!.Id))!; await topics.SaveAsync(latest.Id, new(latest.Revision, "changed evidence", "Changed stale fixture", "")); await File.WriteAllTextAsync(stale + "-done", ""); }
                 var searchMove = Path.Combine(root,"search-move");

@@ -155,6 +155,8 @@ public sealed class TextPreparationService : IDisposable
         await processing.ReportProgressAsync(s.Attempt, ProcessingStage.Extracting, ct);
         var (topic, addressing) = await topics.GetForPreparationAsync(s.Attempt.TopicId, ct);
         s.Topic = topic ?? throw new ProcessingOwnershipException();
+        // The workflow (including both fallback paths) treats a whitespace-only saved headline as absent.
+        if (s.Topic.Title is { } title && string.IsNullOrWhiteSpace(title)) s.Topic = s.Topic with { Title = null };
         if (voice is null && s.Topic.Attachments.Any(VoicePreparation.IsVoice))
             throw new InterventionException(ProcessingError.TranscriptionUnavailable);
         if (images is null && s.Topic.Attachments.Any(a => a.Kind == AttachmentKind.OriginalImage || a.MediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase)))

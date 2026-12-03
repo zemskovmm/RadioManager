@@ -108,6 +108,22 @@ internal static class ReviewTests
             var second = await Create(false); var rejected = await intake.Handle(Callback(second.Action), default);
             Check(rejected.Outcome == "review-rejected", "actual callback path rejects Review duplicate through shared backend");
             await Preserve(second.Topic, SystemFolder.Duplicates);
+            var oldUntitled = await Create();
+            // Emulate a titleless historical Review result without permitting untitled publication now.
+            await Sql($"UPDATE Topics SET Title=CONCAT(' ',CHAR(9)) WHERE Id='{oldUntitled.Topic.Id}'");
+            var beforeUntitled = (await topics.GetAsync(oldUntitled.Topic.Id))!;
+            var controlsBeforeUntitled = server.MarkupEdits.Count;
+            var sendsBeforeUntitled = server.SendCalls;
+            Check((await intake.Handle(Callback(oldUntitled.Action), default)).Outcome == "review-title-required" &&
+                (await intake.Handle(Callback(oldUntitled.Action), default)).Outcome == "review-title-required" &&
+                server.MarkupEdits.Count == controlsBeforeUntitled && server.SendCalls == sendsBeforeUntitled &&
+                server.Answers.Any(a => a.GetProperty("callback_query_id").GetString() == oldUntitled.Action.QueryId &&
+                    a.GetProperty("text").GetString()!.Contains("save a title", StringComparison.Ordinal)),
+                "authorized legacy accept and replay need a title without sending, clearing controls or moving");
+            await Preserve(beforeUntitled, SystemFolder.Review, increments: 0);
+            Check((await intake.Handle(Callback(oldUntitled.Action with { QueryId = "reject-untitled", Accept = false }), default)).Outcome == "review-rejected",
+                "a refused accept does not prevent rejecting the same untitled duplicate");
+            await Preserve(beforeUntitled, SystemFolder.Duplicates);
             var queuedLegacy = await Create(send: false);
             var originalId = sequence;
             await Unthrottle(); await notification.Drain(await owner.OwnerId(default), default);
@@ -271,7 +287,8 @@ internal static class ReviewTests
             await notification.Drain(await historyOwner.OwnerId(default), default);
         }
         var polledAttempt = (await processing.TryClaimAsync(polledTopic, TimeSpan.FromMinutes(2)))!;
-        var historicalTopic = await processing.PublishAsync(polledAttempt, new("Polled article", null, PreparationDisposition.Review));
+        var historicalTopic = await processing.PublishAsync(polledAttempt, new("Polled article", "Polled Review", PreparationDisposition.Review));
+        Check(historicalTopic.Location.Folder == SystemFolder.Review, "poll fixture starts with a published Review story before issuing its legacy controls");
         var historicalAction = await LegacyReport(historicalTopic, polledAttempt, 99999, accept: false, send: true);
         await Unthrottle();
         using (var stop = new CancellationTokenSource(TimeSpan.FromSeconds(20)))

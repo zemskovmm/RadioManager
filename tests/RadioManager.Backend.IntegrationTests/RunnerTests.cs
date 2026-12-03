@@ -23,7 +23,7 @@ static class RunnerTests
         if (mode == "crash") await Task.Delay(Timeout.Infinite);
         else
         {
-            await Until(async () => { await using var c = new MySqlConnection(cs); await c.OpenAsync(); return Convert.ToInt64(await new MySqlCommand("SELECT COUNT(*) FROM TopicLocations WHERE Folder='AI Processing' OR Folder='Raw Input'", c).ExecuteScalarAsync()) == 0; }, 40);
+            await Until(async () => { await using var c = new MySqlConnection(cs); await c.OpenAsync(); return Convert.ToInt64(await new MySqlCommand("SELECT COUNT(*) FROM TopicLocations l LEFT JOIN ProcessingWork w ON w.TopicId=l.TopicId WHERE l.Folder IN ('AI Processing','Raw Input') AND (w.Stage IS NULL OR w.Stage<>'NeedsTitle')", c).ExecuteScalarAsync()) == 0; }, 40);
             await System.IO.File.WriteAllTextAsync(marker, "recovered");
         }
     }
@@ -43,7 +43,7 @@ static class RunnerTests
             var composition = new CompositionService(cs);
             var dispatch = 0;
             async Task<Topic> New(string final = "") => (await topics.CreateAsync(new($"Flock {Interlocked.Increment(ref dispatch)} reaches Alder Fen.", null, final, "controlled source"))).Topic;
-            async Task MoveAway(Topic t) { var current = (await topics.GetAsync(t.Id))!; await composition.MoveToFolderAsync(t.Id, current.Revision, SystemFolder.Inbox); }
+            async Task MoveAway(Topic t) { var current = (await topics.GetAsync(t.Id))!; await composition.MoveToFolderAsync(t.Id, current.Revision, SystemFolder.Review); }
             async Task<long> Count(string table) => Convert.ToInt64(await new MySqlCommand("SELECT COUNT(*) FROM " + table, sql).ExecuteScalarAsync());
 
             var raw = await New();
@@ -179,7 +179,7 @@ static class RunnerTests
                     if (action == "new-attempt")
                     {
                         var fresh = (await processing.TryClaimAsync(race.Id, TimeSpan.FromSeconds(30)))!;
-                        await processing.PublishAsync(fresh, new("Fresh human-controlled attempt result", null, PreparationDisposition.Inbox));
+                        await processing.PublishAsync(fresh, new("Fresh human-controlled attempt result", "Fresh headline", PreparationDisposition.Inbox));
                     }
                     release.TrySetResult();
                     await Task.Delay(300);
@@ -204,6 +204,12 @@ static class RunnerTests
             await using (var runner = Runner(cs, root, http)) { await runner.StartAsync(); await Until(async () => (await topics.GetAsync(graceful.Id))!.FinalContent.Length > 0); }
             pass("graceful running-model cancellation and lease-expiry recovery without terminalizing work");
 
+            var heldInput = (await topics.CreateAsync(new("@news_source", null, "", "controlled source"))).Topic;
+            var heldAttempt = (await processing.TryClaimAsync(heldInput.Id, TimeSpan.FromSeconds(30)))!;
+            var held = await processing.PublishAsync(heldAttempt, new("Submitted note has no headline.", null, PreparationDisposition.Inbox));
+            var hold = await processing.GetDiagnosticsAsync(held.Id);
+            Check(hold is { Stage: ProcessingStage.NeedsTitle }, "restart fixture is held for an explicit title retry");
+
             var crash = await New(); var marker = Path.Combine(root, "crash.marker");
             using (var child = StartChild(cs, root, marker, "crash"))
             {
@@ -223,6 +229,10 @@ static class RunnerTests
             }
             Check((await topics.GetAsync(crash.Id))!.FinalContent.Length > 0 && (await processing.GetDiagnosticsAsync(crash.Id))!.AttemptNumber == 2, "fresh attempt publishes after process death");
             pass("hard-killed preparation process and fresh-process persisted Quartz/lease recovery");
+            var reopenedHold = (await topics.GetAsync(held.Id))!;
+            Check(reopenedHold.Location.Folder == SystemFolder.AiProcessing && reopenedHold.Revision == held.Revision && reopenedHold.FinalContent == held.FinalContent &&
+                await processing.GetDiagnosticsAsync(held.Id) == hold, "fresh Quartz process drains other work without restarting the title hold");
+            pass("Quartz process restart leaves the title hold untouched while other work completes");
 
             // Make authoritative Topic storage unavailable during a live model call, with queued work too.
             var activeEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

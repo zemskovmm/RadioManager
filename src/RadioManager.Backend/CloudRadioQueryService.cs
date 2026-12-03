@@ -46,7 +46,7 @@ public sealed class CloudRadioQueryService(AzureWorkspace workspace, IHybridSear
             response = request.Operation switch
             {
                 "inbox_count" => $"Prepared Inbox topics: {locations.Count(l => l.Folder == SystemFolder.Inbox)}.",
-                "processing_counts" => $"Raw Input topics: {locations.Count(l => l.Folder == SystemFolder.RawInput)}. AI Processing topics: {locations.Count(l => l.Folder == SystemFolder.AiProcessing)}.",
+                "processing_counts" => $"Raw Input topics: {locations.Count(l => l.Folder == SystemFolder.RawInput)}. Processing topics: {locations.Count(l => l.Folder == SystemFolder.AiProcessing)}.",
                 "current_episode_count" => $"Current-episode topics: {locations.Count(l => current.EpisodeId is not null && l.EpisodeId == current.EpisodeId)}."
                     + (current.EpisodeId is null ? " The current episode is virtual and empty." : $" Episode {current.EpisodeId}."),
                 _ => throw new ArgumentException("Query contract rejected.")
@@ -62,7 +62,7 @@ public sealed class CloudRadioQueryService(AzureWorkspace workspace, IHybridSear
     {
         var location = hit.EpisodeId is { } episode
             ? $"{(hit.EpisodeIsCurrent == true ? "Current" : "Historical")} episode {episode}" + (hit.EpisodeDate is { } date ? $" ({date:yyyy-MM-dd})" : "") + (string.IsNullOrWhiteSpace(hit.EpisodeTheme) ? "" : ": " + Clean(hit.EpisodeTheme, 50))
-            : hit.Location?.Folder is { } folder ? TopicService.FolderNames[(int)folder] : "Unknown location";
+            : hit.Location?.Folder?.DisplayName() ?? "Unknown location";
         return (hit.TopicId is { } topic ? $"Topic {topic}: {Clean(hit.Title, 100)} — " : "Episode — ") + location;
     }
     private static string Clean(string? value, int limit)

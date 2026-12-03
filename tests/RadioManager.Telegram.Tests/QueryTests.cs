@@ -25,12 +25,12 @@ internal static class QueryTests
             inbox=await compose.MoveToFolderAsync(inbox.Id,inbox.Revision,SystemFolder.Inbox);
             var ai=(await topics.CreateAsync(new("AI original", "Processing Cobalt", "", "source"))).Topic;
             ai=await compose.MoveToFolderAsync(ai.Id,ai.Revision,SystemFolder.AiProcessing);
-            Check((await backend.AnswerAsync(new("inbox_count",null))).Contains("Inbox topics: 1")&&(await backend.AnswerAsync(new("processing_counts",null))).Contains("Raw Input topics: 1. AI Processing topics: 1"),"separate prepared, waiting and active counts");
+            Check((await backend.AnswerAsync(new("inbox_count",null))).Contains("Inbox topics: 1")&&(await backend.AnswerAsync(new("processing_counts",null))).Contains("Raw Input topics: 1. Processing topics: 1"),"separate prepared, waiting and active counts");
             var added=await compose.AppendToCurrentAsync(inbox.Id,inbox.Revision,await episodes.GetCurrentAsync());
             var current=(await episodes.GetCurrentAsync()).Episode!;
             current=await episodes.SaveAsync(current.Id,new(current.Revision,new DateOnly(2026,11,8),"Cobalt programme",false));
             answer=await backend.AnswerAsync(new("search","Cobalt"));
-            Check(answer.Contains("Current episode "+current.Id)&&answer.Contains("Raw Input")&&answer.Contains("AI Processing")&&answer.Contains("2026-11-08")&&answer.Contains("semantic coverage is incomplete"),"textual results carry actual folders, current episode, date and incomplete semantic coverage");
+            Check(answer.Contains("Current episode "+current.Id)&&answer.Contains("Raw Input")&&answer.Contains("— Processing")&&answer.Contains("2026-11-08")&&answer.Contains("semantic coverage is incomplete"),"textual results carry actual folders, current episode, date and incomplete semantic coverage");
             Check((await backend.AnswerAsync(new("current_episode_count",null))).Contains("topics: 1"),"persisted current-episode count");
             await episodes.AirCurrentAsync(await episodes.GetCurrentAsync());
             answer=await backend.AnswerAsync(new("locate",inbox.Id.ToString()));

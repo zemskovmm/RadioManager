@@ -70,7 +70,7 @@ internal static class HybridQueryTests
             await Sweep();embedding.Before=async _=>{item=(await topics.GetAsync(item.Id))!;item=await topics.SaveAsync(item.Id,new(item.Revision,item.OriginalContent,"Updated account","new facts"));};
             answer=await Semantic();embedding.Before=null;
             Check(!answer.Contains(item.Id.ToString()),"content edited during retrieval rejects stale semantic identity");
-            await Sweep();embedding.Before=async _=>{await Sql($"DELETE FROM TopicLocations WHERE TopicId='{item.Id}'");await Sql($"DELETE FROM Topics WHERE Id='{item.Id}'");};
+            await Sweep();embedding.Before=async _=>await Sql($"DELETE FROM ReportHeadlines WHERE TopicId='{item.Id}'; DELETE FROM TopicLocations WHERE TopicId='{item.Id}'; DELETE FROM Topics WHERE Id='{item.Id}'");
             answer=await Semantic();embedding.Before=null;
             Check(!answer.Contains(item.Id.ToString()),"deletion during retrieval cannot supply a stale answer");
             item=(await topics.CreateAsync(new("Library retained original","Library restored","","Agency"))).Topic;await Sweep();

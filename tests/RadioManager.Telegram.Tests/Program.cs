@@ -289,21 +289,33 @@ try
             new TextPreparationOptions { MaximumModelAttempts = 1 }, modelTransport: modelDown);
         var prepared = await prepare.PrepareAsync(bridgeAttempt);
         var bridge = (await topics.GetAsync(bridgeId))!;
-        Check(refusal.Calls > 0 && prepared.Error is null && bridge.Location.Folder is (SystemFolder.Inbox or SystemFolder.Review),
-            "real preparation reaches a ready folder through controlled model outage and source fallback");
+        Check(refusal.Calls > 0 && prepared.Error is null, "real preparer used the source fallback after a controlled model outage");
         Check(bridge.OriginalContent == original, "preparation keeps the exact routing tag and attribution in the original");
         Check(bridge.Title == headline,
             $"prepared headline must contain only the story, not its Telegram address; actual {JsonSerializer.Serialize(bridge.Title)}");
-        await DrainUntil(identity, async () => await Delivery(bridgeId, "d.State='Sent'") == 1, "actual prepared bridge headline");
-        var readyText = $"{headline ?? "Untitled news"}\nFinal location: {bridge.Location.Folder}\nOpen lead: https://console.example.test/?topic={bridgeId:D}";
-        Check(Thread(source) is [var acceptedBridge, var readyBridge] && TelegramTestMessages.IsReceipt(acceptedBridge) &&
-            TelegramTestMessages.IsThreadedPlain(readyBridge) && readyBridge.GetProperty("text").GetString() == readyText,
-            "real preparer, committed outbox and HTTP serializer deliver the exact headline and protected link in order");
+        if (headline is null)
+        {
+            Check(bridge.Location.Folder == SystemFolder.AiProcessing && !string.IsNullOrWhiteSpace(bridge.FinalContent) &&
+                (await processing.GetDiagnosticsAsync(bridgeId))?.Stage == ProcessingStage.NeedsTitle,
+                "an incomplete submission stays in Processing with its prepared text and no invented headline");
+            await Drain(identity);
+            Check(await Receipt(source, "State='Sent' AND ReadyAttemptId IS NULL") == 1 && Thread(source) is [var receipt] && TelegramTestMessages.IsReceipt(receipt),
+                "a title hold keeps the acceptance receipt without earning or sending a ready reply");
+        }
+        else
+        {
+            Check(bridge.Location.Folder is SystemFolder.Inbox or SystemFolder.Review, "a titled fallback reaches a ready folder");
+            await DrainUntil(identity, async () => await Delivery(bridgeId, "d.State='Sent'") == 1, "actual prepared bridge headline");
+            var readyText = $"{headline}\nFinal location: {bridge.Location.Folder}\nOpen lead: https://console.example.test/?topic={bridgeId:D}";
+            Check(Thread(source) is [var acceptedBridge, var readyBridge] && TelegramTestMessages.IsReceipt(acceptedBridge) &&
+                TelegramTestMessages.IsThreadedPlain(readyBridge) && readyBridge.GetProperty("text").GetString() == readyText,
+                "real preparer, committed outbox and HTTP serializer deliver the exact headline and protected link in order");
+        }
         Check((await intake.Handle(update(source + 1), default)).Topic == bridgeId,
             "same chat/message with a changed update ID returns the same Topic");
         var before = server.SendCalls;
         await Drain(identity);
-        Check(server.SendCalls == before && Thread(source).Length == 2, "changed-update replay sends neither phase again");
+        Check(server.SendCalls == before && Thread(source).Length == (headline is null ? 1 : 2), "changed-update replay sends neither phase again");
     }
     await using (var owner = new TelegramInbox(mysql, settings.BotId))
     {

@@ -75,7 +75,7 @@ public static class CloudConsoleTests
             var episodes = new CloudEpisodeService(workspace);
             var composition = new CloudCompositionService(workspace);
             var bytes = Encoding.UTF8.GetBytes("Radio Manager isolated cloud attachment\nOriginal bytes survive editorial moves.\n");
-            var editable = (await topics.CreateAsync(new("Cloud original https://news.example.test/report", "Cloud editable item",
+            var editable = (await topics.CreateAsync(new("https://news.example.org/report", "Cloud editable item",
                 "## Cloud article\nA retained **fact**.", "Fixture presenter", Attachments:
                 [new("cloud-original.txt", "text/plain", AttachmentKind.Attachment, new MemoryStream(bytes))]))).Topic;
             editable = await composition.MoveToFolderAsync(editable.Id, editable.Revision, SystemFolder.Inbox);
@@ -90,8 +90,6 @@ public static class CloudConsoleTests
             var aired = await episodes.AirCurrentAsync(await episodes.GetCurrentAsync());
             await episodes.SaveAsync(aired.HistoricalEpisode.Id, new(aired.HistoricalEpisode.Revision, new DateOnly(2026, 11, 1), "Cloud archive theme", true));
             var running = (await topics.CreateAsync(new("Current original", "Cloud running order item", "Cloud running order item\nCurrent programme notes.", "Fixture presenter"))).Topic;
-            // Pre-release topics had no headline provenance. Remove only this disposable fixture's decision.
-            await workspace.MutateAsync((tx, _) => { tx.Delete("report-headline:" + running.Id.ToString("D")); return Task.FromResult(true); });
             await composition.AppendToCurrentAsync(running.Id, running.Revision, await episodes.GetCurrentAsync());
             var current = await episodes.GetCurrentAsync();
             var review = (await topics.CreateAsync(new("Review original", "Cloud review item", "Review notes.", "Fixture reviewer"))).Topic;
@@ -140,7 +138,7 @@ public static class CloudConsoleTests
             // Only a private file rendezvous drives a second writer/readback; no test HTTP routes or auth bypass.
             while (!process.HasExited)
             {
-                foreach (var action in new[] { "assert-opened", "embedding-outage", "assert-saved", "concurrent-save", "assert-conflict", "assert-order", "edit-running", "assert-final" })
+                foreach (var action in new[] { "assert-opened", "embedding-outage", "assert-saved", "concurrent-save", "assert-conflict", "assert-order", "edit-running", "assert-final", "no-headline", "new-headline" })
                 {
                     var signal = Path.Combine(root, action);
                     if (!File.Exists(signal)) continue;
@@ -187,6 +185,14 @@ public static class CloudConsoleTests
                         await using var content = await reader.OpenAttachmentAsync(actual.Id, actual.Attachments.Single().Id, deadline.Token);
                         Require(string.Equals(Convert.ToHexString(await SHA256.HashDataAsync(content, deadline.Token)), editable.Attachments.Single().Sha256, StringComparison.OrdinalIgnoreCase),
                             "physical original hash survives browser save and moves");
+                    }
+                    if (action is "no-headline" or "new-headline")
+                    {
+                        var processor = new CloudProcessingService(reopened);
+                        var attempt = await processor.TryClaimAsync(actual.Id, TimeSpan.FromMinutes(1), deadline.Token) ?? throw new Exception("Regenerated work was not claimable");
+                        var title = action == "new-headline" ? "Ferry service resumes" : null;
+                        var topic = await processor.PublishAsync(attempt, new("Saved preparation.", title, PreparationDisposition.Inbox, PublicHeadline: true), deadline.Token);
+                        Require(topic.Location.Folder == (title is null ? SystemFolder.AiProcessing : SystemFolder.Inbox), "only the titled completion reaches Inbox");
                     }
                     await File.WriteAllTextAsync(signal + "-done", "verified", deadline.Token);
                 }

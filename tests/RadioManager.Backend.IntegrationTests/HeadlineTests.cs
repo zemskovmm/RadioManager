@@ -92,9 +92,12 @@ static class HeadlineTests
             Check(saved.Title == subject && saved.OriginalContent == submitted
                 && saved.FinalContent.StartsWith("Unconfirmed submitted note:"), "Review title is just the news; the body retains its caveat");
             SourceFidelity.Summary(saved.FinalContent);
-            var aired = new Episode(Guid.NewGuid(), null, null, Aired: true, Revision: 1, IsCurrent: false);
-            Check(new NewsReportWording("", "", 0).Format(new(aired, [saved])) == "Supporting details could not be verified.",
-                "the actual persisted fallback headline and submitted excerpt stay out of listener copy");
+            await using var connection = new MySqlConnection(cs); await connection.OpenAsync();
+            await using var tx = await connection.BeginTransactionAsync();
+            var decision = await ReportHeadline.ReadAsync(connection, tx, saved.Id, default);
+            Check(decision is { IncludeTitle: false } && decision.Matches(saved), "the saved fallback title has private provenance");
+            try { ListenerFollowUp.Format([saved], new Dictionary<Guid, ReportHeadline> { [saved.Id] = decision! }); throw new Exception("A private fallback entered listener copy"); }
+            catch (ReportTitlesNeededException ex) { Check(ex.Message == "A complete follow-up needs a listener-facing title for story 1.", "identify the affected story without disclosing the fallback headline or the submitted excerpt"); }
         }
         pass("ready lead: Review title is the news headline alone");
         await Exercise("Alderwick opens library", opening, true, toReview: true);
@@ -117,6 +120,9 @@ static class HeadlineTests
                 "The station will reopen tomorrow. A safety certificate is still required."),
             ("Olenport’s mayor said, “The shelter is not opening yet. Plans are still uncertain.”\n@radio_test",
                 "Olenport’s mayor said, “The shelter is not opening yet. Plans are still uncertain.”"),
+            ("Processing", null),
+            ("AI Processing", null),
+            ("Processing delays may affect ferry tickets.", "Processing delays may affect ferry tickets."),
             ("@radio_test\n#transport\nAttachment: timetable.pdf", null),
             ("The regional council announced " + new string('x', 500) + ",\nbut said the station will not reopen.", null) })
         {
@@ -126,13 +132,14 @@ static class HeadlineTests
             using var preparer = PreparationTests.Service(cs, root, http);
             var result = await preparer.PrepareAsync((await processing.TryClaimAsync(item.Id, TimeSpan.FromSeconds(30)))!);
             var saved = (await topics.GetAsync(item.Id))!;
-            Check(result.Error is null && saved.Location.Folder == SystemFolder.Inbox && saved.Title == expected && saved.OriginalContent == submission,
-                "Inbox fallback selects a complete news claim or leaves the title empty: " + expected);
+            var folder = expected is null ? SystemFolder.AiProcessing : SystemFolder.Inbox;
+            Check(result.Error is null && saved.Location.Folder == folder && saved.Title == expected && saved.OriginalContent == submission,
+                $"fallback for '{submission}': expected {folder} with {JsonSerializer.Serialize(expected)}, got {saved.Location.Folder} with {JsonSerializer.Serialize(saved.Title)}");
             Check(handler.Calls["Extraction"] == 1 && !handler.Calls.ContainsKey("Headline") && !handler.Calls.ContainsKey("Editorial")
                 && !handler.Calls.ContainsKey("Fidelity"), "fallback adds no model work");
             SourceFidelity.Summary(saved.FinalContent);
         }
-        pass("ready lead: bounded Inbox fallback skips tags and attachment labels; complete claims keep attribution and negation");
+        pass("bounded headline fallback skips tags and attachment labels; complete claims keep attribution and negation, otherwise Processing holds the story");
 
         await PreparationTests.AcquiredHeadlines(cs, root, pass);
 

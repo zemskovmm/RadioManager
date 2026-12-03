@@ -119,7 +119,7 @@ internal static class HybridPreparationTests
                 Check((await topics.GetAsync(item.Id))!.FinalContent == "" && (await processing.GetPreparationDiagnosticsAsync(attempt)).All(d => d.Retrieval is null), "semantic work cannot publish or record late evidence " + (obsolete ? "obsolete attempt" : "cancellation"));
             }
             // Remove indexed evidence without repairing Qdrant; no stale/deleted candidate reaches review.
-            await Sql(sql, "DELETE FROM TopicLocations WHERE TopicId=@id", ("id", evidence.Id.ToString()));
+            await Sql(sql, "DELETE FROM ReportHeadlines WHERE TopicId=@id; DELETE FROM TopicLocations WHERE TopicId=@id", ("id", evidence.Id.ToString()));
             await Sql(sql, "DELETE FROM Topics WHERE Id=@id", ("id", evidence.Id.ToString()));
             var deleted = await New(); var deletedAttempt = (await processing.TryClaimAsync(deleted.Id, TimeSpan.FromSeconds(30)))!;
             using (var handler = new ControlledModel())

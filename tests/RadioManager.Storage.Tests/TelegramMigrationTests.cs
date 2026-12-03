@@ -502,6 +502,7 @@ public static class TelegramMigrationTests
             var reportTopics = new TopicService(settings.ConnectionString, new ManagedAttachmentStore(root));
             var reportEpisodes = new EpisodeService(settings.ConnectionString);
             var reportEpisode = await reportEpisodes.SaveVirtualCurrentAsync(await reportEpisodes.GetCurrentAsync(), new DateOnly(2032, 5, 6), "Report fixture", true);
+            check(await sqlReports.GenerateAsync(reportEpisode.Id) is null, "MySQL returns no follow-up for an empty aired episode");
             var privateLead = (await reportTopics.CreateAsync(new("Private callback, @radio_test.", null, "", "Controlled source"))).Topic;
             var preparation = new ProcessingService(settings.ConnectionString);
             var privateAttempt = (await preparation.TryClaimAsync(privateLead.Id, TimeSpan.FromMinutes(2)))!;
@@ -511,22 +512,30 @@ public static class TelegramMigrationTests
             var unreviewed = privateTitle.Replace("555 0142", "555.0142") + "\nFirst public summary.";
             privateLead = await reportTopics.SaveAsync(privateLead.Id, new(privateLead.Revision, privateLead.OriginalContent, privateLead.Title, unreviewed));
             var publicLead = (await reportTopics.CreateAsync(new("photo", null, "", "Controlled source"))).Topic;
-            publicLead = await reportTopics.SaveAsync(publicLead.Id, new(publicLead.Revision, "photo", "Verified headline", "Second public summary."));
+            const string citation = "https://gazette.example.com/news/verified";
+            publicLead = await reportTopics.SaveAsync(publicLead.Id, new(publicLead.Revision, "photo", "Verified headline", "Second public summary. [Gazette](" + citation + ")"));
             var comp = new CompositionService(settings.ConnectionString);
-            privateLead = await comp.MoveToEpisodeAsync(privateLead.Id, privateLead.Revision, reportEpisode);
-            await comp.MoveToEpisodeAsync(publicLead.Id, publicLead.Revision, (await reportEpisodes.GetAsync(reportEpisode.Id))!);
-            try { await sqlReports.GenerateAsync(reportEpisode.Id); throw new Exception("MySQL returned a reformatted callback without review."); }
-            catch (ReportHeadlineReviewException reviewNeeded) { check(reviewNeeded.SummaryForReview == unreviewed && reviewNeeded.Headline == "", "the SQL report requires review of a reformatted callback without offering its private title"); }
-            privateLead = await reportTopics.SaveAsync(privateLead.Id, new(privateLead.Revision, privateLead.OriginalContent, privateTitle, privateTitle + "\nFirst public summary."));
-            var listenerCopy = wording.Opening + "\n\nFirst public summary.\n\nVerified headline\nSecond public summary.";
-            check(await EditorialTests.UseReviewedSummary(sqlReports, reportEpisode.Id, privateLead, "First public summary.") == listenerCopy, "MySQL requires summary review, excludes private fallback titles across punctuation then body edits, and includes confirmed editorial titles");
+            await comp.MoveToEpisodeAsync(publicLead.Id, publicLead.Revision, reportEpisode);
+            const string listenerCopy = "• Verified headline — " + citation;
+            check(await sqlReports.GenerateAsync(reportEpisode.Id) == listenerCopy && await sqlReports.GetWordingAsync() == wording,
+                "MySQL generates the exact bullet and public citation without summaries or the saved opening");
+            privateLead = await comp.MoveToEpisodeAsync(privateLead.Id, privateLead.Revision, (await reportEpisodes.GetAsync(reportEpisode.Id))!);
+            check(await EditorialTests.NeedsListenerTitles(sqlReports, reportEpisode.Id, "story 2") &&
+                (await reportTopics.GetAsync(privateLead.Id))!.FinalContent == unreviewed,
+                "MySQL refuses a partial copy and retains the private material without disclosing it");
             await using (var withWording = await CloudMigration.PrepareAsync(settings.ConnectionString, root, new CloudTelegramMigration()))
             {
                 check(withWording.Report.CutoverAllowed && withWording.Report.SourceRows["NewsReportWording"] == 1, "saved report wording maps to an operational workspace setting");
                 var wordingTarget = await Empty(); await withWording.ImportIntoEmptyAsync(wordingTarget);
                 var reports = new CloudNewsReportService(wordingTarget);
                 check(await reports.GetWordingAsync() == wording, "import preserves multiline opening, blank closing and wording revision");
-                check(withWording.Report.SourceRows["ReportHeadlines"] == 2 && await EditorialTests.UseReviewedSummary(reports, reportEpisode.Id, privateLead, "First public summary.") == listenerCopy, "SQL-to-Storage migration preserves both decisions and requires review again for this report");
+                check(withWording.Report.SourceRows["ReportHeadlines"] == 2 && await EditorialTests.NeedsListenerTitles(reports, reportEpisode.Id, "story 2"),
+                    "SQL-to-Storage migration preserves both title decisions and does not release a private title");
+                var importedComposition = new CloudCompositionService(wordingTarget);
+                var importedEpisode = await importedComposition.GetEpisodeAsync(reportEpisode.Id);
+                var importedPrivate = importedEpisode.Topics.Single(topic => topic.Id == privateLead.Id);
+                await importedComposition.MoveToFolderAsync(importedPrivate.Id, importedPrivate.Revision, SystemFolder.RawInput, importedEpisode.Episode.Revision);
+                check(await reports.GenerateAsync(reportEpisode.Id) == listenerCopy, "imported listener-facing title and citation generate exactly the same bullet in Storage");
             }
 
             await Sql("UPDATE TelegramSubmissionReceipts SET BotId=901 WHERE MessageId=51");

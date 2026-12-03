@@ -13,6 +13,44 @@ static class ProcessingTests
         var episodes = new EpisodeService(cs);
         await using var sql = new MySqlConnection(cs); await sql.OpenAsync();
         var lease = TimeSpan.FromSeconds(30);
+        foreach (var disposition in Enum.GetValues<PreparationDisposition>())
+        {
+            var message = 100 + (int)disposition;
+            var source = $"telegram:-1042:{message}";
+            var untitled = (await topics.CreateAsync(new("Exact untitled original", disposition == PreparationDisposition.Inbox ? null : " \t\u00a0", "", "test", source,
+                [new("voice.ogg", "audio/ogg", AttachmentKind.OriginalVoice, new MemoryStream(Encoding.UTF8.GetBytes("held voice")))]))).Topic;
+            await using var intake = new MySqlCommand("""
+                INSERT INTO TelegramOrigins VALUES (@source,42,-1042,@message,9,'test');
+                INSERT INTO TelegramSubmissionReceipts (BotId,ChatId,MessageId,TopicId) VALUES (42,-1042,@message,@id)
+                """, sql);
+            intake.Parameters.AddWithValue("source", source);
+            intake.Parameters.AddWithValue("message", message);
+            intake.Parameters.AddWithValue("id", untitled.Id.ToString());
+            await intake.ExecuteNonQueryAsync();
+            var attempt = (await processing.TryClaimAsync(untitled.Id, lease))!;
+            var held = await processing.PublishAsync(attempt, new("Retained body.", disposition == PreparationDisposition.Inbox ? null : "\t\u00a0", disposition));
+            Check(held.Location.Folder == SystemFolder.AiProcessing, "title gate takes precedence over " + disposition);
+            Check(held.Id == untitled.Id && string.IsNullOrWhiteSpace(held.Title) && held.FinalContent == "Retained body." &&
+                held.OriginalContent == untitled.OriginalContent && held.Attachments.SequenceEqual(untitled.Attachments) &&
+                held.Revision == untitled.Revision + 2, "title hold stores copy on the original Topic at a new revision");
+            using (var stream = await topics.OpenAttachmentAsync(held.Id, held.Attachments.Single().Id))
+            using (var reader = new StreamReader(stream)) Check(await reader.ReadToEndAsync() == "held voice", "title hold retains original bytes");
+            var reopened = new ProcessingService(cs);
+            var hold = await reopened.GetDiagnosticsAsync(held.Id);
+            Check(hold is { Stage: ProcessingStage.NeedsTitle, AttemptId: null, LeaseUntilUtc: null, RetryAtUtc: null, FailureCount: 0, Error: null },
+                "title hold is unowned, not a technical failure");
+            Check(!(await reopened.DiscoverEligibleAsync(100)).Contains(held.Id) && await reopened.TryClaimAsync(held.Id, lease) is null &&
+                await reopened.GetDiagnosticsAsync(held.Id) == hold && (await topics.GetAsync(held.Id))!.Revision == held.Revision, "reopened title hold is not requeued or rewritten");
+            await Fenced(attempt);
+            await using var completed = new MySqlCommand("SELECT COUNT(*) FROM ProcessingCompletions WHERE TopicId=@id", sql);
+            completed.Parameters.AddWithValue("id", held.Id.ToString());
+            Check(Convert.ToInt32(await completed.ExecuteScalarAsync()) == 0, "title hold creates no completion");
+            await using var receipt = new MySqlCommand("SELECT ReadyAttemptId FROM TelegramSubmissionReceipts WHERE TopicId=@id", sql);
+            receipt.Parameters.AddWithValue("id", held.Id.ToString());
+            Check(await receipt.ExecuteScalarAsync() is DBNull, "title hold does not bind the existing Telegram receipt to a ready attempt");
+        }
+        pass("processing title gate holds all dispositions with retained copy, no ready completion, and stale writers fenced");
+
         var preserved = (await topics.CreateAsync(new("exact original\nhttps://example.org/news", "Human title", "", "sender/channel", "processing:original",
             [new("voice.ogg", "audio/ogg", AttachmentKind.OriginalVoice, new MemoryStream(Encoding.UTF8.GetBytes("exact voice")))]))).Topic;
         var claims = await Task.WhenAll(Enumerable.Range(0, 16).Select(_ => new ProcessingService(cs).TryClaimAsync(preserved.Id, lease)));
@@ -43,7 +81,7 @@ static class ProcessingTests
 
         foreach (var disposition in Enum.GetValues<PreparationDisposition>())
         {
-            var t = await New();
+            var t = await New(disposition == PreparationDisposition.Review ? "\t\u00a0" : null);
             if (disposition == PreparationDisposition.Duplicates)
                 t = await composition.MoveToFolderAsync(t.Id, t.Revision, SystemFolder.AiProcessing); // explicit empty entry
             var a = (await processing.TryClaimAsync(t.Id, lease))!;
@@ -85,7 +123,7 @@ static class ProcessingTests
         Check(diag.AttemptNumber == 2 && diag.AttemptId != expired.AttemptId, "restart fences previous attempt");
         await Fenced(expired);
         var recovered = new ProcessingAttempt(expiringTopic.Id, diag.AttemptId!.Value);
-        await processing.PublishAsync(recovered, new("recovered article", null, PreparationDisposition.Inbox));
+        await processing.PublishAsync(recovered, new("recovered article", "Recovered headline", PreparationDisposition.Inbox));
         await Exec("DELETE FROM SchemaVersions WHERE Version=3");
         await SchemaMigrator.ApplyAsync(cs);
         Check((await processing.GetDiagnosticsAsync(expiringTopic.Id))!.AttemptNumber == 2, "forward migration replay retains attempts");
@@ -95,17 +133,17 @@ static class ProcessingTests
         for (var i = 0; i < 8; i++)
         {
             var t = await New(); var a = (await processing.TryClaimAsync(t.Id, lease))!; t = (await topics.GetAsync(t.Id))!;
-            var results = await Task.WhenAll(Win(() => new ProcessingService(cs).StopAsync(t.Id, t.Revision)), Win(() => new ProcessingService(cs).PublishAsync(a, new("race article", null, PreparationDisposition.Inbox))));
+            var results = await Task.WhenAll(Win(() => new ProcessingService(cs).StopAsync(t.Id, t.Revision)), Win(() => new ProcessingService(cs).PublishAsync(a, new("race article", "Race headline", PreparationDisposition.Inbox))));
             Check(results.Count(x => x) == 1, "stop/publish has one winner"); await Fenced(a);
             t = (await topics.GetAsync(t.Id))!;
             var entered = await processing.RegenerateAsync(t.Id, t.Revision);
             var newer = (await processing.TryClaimAsync(t.Id, lease))!;
             await Fenced(a);
-            await processing.PublishAsync(newer, new("new attempt wins", null, PreparationDisposition.Inbox));
+            await processing.PublishAsync(newer, new("new attempt wins", "New headline", PreparationDisposition.Inbox));
         }
         foreach (var target in new[] { "folder", "episode", "virtual" })
         {
-            var t = await New(); var a = (await processing.TryClaimAsync(t.Id, lease))!; t = (await topics.GetAsync(t.Id))!;
+            var t = await New("Movement race headline"); var a = (await processing.TryClaimAsync(t.Id, lease))!; t = (await topics.GetAsync(t.Id))!;
             if (target == "virtual") await episodes.AirCurrentAsync(await episodes.GetCurrentAsync());
             var current = await episodes.GetCurrentAsync();
             Episode? destination = target == "episode" ? (await episodes.CreateCurrentAsync(current.Generation)).Episode : null;
@@ -129,11 +167,11 @@ static class ProcessingTests
         await Fenced(stoppedAttempt);
         var reenteredAttempt = (await processing.TryClaimAsync(stoppedTopic.Id, lease))!;
         await Fenced(stoppedAttempt);
-        var completedTopic = await processing.PublishAsync(reenteredAttempt, new("completed first", null, PreparationDisposition.Inbox));
+        var completedTopic = await processing.PublishAsync(reenteredAttempt, new("completed first", "Completed headline", PreparationDisposition.Inbox));
         await Throws<EditorialConflictException>(() => processing.StopAsync(completedTopic.Id, completedTopic.Revision));
         foreach (var destinationKind in new[] { "folder", "episode", "virtual" })
         {
-            var t = await New();
+            var t = await New("Re-entry headline");
             var old = (await processing.TryClaimAsync(t.Id, lease))!;
             t = (await topics.GetAsync(t.Id))!;
             if (destinationKind == "folder") t = await composition.MoveToFolderAsync(t.Id, t.Revision, SystemFolder.Review);
@@ -157,7 +195,7 @@ static class ProcessingTests
         // Force cancellation to roll back after attempt invalidation, lazy episode creation, and location writes.
         await episodes.AirCurrentAsync(await episodes.GetCurrentAsync());
         var virtualSlot = await episodes.GetCurrentAsync();
-        var rollback = await New(); var live = (await processing.TryClaimAsync(rollback.Id, lease))!; rollback = (await topics.GetAsync(rollback.Id))!;
+        var rollback = await New("Rollback headline"); var live = (await processing.TryClaimAsync(rollback.Id, lease))!; rollback = (await topics.GetAsync(rollback.Id))!;
         var beforeDiag = await processing.GetDiagnosticsAsync(rollback.Id);
         await Exec("CREATE TRIGGER lifecycle_fail BEFORE UPDATE ON Topics FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='synthetic lifecycle failure'");
         try
@@ -191,7 +229,7 @@ static class ProcessingTests
         await Throws<ArgumentOutOfRangeException>(() => processing.RecordFailureAsync(shortLease, (ProcessingError)999, true, TimeSpan.Zero));
         pass("lease expires during publication, no stale renewals/progress/failures and closed diagnostic vocabulary");
 
-        async Task<Topic> New() => (await topics.CreateAsync(new("original", null, "", "test"))).Topic;
+        async Task<Topic> New(string? title = null) => (await topics.CreateAsync(new("original", title, "", "test"))).Topic;
         async Task Fenced(ProcessingAttempt a)
         {
             await Throws<ProcessingOwnershipException>(() => processing.PublishAsync(a, new("stale", "bad", PreparationDisposition.Duplicates)));

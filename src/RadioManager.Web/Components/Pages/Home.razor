@@ -17,9 +17,11 @@
         <div class="nav-heading">Workspace</div>
         @foreach (var folder in Enum.GetValues<SystemFolder>())
         {
-            <button aria-label="@FolderName(folder)" class="nav-row @(selectedFolder == folder ? "active" : "")" disabled="@NavigationLocked" @onclick="() => OpenFolder(folder)">
+            <button aria-label="@folder.DisplayName()" aria-describedby="folder-count-@folder" class="nav-row @(selectedFolder == folder ? "active" : "")" disabled="@NavigationLocked" @onclick="() => OpenFolder(folder)">
                 <ConsoleIcon Name="@FolderIcon(folder)" Class="nav-icon" />
-                <span class="nav-copy"><span>@FolderName(folder)</span><small>@FolderDescription(folder)</small></span>
+                <span class="nav-copy"><span>@folder.DisplayName()</span><small>@FolderDescription(folder)</small></span>
+                @if (folderCounts is not null)
+                { <span class="folder-count" id="folder-count-@folder">@folderCounts.GetValueOrDefault(folder)<span class="sr-only"> stories</span></span> }
             </button>
         }
         <div class="nav-heading episodes-heading">Episodes</div>
@@ -77,18 +79,6 @@
             <div class="notice" role="status"><span>@message</span>
                 @if (justAiredId is Guid airedId && message == AiredNotice)
                 { <button disabled="@NavigationLocked" @onclick="() => ReportAfterAiring(airedId)">Generate report for aired episode</button> }
-                @if (headlineReview is { } pending)
-                {
-                    @if (pending.SummaryForReview is { } summaryForReview)
-                    { <label>Summary to review<textarea readonly value="@summaryForReview"></textarea></label> }
-                    @if (pending.Headline.Length != 0)
-                    {
-                        <strong>@pending.Headline</strong>
-                        <button disabled="@NavigationLocked" @onclick="() => ChooseHeadline(pending, true)">@(pending.SummaryForReview is null ? "Include headline in this report" : "Use reviewed summary and headline")</button>
-                    }
-                    <button disabled="@NavigationLocked" @onclick="() => ChooseHeadline(pending, false)">@(pending.SummaryForReview is null ? "Use summary only" : "Use reviewed summary only")</button>
-                    <button disabled="@NavigationLocked" @onclick="CancelHeadlineReview">Cancel report</button>
-                }
             </div>
         }
         @if (Dirty || EpisodeDirty) { <div class="notice">Unsaved changes. Save before navigating, or <button disabled="@saving" @onclick="Discard">Discard changes</button>.</div> }
@@ -137,13 +127,16 @@
                 else
                 {
                     <div class="editor-sticky">
-                        <div class="editor-heading"><label class="sr-only" for="topic-title">Title</label><input id="topic-title" placeholder="Untitled" @bind="title" @bind:event="oninput" disabled="@ReadOnly" /><button class="primary" disabled="@(ReadOnly || !Dirty)" @onclick="Save"><ConsoleIcon Name="save" />@(saving ? "Saving…" : "Save")</button>
-                            <button type="button" disabled="@(ActionsLocked || selected.Location.Folder == SystemFolder.AiProcessing)" @onclick="RegenerateTextAndTitle" title="Clear the saved lead text and title and immediately send this topic to AI Processing.">Regenerate lead text and title</button>
+                        <div class="editor-heading"><label class="sr-only" for="topic-title">Title</label><input id="topic-title" placeholder="Untitled" aria-invalid="@(MissingRequiredTitle ? "true" : null)" aria-describedby="@(MissingRequiredTitle ? "title-required" : null)" @bind="title" @bind:event="oninput" disabled="@ReadOnly" /><button class="primary" disabled="@(ReadOnly || !Dirty || MissingRequiredTitle)" @onclick="Save"><ConsoleIcon Name="save" />@(saving ? "Saving…" : "Save")</button>
+                            @if (selected.Location.Folder == SystemFolder.Inbox)
+                            { <button type="button" disabled="@(ActionsLocked || MissingRequiredTitle)" @onclick="AddToCurrent">Add to current episode</button> }
+                            @if (selected.Location.Folder == SystemFolder.AiProcessing)
+                            { <button type="button" disabled="@ActionsLocked" @onclick="RegenerateTextAndTitle" title="Regenerate both fields from the saved original.">Regenerate lead text and title</button> }
                             <details class="topic-actions">
                                 <summary aria-label="Topic actions" title="Topic actions"><ConsoleIcon Name="more" /></summary>
                                 <div class="topic-action-menu" aria-label="Topic actions">
                                     <div class="action-menu-heading">Topic actions</div>
-                                    @if (selected.Location.Folder == SystemFolder.Inbox) { <button disabled="@ActionsLocked" @onclick="AddToCurrent">Add to current episode</button> }
+
                                     @if (selected.Location.Folder == SystemFolder.Review) { <button disabled="@ActionsLocked" @onclick="AcceptNews">Accept news</button><button disabled="@ActionsLocked" @onclick="RejectDuplicate">Reject as duplicate</button> }
                                     @if (selected.Location.Folder == SystemFolder.ParsingErrors) { <button disabled="@ActionsLocked" @onclick="RetryAi">Retry AI</button> }
                                     @if (selected.Location.Folder == SystemFolder.AiProcessing) { <button disabled="@ActionsLocked" @onclick="StopAi">Stop AI</button> }
@@ -152,8 +145,8 @@
                                         <label for="move-destination">Move to</label>
                                         <select id="move-destination" @bind="destination" disabled="@ActionsLocked">
                                             <option value="">Choose destination</option>
-                                            @foreach (var folder in Enum.GetValues<SystemFolder>()) { <option value="folder:@folder">@FolderName(folder)</option> }
-                                            <option value="current">Current episode</option>
+                                            @foreach (var folder in Enum.GetValues<SystemFolder>()) { <option value="folder:@folder" disabled="@(folder == SystemFolder.Inbox && string.IsNullOrWhiteSpace(selected.Title))">@folder.DisplayName()</option> }
+                                            <option value="current" disabled="@string.IsNullOrWhiteSpace(selected.Title)">Current episode</option>
                                             @foreach (var episode in history) { <option value="episode:@episode.Id">@EpisodeName(episode) · @episode.Id.ToString()[..8]</option> }
                                         </select>
                                         <button disabled="@(ActionsLocked || destination == "")" @onclick="Move">Move@(selected.Location.Folder == SystemFolder.AiProcessing ? " and cancel AI" : "")</button>
@@ -162,7 +155,9 @@
                             </details>
                         </div>
                         <div class="topic-meta"><span title="@selected.Source"><ConsoleIcon Name="user" /><span>@selected.Source</span></span><span title="@ActualLocation(selected)"><ConsoleIcon Name="folder" /><span>@ActualLocation(selected)</span></span></div>
-                        @if (selected.Location.Folder == SystemFolder.AiProcessing) { <div class="notice editing-notice"><ConsoleIcon Name="info" /><span>AI Processing · Viewing only. Manual editing is unavailable.</span></div> }
+                        @if (MissingRequiredTitle) { <div class="notice editing-notice" id="title-required" role="status">A title is required here.</div> }
+                        @if (selected.Location.Folder == SystemFolder.AiProcessing)
+                        { <div class="notice editing-notice"><ConsoleIcon Name="info" /><span>@(diagnostics?.Stage == ProcessingStage.NeedsTitle ? "No title could be generated. This story stays in Processing until it has one. Use “Regenerate lead text and title” to try again." : "Processing · Viewing only. Manual editing is unavailable.")</span></div> }
                     <div class="markdown-toolbar" aria-label="Markdown controls"><button disabled="@ReadOnly" title="Heading" @onclick='() => AddMarkdown("\n## Heading\n")'>H₂</button><button disabled="@ReadOnly" title="Bold emphasis" @onclick='() => AddMarkdown("**bold text**")'><b>B</b></button><button disabled="@ReadOnly" title="Italic emphasis" @onclick='() => AddMarkdown("*emphasis*")'><i>I</i></button><button disabled="@ReadOnly" title="Bullet list" @onclick='() => AddMarkdown("\n- List item\n")'>• List</button><button disabled="@ReadOnly" title="Numbered list" @onclick='() => AddMarkdown("\n1. List item\n")'>1. List</button><button disabled="@ReadOnly" title="Quote" @onclick='() => AddMarkdown("\n> Quote\n")'>❞</button><button disabled="@ReadOnly" title="Link" @onclick='() => AddMarkdown("[link text](https://example.com)")'>↗ Link</button><button aria-pressed="@(preview ? "true" : "false")" @onclick="() => preview = !preview">@(preview ? "Edit" : "Preview")</button></div>
                     </div>
                     @if (preview) { <article class="preview" aria-label="Markdown preview">@((MarkupString)SafeMarkdown.Render(final))</article> }
@@ -175,7 +170,7 @@
                 <aside class="context" aria-label="Topic context">
                     @if (reportText is not null)
                     {
-                        <div class="empty context-empty"><ConsoleIcon Name="file" /><p>This report uses the episode’s saved stories in programme order.</p><small>Change its opening and closing under Settings → News report text.</small></div>
+                        <div class="empty context-empty"><ConsoleIcon Name="file" /><p>Saved headlines and available article links, in programme order.</p></div>
                     }
                     else if (selected is not null)
                     {
@@ -250,7 +245,7 @@
         finally { if (token == searchRequest) searchLoading = false; }
     }
     private static string ResultName(TextSearchHit h) => h.TopicId is not null ? "Topic: " + (string.IsNullOrWhiteSpace(h.Title) ? "Untitled" : h.Title) : "Episode: " + (h.EpisodeTheme ?? "Unthemed");
-    private static string ResultLocation(TextSearchHit h) => h.Location?.Folder is SystemFolder f ? FolderName(f) : (h.EpisodeIsCurrent == true ? "Current episode" : "Episode") + (h.EpisodeDate is DateOnly d ? " · " + d.ToString("dd MMM yyyy") : " · Undated") + (string.IsNullOrWhiteSpace(h.EpisodeTheme) ? "" : " · " + h.EpisodeTheme);
+    private static string ResultLocation(TextSearchHit h) => h.Location?.Folder is SystemFolder f ? f.DisplayName() : (h.EpisodeIsCurrent == true ? "Current episode" : "Episode") + (h.EpisodeDate is DateOnly d ? " · " + d.ToString("dd MMM yyyy") : " · Undated") + (string.IsNullOrWhiteSpace(h.EpisodeTheme) ? "" : " · " + h.EpisodeTheme);
     private async Task OpenResult(TextSearchHit hit)
     {
         if (NavigationLocked) return;
@@ -335,6 +330,7 @@
     }
     private bool currentSelected = true, loading, saving, preview, contextOpen = true;
     private Topic? selected;
+    private IReadOnlyDictionary<SystemFolder, int>? folderCounts;
     private string title = "", final = "", original = "", message = "", destination = "";
     private ProcessingDiagnostics? diagnostics;
     private IReadOnlyList<PreparationDiagnostic> steps = [];
@@ -344,28 +340,28 @@
     private const string AiredNotice = "Episode aired. A new current episode is ready.";
     private Guid? justAiredId;
     private string? reportText;
-    private ReportHeadlineReviewException? headlineReview;
-    private readonly Dictionary<Guid, ReportHeadlineChoice> reportChoices = [];
+
     private bool episodeThemeTouched, episodeAired;
     private bool EpisodeDirty => selectedFolder is null && (episodeDate != selectedEpisode?.BroadcastDate || episodeAired != (selectedEpisode?.Aired ?? false) || (episodeThemeTouched && episodeTheme != selectedEpisode?.Theme));
     private bool Dirty => selected is not null && (title != (selected.Title ?? "") || final != selected.FinalContent || original != selected.OriginalContent);
     private bool ActionsLocked => NavigationLocked || selected is null;
+    private bool MissingRequiredTitle => selected is not null && string.IsNullOrWhiteSpace(title) &&
+        (selected.Location.Folder == SystemFolder.Inbox || currentSelected && selected.Location.EpisodeId is not null);
     private bool NavigationLocked => !interactiveReady || Dirty || EpisodeDirty || loading || saving;
     private bool CanOrder => selectedFolder == SystemFolder.Inbox || selectedEpisode is not null;
     private bool ReadOnly => !interactiveReady || saving || loading || EpisodeDirty || selected?.Location.Folder == SystemFolder.AiProcessing;
-    private string LocationHeading => selectedFolder is SystemFolder f ? FolderName(f) : currentSelected ? "Current episode" : selectedEpisode is null ? "Episode" : EpisodeName(selectedEpisode);
+    private string LocationHeading => selectedFolder is SystemFolder f ? f.DisplayName() : currentSelected ? "Current episode" : selectedEpisode is null ? "Episode" : EpisodeName(selectedEpisode);
     private IReadOnlyList<string> SourceLinks => selected is null ? [] : WebSourceService.ExtractLinks(selected.OriginalContent + "\n" + selected.FinalContent).Where(SafeMarkdown.IsExternal).ToArray();
 
-    private static string FolderName(SystemFolder f) => f switch { SystemFolder.RawInput => "Raw Input", SystemFolder.AiProcessing => "AI Processing", SystemFolder.ParsingErrors => "Parsing Errors", _ => f.ToString() };
     private static string FolderIcon(SystemFolder f) => f switch { SystemFolder.RawInput => "raw-input", SystemFolder.AiProcessing => "processing", SystemFolder.Inbox => "inbox", SystemFolder.Review => "review", SystemFolder.Duplicates => "duplicates", _ => "warning" };
     private static string FolderDescription(SystemFolder f) => f switch { SystemFolder.RawInput => "Waiting for preparation", SystemFolder.AiProcessing => "Active work and retries", SystemFolder.Inbox => "Ready for your programme", SystemFolder.Review => "Possible duplicates to review", SystemFolder.Duplicates => "Retained duplicate material", _ => "Processing needs attention" };
-    private static string DiagnosticTone(ProcessingDiagnostics? info) => info?.Stage switch { ProcessingStage.Failed => "status-error", ProcessingStage.Completed => "status-success", ProcessingStage.Retrying => "status-warning", ProcessingStage.Cancelled => "status-neutral", null => "status-neutral", _ => "status-active" };
-    private static string DiagnosticHeading(ProcessingStage stage) => stage switch { ProcessingStage.Waiting => "Waiting for preparation", ProcessingStage.Acquired => "Processing started", ProcessingStage.Extracting => "Extracting source material", ProcessingStage.Preparing => "Preparing material", ProcessingStage.SimilarityReview => "Checking for similar topics", ProcessingStage.Retrying => "Waiting to retry", ProcessingStage.Completed => "Preparation completed", ProcessingStage.Failed => "Processing needs attention", ProcessingStage.Cancelled => "Processing cancelled", _ => stage.ToString() };
+    private static string DiagnosticTone(ProcessingDiagnostics? info) => info?.Stage switch { ProcessingStage.Failed => "status-error", ProcessingStage.Completed => "status-success", ProcessingStage.Retrying or ProcessingStage.NeedsTitle => "status-warning", ProcessingStage.Cancelled => "status-neutral", null => "status-neutral", _ => "status-active" };
+    private static string DiagnosticHeading(ProcessingStage stage) => stage switch { ProcessingStage.Waiting => "Waiting for preparation", ProcessingStage.Acquired => "Processing started", ProcessingStage.Extracting => "Extracting source material", ProcessingStage.Preparing => "Preparing material", ProcessingStage.SimilarityReview => "Checking for similar topics", ProcessingStage.Retrying => "Waiting to retry", ProcessingStage.NeedsTitle => "Waiting for a title", ProcessingStage.Completed => "Preparation completed", ProcessingStage.Failed => "Processing needs attention", ProcessingStage.Cancelled => "Processing cancelled", _ => stage.ToString() };
     private static string FormatBytes(long bytes) => bytes >= 1024 * 1024 ? $"{bytes / (1024d * 1024):0.#} MB" : bytes >= 1024 ? $"{bytes / 1024d:0.#} KB" : $"{bytes} bytes";
     private static string EpisodeName(Episode e) => e.BroadcastDate?.ToString("dd MMM yyyy") ?? "Undated episode";
     private static string TitleOf(Topic t) => string.IsNullOrWhiteSpace(t.Title) ? "Untitled" : t.Title;
     private static string Excerpt(Topic t) { var text = string.IsNullOrWhiteSpace(t.FinalContent) ? t.OriginalContent : t.FinalContent; text = System.Text.RegularExpressions.Regex.Replace(text, @"\[([^\]]+)\]\([^)]*\)", "$1"); text = System.Text.RegularExpressions.Regex.Replace(text, @"<[^>]*>|[#*_`]", ""); text = System.Text.RegularExpressions.Regex.Replace(text, @"\s+", " "); return text.Length > 170 ? text[..170] + "…" : text; }
-    private string ActualLocation(Topic t) => t.Location.Folder is SystemFolder f ? FolderName(f) : current.Episode?.Id == t.Location.EpisodeId ? "Current episode" : history.FirstOrDefault(e => e.Id == t.Location.EpisodeId) is Episode e ? EpisodeName(e) : "Episode " + t.Location.EpisodeId;
+    private string ActualLocation(Topic t) => t.Location.Folder is SystemFolder f ? f.DisplayName() : current.Episode?.Id == t.Location.EpisodeId ? "Current episode" : history.FirstOrDefault(e => e.Id == t.Location.EpisodeId) is Episode e ? EpisodeName(e) : "Episode " + t.Location.EpisodeId;
     private Task OpenFolder(SystemFolder f) => Load(f, null, false);
     private Task OpenCurrent() => Load(null, null, true);
     private Task OpenHistory(Guid id) => Load(null, id, false);
@@ -378,13 +374,14 @@
         {
             var slot = await Episodes.GetCurrentAsync();
             var all = await Episodes.ListAsync();
+            var folders = await Composition.GetFolderOverviewAsync(folder);
             IReadOnlyList<Topic> items; Episode? metadata = null;
-            if (folder is SystemFolder f) items = await Composition.GetFolderAsync(f);
+            if (folder.HasValue) items = folders.SelectedTopics;
             else if (isCurrent) { var result = await Composition.GetCurrentAsync(); slot = result.Current; metadata = slot.Episode; items = result.Topics; }
             else { var result = await Composition.GetEpisodeAsync(episode!.Value); metadata = result.Episode; items = result.Topics; }
             if (token != request || Dirty || EpisodeDirty) return;
-            current = slot; history = all.Where(e => !e.IsCurrent).ToArray(); feed = items;
-            justAiredId = null; reportText = null; CancelHeadlineReview();
+            current = slot; history = all.Where(e => !e.IsCurrent).ToArray(); feed = items; folderCounts = folders.Counts;
+            justAiredId = null; reportText = null;
             selectedFolder = folder; selectedEpisode = metadata; currentSelected = isCurrent; selected = null; diagnostics = null; steps = []; CopyEpisode();
         }
         catch { if (token == request) message = "Could not load this location. Your existing view is preserved. Try Refresh."; }
@@ -402,7 +399,7 @@
             var detail = await Processing.GetLatestPreparationDiagnosticsAsync(id);
             if (token != request || Dirty || EpisodeDirty) return;
             selected = topic; diagnostics = info; steps = detail; destination = ""; CopyFields(); preview = false;
-            reportText = null; CancelHeadlineReview();
+            reportText = null;
         }
         catch { if (token == request) message = "Could not load this topic. Please refresh and try again."; }
         finally { if (token == request) loading = false; }
@@ -455,29 +452,21 @@
         else message = "This episode is no longer marked aired.";
     }
 
-    private void CancelHeadlineReview() { headlineReview = null; reportChoices.Clear(); message = ""; }
-    private Task GenerateReport() { CancelHeadlineReview(); return ReadReport(); }
-    private async Task ChooseHeadline(ReportHeadlineReviewException pending, bool include)
-    {
-        if (NavigationLocked || headlineReview != pending) return;
-        reportChoices[pending.TopicId] = new(pending.Revision, include, SummaryReviewed: pending.SummaryForReview is not null);
-        await ReadReport();
-    }
-    private async Task ReadReport()
+    private async Task GenerateReport()
     {
         if (NavigationLocked || selectedEpisode is not { Aired: true } episode) return;
-        var token = ++request; loading = true; reportText = null; headlineReview = null; message = "";
+        var token = ++request; loading = true; reportText = null; message = "";
         try
         {
             if (!await TeamAuth.IsApprovedAsync((await AuthState).User)) { message = "Your web access could not be confirmed."; return; }
-            var text = await NewsReports.GenerateAsync(episode.Id, reviewed: reportChoices);
+            var text = await NewsReports.GenerateAsync(episode.Id);
             if (request != token) return;
             reportText = text;
             if (reportText is null) message = "There are no saved stories to report for this episode.";
         }
-        catch (ReportHeadlineReviewException ex) { if (request == token) { headlineReview = ex; message = ex.Message; } }
+        catch (ReportTitlesNeededException ex) { if (request == token) message = ex.Message; }
         catch (EpisodeNotAiredException) { if (request == token) message = "This episode is no longer marked aired. Refresh to see its current state."; }
-        catch (ReportSummaryNeededException ex) { if (request == token) message = ex.Message; }
+
         catch { if (request == token) message = "Could not generate the news report. Refresh and try again."; }
         finally { if (request == token) loading = false; }
     }
@@ -533,6 +522,7 @@
         var observed = selectedEpisode; var selectedId = selected?.Id; saving = true;
         try { if (!await CanWrite()) return; await Composition.RemoveToInboxAsync(item.Id, item.Revision, observed.Revision); saving = false; await Load(null, observed.Id, currentSelected); if (selectedId is Guid sid && feed.Any(t => t.Id == sid)) await Select(sid); if (message == "") message = "Topic moved to Inbox."; }
         catch (Exception ex) when (ex is EpisodeConflictException or EditorialConflictException or KeyNotFoundException) { message = "The topic or episode changed elsewhere. Refresh before trying again."; }
+        catch (TitleRequiredException) { message = "Give this story a title before returning it to Inbox."; }
         catch { message = "Removal could not be confirmed. Refresh to check the result."; }
         finally { saving = false; }
     }
@@ -545,7 +535,8 @@
     private Task RetryAi() => Act((t, source) => Processing.RetryAsync(t.Id, t.Revision));
     private Task StopAi() => Act((t, source) => Processing.StopAsync(t.Id, t.Revision));
     private Task Regenerate() => Act((t, source) => Processing.RegenerateAsync(t.Id, t.Revision, source));
-    private Task RegenerateTextAndTitle() => Act((t, source) => Processing.RegenerateTextAndTitleAsync(t.Id, t.Revision, source), "Queued to regenerate the lead text and title.");
+    private Task RegenerateTextAndTitle() => selected?.Location.Folder == SystemFolder.AiProcessing
+        ? Act((t, source) => Processing.RegenerateTextAndTitleAsync(t.Id, t.Revision, source), "Queued to regenerate the lead text and title.") : Task.CompletedTask;
     private Task Move()
     {
         var target = destination;
@@ -578,7 +569,8 @@
             if (feed.Any(t => t.Id == observed.Id)) await Select(observed.Id);
             if (message == "") message = successMessage;
         }
-        catch (ProcessingEntryProhibitedException) { message = "Prepared material requires regeneration to clear FinalContent before AI Processing."; }
+        catch (ProcessingEntryProhibitedException) { message = "Prepared material requires regeneration to clear FinalContent before entering Processing."; }
+        catch (TitleRequiredException) { message = "This story needs a saved title before it can move to Inbox or the current episode."; }
         catch (Exception ex) when (ex is EditorialConflictException or EpisodeConflictException or EditingProhibitedException or KeyNotFoundException)
         { message = "The topic or episode changed elsewhere. Refresh before trying again."; }
         catch { message = "The action could not be confirmed. Refresh to check its result before trying again."; }
@@ -586,7 +578,7 @@
     }
     private async Task Save()
     {
-        if (ReadOnly || selected is null || !Dirty) return;
+        if (ReadOnly || selected is null || !Dirty || MissingRequiredTitle) return;
         saving = true; message = "";
         var observed = selected;
         var draft = new EditTopic(observed.Revision, original, title == "" && observed.Title is null ? null : title, final);
@@ -594,10 +586,11 @@
         {
             if (!await CanWrite()) return;
             var result = await Topics.SaveAsync(observed.Id, draft);
-            selected = result; CopyFields(); feed = feed.Select(t => t.Id == result.Id ? result : t).ToArray(); message = "Saved. Manual edits do not start AI processing.";
+            selected = result; CopyFields(); feed = feed.Select(t => t.Id == result.Id ? result : t).ToArray(); message = "Saved. Manual edits do not start processing.";
         }
         catch (EditorialConflictException) { message = "This topic changed elsewhere. Your unsaved text is kept here. Copy it if needed, then discard and refresh before saving again."; }
-        catch (EditingProhibitedException) { message = "This topic is now in AI Processing and cannot be edited. Your unsaved text is kept. Copy it if needed, then discard and refresh."; }
+        catch (TitleRequiredException) { message = "A title is required here. Your changes have not been saved."; }
+        catch (EditingProhibitedException) { message = "This topic is now in Processing and cannot be edited. Your unsaved text is kept. Copy it if needed, then discard and refresh."; }
         catch { message = "Save could not be confirmed. Your text is kept. Copy it if needed, then discard and refresh to check the saved version."; }
         finally { saving = false; }
     }

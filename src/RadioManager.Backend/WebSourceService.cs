@@ -219,7 +219,7 @@ public sealed class WebSourceService
         catch (Exception ex) when (ex is HttpRequestException or IOException or SocketException) { return Result(WebFetchOutcome.NetworkFailure); }
     }
 
-    private static bool SafeUri(Uri uri)
+    internal static bool SafeUri(Uri uri)
     {
         if (uri.Scheme is not ("http" or "https") || !string.IsNullOrEmpty(uri.UserInfo) || !uri.IsDefaultPort) return false;
         var host = uri.IdnHost.Trim('[', ']').TrimEnd('.');

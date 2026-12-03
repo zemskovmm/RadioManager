@@ -37,6 +37,7 @@ public sealed partial class CloudTelegramRuntime
             "rejected" => "Moved to Duplicates.",
             "already-handled" => "This decision was already applied. Refresh the Topic for its current location.",
             "stale" => "Not applied: this Review report is out of date. Open the current Topic.",
+            "title-required" => "Not applied: open the Topic and save a title before moving it to Inbox.",
             _ => "Not applied: invalid or unavailable Review controls. Open the current Topic."
         };
         if (result.Outcome != "unauthorized" && query is { Length: > 0 and <= 128 } && !query.Any(char.IsControl) && TelegramAccess.TrySender(callback, out var actor))

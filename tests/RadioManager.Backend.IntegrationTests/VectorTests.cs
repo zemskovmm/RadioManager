@@ -101,7 +101,7 @@ internal static class VectorTests
             await Sql(sql, "UPDATE Episodes SET Theme='Changed harbour',BroadcastDate='2025-02-03',Aired=FALSE WHERE Id=@id", ("id", historical.ToString()));
             await Sweep(maintenance); points = await Points(first.Collection!);
             Check(points.Count(p => p.GetProperty("payload").GetProperty("material").GetString() == "t:" + longTopic.Id) == 1 && embedding.Inputs.Any(t => t.Contains("edited sender")) && embedding.Inputs.Any(t => t.Contains("Changed harbour")), "text/source/episode edits replace representations and remove obsolete chunks");
-            await Sql(sql, "DELETE FROM TopicLocations WHERE TopicId=@id", ("id", ids[1].ToString()));
+            await Sql(sql, "DELETE FROM ReportHeadlines WHERE TopicId=@id; DELETE FROM TopicLocations WHERE TopicId=@id", ("id", ids[1].ToString()));
             await Sql(sql, "DELETE FROM Topics WHERE Id=@id", ("id", ids[1].ToString()));
             await Sweep(maintenance);
             Check(!(await Points(first.Collection!)).Any(p => p.GetProperty("payload").GetProperty("material").GetString() == "t:" + ids[1]), "deleted-record cleanup");
@@ -424,11 +424,12 @@ internal static class VectorTests
         check(result.Diagnostics.RejectedPoints > 0 && result.Hits.Count == 9, "hybrid malformed remote metadata cannot supply a material result");
         using (var response = await http.PostAsJsonAsync(new Uri(endpoint, "collections/" + collection + "/points/delete?wait=true"), new { points = new[] { malformed } })) response.EnsureSuccessStatusCode();
         // Delete a previously indexed topic, then restore exact fixture state after checking derived evidence.
-        await Sql(sql, "DELETE FROM TopicLocations WHERE TopicId=@id", ("id", target.ToString()));
+        await Sql(sql, "DELETE FROM ReportHeadlines WHERE TopicId=@id; DELETE FROM TopicLocations WHERE TopicId=@id", ("id", target.ToString()));
         await Sql(sql, "DELETE FROM Topics WHERE Id=@id", ("id", target.ToString()));
         result = await hybrid.SearchAsync("paraphrase with no lexical overlap", 100);
         check(result.Hits.All(h => h.Material.TopicId != target) && result.Diagnostics.RejectedPoints > 0, "hybrid deleted material rejected before maintenance");
         await Sql(sql, "INSERT INTO Topics (Id,OriginalContent,Title,FinalContent,Source) VALUES (@id,'original 1','Title 1','prepared 1','freshly-edited-only')", ("id", target.ToString()));
+        await Sql(sql, "INSERT INTO ReportHeadlines (TopicId,TitleHash,IncludeTitle) VALUES (@id,UPPER(SHA2('Title 1',256)),TRUE)", ("id", target.ToString()));
         await Sql(sql, "INSERT INTO TopicLocations (TopicId,Folder) VALUES (@id,'Inbox')", ("id", target.ToString()));
         embedding.Before = _ => throw new OperationCanceledException();
         result = await hybrid.SearchAsync("Title", 100); embedding.Before = null;

@@ -62,6 +62,22 @@ internal static class CloudReviewLeaseTests
         probe.BeforeAcquire = () => { authorized = false; return Task.CompletedTask; };
         check((await review.DecideAsync(action with { QueryId = "revoked-before-commit" }, _ => authorized ? "editor" : null)).Outcome == "unauthorized",
             "cloud Review: participant authorization is rechecked inside the actual mutation boundary");
+        current = (await topics.GetAsync(subject.Id))!;
+        var untitled = await topics.SaveAsync(current.Id, new(current.Revision, current.OriginalContent, " \t\u00a0", current.FinalContent));
+        await workspace.MutateAsync(async (tx, ct) =>
+        {
+            var completion = (await tx.GetAsync<CloudCompletionRecord>(CloudRecords.CompletionKey(attempt), ct))!;
+            tx.Set(CloudRecords.CompletionKey(attempt), completion with { TopicRevision = untitled.Revision });
+            return true;
+        });
+        var acceptUntitled = action with { QueryId = "accept-untitled" };
+        check(await review.DecideAsync(acceptUntitled, _ => "editor") is { Outcome: "title-required", ClearControls: false }
+            && await review.DecideAsync(acceptUntitled, _ => "editor") is { Outcome: "title-required", ClearControls: false }
+            && await topics.GetAsync(subject.Id) is { Location.Folder: SystemFolder.Review } unchanged && unchanged.Revision == untitled.Revision,
+            "cloud Review: legacy accept and replay refuse an untitled story and leave controls and revision untouched");
+        check(await review.DecideAsync(action with { QueryId = "reject-untitled", Accept = false }, _ => "editor") is { Outcome: "rejected" }
+            && await topics.GetAsync(subject.Id) is { Location.Folder: SystemFolder.Duplicates } rejected && rejected.Title == untitled.Title,
+            "cloud Review: the same titleless duplicate can still be rejected");
     }
 
     private sealed class LeaseReads(string workspace) : DelegatingHandler(new HttpClientHandler())

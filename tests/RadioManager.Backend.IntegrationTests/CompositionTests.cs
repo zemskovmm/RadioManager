@@ -17,8 +17,19 @@ static class CompositionTests
         var virtualCurrent = await service.GetCurrentAsync();
         var count = await Scalar("SELECT COUNT(*) FROM Episodes");
         Check(virtualCurrent.Topics.Count == 0 && virtualCurrent.Current.Episode is null, "virtual empty contents");
+        foreach (var missing in new[] { null, "", " \t\u00a0" })
+        {
+            var raw = (await topics.CreateAsync(new("needs a title", missing, "", "source"))).Topic;
+            await Throws<TitleRequiredException>(() => service.AppendToCurrentAsync(raw.Id, raw.Revision, virtualCurrent.Current));
+            await Throws<TitleRequiredException>(() => service.MoveToFolderAsync(raw.Id, raw.Revision, SystemFolder.Inbox));
+            var review = await service.MoveToFolderAsync(raw.Id, raw.Revision, SystemFolder.Review);
+            await Throws<TitleRequiredException>(() => service.MoveToFolderAsync(review.Id, review.Revision, SystemFolder.Inbox));
+            Check((await topics.GetAsync(raw.Id)) is { Location.Folder: SystemFolder.Review } retained && retained.Title == missing && retained.Revision == review.Revision,
+                "untitled Raw Input and Review admission rejections do not alter saved material");
+        }
         await service.GetCurrentAsync();
-        Check(await Scalar("SELECT COUNT(*) FROM Episodes") == count, "read does not materialize");
+        Check((await service.GetCurrentAsync()).Current == virtualCurrent.Current && await Scalar("SELECT COUNT(*) FROM Episodes") == count,
+            "read and rejected append never materialize the virtual episode");
         var first = (await topics.CreateAsync(new("original", "title", "markdown", "source", "composition:original",
             [new("original.bin", "application/octet-stream", AttachmentKind.OriginalImage, new MemoryStream(Encoding.UTF8.GetBytes("unchanged bytes")))]))).Topic;
         // A trigger failure occurs after lazy episode creation and location assignment: all database writes roll back.
@@ -46,7 +57,7 @@ static class CompositionTests
             await Throws<OperationCanceledException>(() => service.AppendToCurrentAsync(first.Id, first.Revision, virtualCurrent.Current, cancellationToken: cancelled.Token));
         }
         Check((await topics.GetAsync(first.Id))!.Revision == first.Revision, "cancelled operation unchanged");
-        var newcomers = await Task.WhenAll(Enumerable.Range(0, 12).Select(async i => (await topics.CreateAsync(new("concurrent " + i, null, "", "test"))).Topic));
+        var newcomers = await Task.WhenAll(Enumerable.Range(0, 12).Select(async i => (await topics.CreateAsync(new("concurrent " + i, "title " + i, "", "test"))).Topic));
         var additions = await Task.WhenAll(newcomers.Select(t => Win(() => service.AppendToCurrentAsync(t.Id, t.Revision, virtualCurrent.Current))));
         Check(additions.Count(x => x) == 1 && await Scalar("SELECT COUNT(*) FROM Episodes") == count + 1, "concurrent first adds have one observed-slot winner");
         var current = await service.GetCurrentAsync();
@@ -58,6 +69,13 @@ static class CompositionTests
         Check(current.Topics.Count == 3 && first.Location.EpisodeId == current.Current.Episode!.Id, "first add materialization and append");
         Check((await service.GetFolderAsync(SystemFolder.RawInput)).Any(t => newcomers.Any(n => n.Id == t.Id)), "folder retrieval");
         pass("composition virtual reads, lazy rollback/cancellation and concurrent first additions");
+
+        var late = (await topics.CreateAsync(new("untitled", null, "", "test"))).Topic;
+        await Throws<TitleRequiredException>(() => service.MoveToEpisodeAsync(late.Id, late.Revision, current.Current.Episode!));
+        await Throws<TitleRequiredException>(() => topics.SaveAsync(first.Id, new(first.Revision, "not saved", " \t", "not saved")));
+        Check((await topics.GetAsync(first.Id)) is { } currentStory && currentStory.Revision == first.Revision && currentStory.Title == first.Title
+            && currentStory.FinalContent == first.FinalContent && (await service.GetCurrentAsync()).Current == current.Current,
+            "invalid move and save leave persisted current episode and story unchanged");
 
         var snapshot = await service.GetEpisodeAsync(current.Current.Episode!.Id);
         var originalOrder = snapshot.Topics.Select(t => t.Id).ToArray();
@@ -93,6 +111,24 @@ static class CompositionTests
         Check(first.Location.Folder == SystemFolder.Inbox && first.SourceUniqueId == "composition:original" && first.Source == "source" && first.OriginalContent == "original" && first.FinalContent == "markdown", "moves retain Topic fields");
         foreach (var folder in new[] { SystemFolder.RawInput, SystemFolder.Review, SystemFolder.Duplicates, SystemFolder.ParsingErrors, SystemFolder.Inbox })
             first = await service.MoveToFolderAsync(first.Id, first.Revision, folder);
+        var oldTitle = first;
+        first = await topics.SaveAsync(first.Id, new(first.Revision, first.OriginalContent, "replacement title", first.FinalContent));
+        await Throws<EditorialConflictException>(() => topics.SaveAsync(first.Id, new(oldTitle.Revision, "stale", null, "stale")));
+        await Throws<TitleRequiredException>(() => topics.SaveAsync(first.Id, new(first.Revision, "not saved", " \t", "not saved")));
+        Check((await topics.GetAsync(first.Id)) is { } inbox && inbox.Revision == first.Revision && inbox.Title == "replacement title"
+            && inbox.OriginalContent == first.OriginalContent && inbox.FinalContent == first.FinalContent, "replacement is retained after rejected Inbox saves");
+        await Exec("UPDATE Topics SET Title=NULL WHERE Id=@id", first.Id); // Preserve/repair a predecessor's invalid Inbox row.
+        first = await topics.SaveAsync(first.Id, new(first.Revision, first.OriginalContent, first.Title, first.FinalContent));
+        Check(first.Title == "replacement title" && first.Location.Folder == SystemFolder.Inbox, "a legacy Inbox row can be repaired in place");
+        var historicalStory = await service.MoveToEpisodeAsync(late.Id, late.Revision, (await episodes.GetAsync(historical.Id))!);
+        historicalStory = await topics.SaveAsync(historicalStory.Id, new(historicalStory.Revision, "historical edited", "", "historical notes"));
+        historical = (await episodes.GetAsync(historical.Id))!;
+        await Throws<TitleRequiredException>(() => service.RemoveToInboxAsync(historicalStory.Id, historicalStory.Revision, historical.Revision));
+        Check((await topics.GetAsync(historicalStory.Id)) is { Title: "", FinalContent: "historical notes" } savedHistory && savedHistory.Location == historicalStory.Location,
+            "historical blank edits are allowed, but returning that story to Inbox is not");
+        historicalStory = await topics.SaveAsync(historicalStory.Id, new(historicalStory.Revision, historicalStory.OriginalContent, "historical title repaired", historicalStory.FinalContent));
+        await service.RemoveToInboxAsync(historicalStory.Id, historicalStory.Revision, historical.Revision);
+        pass("title admission, saved replacement, historical editing and repair before returning to Inbox");
         await Throws<ProcessingEntryProhibitedException>(() => service.MoveToFolderAsync(first.Id, first.Revision, SystemFolder.AiProcessing));
         using (var stream = await topics.OpenAttachmentAsync(first.Id, first.Attachments.Single().Id))
         using (var reader = new StreamReader(stream)) Check(await reader.ReadToEndAsync() == "unchanged bytes", "attachment bytes retained");
@@ -136,10 +172,54 @@ static class CompositionTests
         child.StartInfo.Environment["RADIOMANAGER_TEST_MYSQL"] = cs;
         child.Start(); await child.WaitForExitAsync(); Check(child.ExitCode == 0, "fresh-process lineup retrieval");
         pass("conflicting movement/save/add/reorder/metadata/airing races and fresh-process contents");
+        await RegenerateInProcessing(cs, topics, pass);
 
         async Task<long> Scalar(string command) { await using var cmd = new MySqlCommand(command, sql); return Convert.ToInt64(await cmd.ExecuteScalarAsync()); }
         async Task Exec(string command, Guid? id = null) { await using var cmd = new MySqlCommand(command, sql); if (id is not null) cmd.Parameters.AddWithValue("id", id.ToString()); await cmd.ExecuteNonQueryAsync(); }
     }
+
+    private static async Task RegenerateInProcessing(string cs, TopicService topics, Action<string> pass)
+    {
+        var processing = new ProcessingService(cs);
+        var subject = (await topics.CreateAsync(new("Saved original", "manual title", "old body", "source", "regenerate:original",
+            [new("original.bin", "application/octet-stream", AttachmentKind.OriginalImage, new MemoryStream([1, 2, 3]))]))).Topic;
+        var ordinary = await processing.RegenerateAsync(subject.Id, subject.Revision);
+        Check(ordinary.Title == subject.Title && ordinary.FinalContent == "", "ordinary regeneration preserves a human headline");
+        var lease = TimeSpan.FromMinutes(2);
+        var old = (await processing.TryClaimAsync(subject.Id, lease))!;
+        var hash = new string('a', 64);
+        foreach (var step in new[] { PreparationStep.Extraction, PreparationStep.Headline, PreparationStep.Editorial })
+            await processing.SaveIntermediateAsync(old, step, hash, "{}");
+        await Throws<EditorialConflictException>(() => processing.RegenerateTextAndTitleAsync(subject.Id, subject.Revision));
+        Check((await topics.GetAsync(subject.Id))!.Title == subject.Title && await processing.ReadIntermediateAsync(old, PreparationStep.Headline, hash) == "{}",
+            "stale regeneration retains both the title and active work/cache");
+        var reset = await processing.RegenerateTextAndTitleAsync(subject.Id, ordinary.Revision);
+        Check(reset.Id == subject.Id && reset.Location == ordinary.Location && reset.Revision == ordinary.Revision + 1
+            && reset.Title is null && reset.FinalContent == "" && reset.OriginalContent == subject.OriginalContent && reset.Attachments.SequenceEqual(subject.Attachments),
+            "in-place explicit regeneration clears the editorial fields without replacing the Topic or original");
+        Check(await processing.GetDiagnosticsAsync(subject.Id) is { AttemptId: null, LeaseUntilUtc: null, RetryAtUtc: null, Stage: ProcessingStage.Waiting },
+            "explicit regeneration releases active ownership and retry state");
+        await Throws<EditorialConflictException>(() => processing.RegenerateTextAndTitleAsync(subject.Id, ordinary.Revision));
+        var claims = await Task.WhenAll(processing.TryClaimAsync(subject.Id, lease), new ProcessingService(cs).TryClaimAsync(subject.Id, lease));
+        var replacement = claims.OfType<ProcessingAttempt>().Single();
+        Check(replacement.AttemptId != old.AttemptId && await processing.ReadIntermediateAsync(replacement, PreparationStep.Extraction, hash) == "{}"
+            && await processing.ReadIntermediateAsync(replacement, PreparationStep.Headline, hash) is null
+            && await processing.ReadIntermediateAsync(replacement, PreparationStep.Editorial, hash) is null,
+            "a single new attempt reuses extraction but not headline or editorial material");
+        await Throws<TitleRequiredException>(() => new CompositionService(cs).MoveToFolderAsync(reset.Id, reset.Revision, SystemFolder.Inbox));
+        Check((await processing.GetDiagnosticsAsync(reset.Id))?.AttemptId == replacement.AttemptId,
+            "a refused move into Inbox is not a processing cancellation");
+        await Throws<ProcessingOwnershipException>(() => processing.PublishAsync(old, new("stale", "stale", PreparationDisposition.Inbox)));
+        await Throws<ProcessingOwnershipException>(() => processing.SaveIntermediateAsync(old, PreparationStep.Headline, hash, "{}"));
+        var published = await processing.PublishAsync(replacement, new("new body", "new title", PreparationDisposition.Inbox));
+        Check(published.Id == subject.Id && published.Title == "new title" && published.FinalContent == "new body" && published.Location.Folder == SystemFolder.Inbox,
+            "only the new claimant can publish on the same Topic");
+        await using var original = await topics.OpenAttachmentAsync(subject.Id, subject.Attachments.Single().Id);
+        using var copy = new MemoryStream(); await original.CopyToAsync(copy);
+        Check(copy.ToArray().SequenceEqual(new byte[] { 1, 2, 3 }), "regeneration preserves physical original bytes");
+        pass("in-Processing regeneration advances revision, fences old writes, selectively clears cache and retains originals");
+    }
+
     private static async Task InboxOrderInterleaving(string cs, string root, Action<string> pass)
     {
         var topics = new TopicService(cs, new ManagedAttachmentStore(root));

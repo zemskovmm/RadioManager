@@ -1,6 +1,14 @@
 namespace RadioManager.Backend;
 
 public enum SystemFolder { RawInput, AiProcessing, Inbox, Review, Duplicates, ParsingErrors }
+public static class SystemFolderLabels
+{
+    public static string DisplayName(this SystemFolder folder) => folder switch
+    {
+        SystemFolder.RawInput => "Raw Input", SystemFolder.AiProcessing => "Processing",
+        SystemFolder.ParsingErrors => "Parsing Errors", _ => folder.ToString()
+    };
+}
 public enum AttachmentKind { OriginalVoice, OriginalImage, Attachment }
 public sealed record TopicLocation(SystemFolder? Folder, Guid? EpisodeId, long? EpisodeOrder);
 public sealed record AttachmentInfo(Guid Id, string FileName, string MediaType, AttachmentKind Kind, long ByteLength, string Sha256);
@@ -13,4 +21,14 @@ public sealed record CreateTopic(string OriginalContent, string? Title, string F
 public sealed record IntakeResult(Topic Topic, bool Created);
 public sealed record EditTopic(long ExpectedRevision, string OriginalContent, string? Title, string FinalContent);
 public sealed class EditorialConflictException() : Exception("The topic changed. Reload before saving.");
-public sealed class EditingProhibitedException() : Exception("Topics in AI Processing cannot be edited.");
+public sealed class TitleRequiredException() : Exception("A title is required in Inbox and the current episode.");
+public sealed class EditingProhibitedException() : Exception("Topics in Processing cannot be edited.");
+
+internal static class EditorialTitle
+{
+    public static void Validate(string? title, SystemFolder? folder, bool isCurrentEpisode)
+    {
+        if ((folder == SystemFolder.Inbox || isCurrentEpisode) && string.IsNullOrWhiteSpace(title))
+            throw new TitleRequiredException();
+    }
+}

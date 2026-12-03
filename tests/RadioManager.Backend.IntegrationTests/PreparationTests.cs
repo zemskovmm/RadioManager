@@ -117,19 +117,21 @@ static class PreparationTests
         using (var handler = new ControlledModel())
         using (var http = new HttpClient(handler))
         {
-            var item = await New("Kittiwakes overwinter offshore."); var attempt = (await processing.TryClaimAsync(item.Id, TimeSpan.FromSeconds(30)))!;
+            var item = await New("Kittiwakes overwinter offshore.", " \t\u00a0"); var attempt = (await processing.TryClaimAsync(item.Id, TimeSpan.FromSeconds(30)))!;
             var result = await Service(cs, root, http).PrepareAsync(attempt);
-            Check(result.PublishedTopic?.Title == item.OriginalContent, "missing title is filled with the submitted claim");
+            Check(result.PublishedTopic?.Title == item.OriginalContent, "a whitespace-only title is filled with the submitted claim");
             Check(!handler.Calls.ContainsKey("Similarity"), "no similarity review without evidence");
 
             var editedCopy = await topics.SaveAsync(item.Id, new(result.PublishedTopic!.Revision, item.OriginalContent, "Presenter's headline", "Presenter's copy"));
-            var queued = await processing.RegenerateTextAndTitleAsync(item.Id, editedCopy.Revision);
+            var processingDraft = await processing.RegenerateAsync(item.Id, editedCopy.Revision);
+            Check(processingDraft.Title == editedCopy.Title && processingDraft.FinalContent == "", "ordinary regeneration keeps the saved title");
+            var queued = await processing.RegenerateTextAndTitleAsync(item.Id, processingDraft.Revision);
             Check(queued is { Title: null, FinalContent: "", Location.Folder: SystemFolder.AiProcessing }, "explicit two-field requeue clears the saved draft");
             var next = (await processing.TryClaimAsync(item.Id, TimeSpan.FromSeconds(30)))!;
             await Service(cs, root, http).PrepareAsync(next);
             var saved = (await topics.GetAsync(item.Id))!;
             Check(saved.Location.Folder == SystemFolder.Inbox && saved.OriginalContent == item.OriginalContent && saved.Title == item.OriginalContent
-                && saved.FinalContent.Contains(item.OriginalContent) && handler.Calls["Headline"] == 2 && handler.Calls["Editorial"] == 2,
+                && saved.FinalContent.Contains(item.OriginalContent) && handler.Calls["Headline"] == 2 && handler.Calls["Editorial"] == 2 && handler.Calls["Extraction"] == 1,
                 "unchanged originals get freshly generated headline and lead text, not cached copy or manual edits");
             pass("two-field regeneration runs headline and editorial again and publishes the same lead to its normal folder");
         }
@@ -191,7 +193,7 @@ static class PreparationTests
             "{\"Meaning\":\"x\",\"Meaning\":\"y\",\"Facts\":[\"x\"],\"References\":[],\"Uncertainties\":[]}",
             "{\"Meaning\":\"x\",\"Facts\":[\"x\"],\"References\":[\"https://invented.invalid\"],\"Uncertainties\":[]}" })
         {
-            var item = await New(); var attempt = (await processing.TryClaimAsync(item.Id, TimeSpan.FromSeconds(30)))!;
+            var item = await New(title: "Malformed extraction fixture"); var attempt = (await processing.TryClaimAsync(item.Id, TimeSpan.FromSeconds(30)))!;
             using var handler = new ControlledModel { Override = (step, _) => step == "Extraction" ? bad : null };
             using var http = new HttpClient(handler);
             var result = await Service(cs, root, http).PrepareAsync(attempt);
@@ -241,7 +243,7 @@ static class PreparationTests
         {
             var attempt = (await processing.TryClaimAsync(unavailable.Id, TimeSpan.FromSeconds(30)))!;
             var result = await Service(cs, root, http).PrepareAsync(attempt);
-            Check(!result.InterventionRequired && result.Error is null && result.PublishedTopic is { Location.Folder: SystemFolder.Inbox } saved
+            Check(!result.InterventionRequired && result.Error is null && result.PublishedTopic is { Title: null, Location.Folder: SystemFolder.AiProcessing } saved
                 && saved.OriginalContent == unavailable.OriginalContent && saved.FinalContent.Contains("Unconfirmed")
                 && WebSourceService.ExtractLinks(saved.FinalContent).Count == 0, "URL alone retains a usable unconfirmed lead without inventing source facts");
         }
@@ -427,7 +429,8 @@ static class PreparationTests
         Check(Convert.ToInt64(await Scalar("SELECT COUNT(*) FROM PreparationStages WHERE TopicId=@id", slow.Id)) == 0, "expiry during intermediate write rolls back");
         pass("new-attempt/model completion race, expired stage/diagnostic rejection and mid-stage expiry rollback");
 
-        var timeoutTopic = await New(); var timeoutAttempt = (await processing.TryClaimAsync(timeoutTopic.Id, TimeSpan.FromSeconds(30)))!;
+        // A shared title term would make the model-outage case also fail duplicate review and take the Review route.
+        var timeoutTopic = await New(title: "Timeout" + Guid.NewGuid().ToString("N")); var timeoutAttempt = (await processing.TryClaimAsync(timeoutTopic.Id, TimeSpan.FromSeconds(30)))!;
         using (var handler = new ControlledModel { BeforeResponse = async (_, _, ct) => await Task.Delay(Timeout.Infinite, ct) })
         using (var http = new HttpClient(handler))
         {
@@ -436,7 +439,7 @@ static class PreparationTests
             Check((await topics.GetAsync(timeoutTopic.Id)) is { Location.Folder: SystemFolder.Inbox } saved
                 && saved.FinalContent.StartsWith("Unconfirmed submitted note:"), "unavailable optional preparation model retains lead in pool");
         }
-        var terminalTopic = await New();
+        var terminalTopic = await New(title: "Threshold" + Guid.NewGuid().ToString("N"));
         var terminalAttempt = (await processing.TryClaimAsync(terminalTopic.Id, TimeSpan.FromSeconds(30)))!;
         using (var handler = new ControlledModel { BeforeResponse = async (_, _, ct) => await Task.Delay(Timeout.Infinite, ct) })
         using (var http = new HttpClient(handler))
@@ -453,7 +456,7 @@ static class PreparationTests
         pass("bounded provider calls, configurable retry budgets, usable model-outage fallback and ownership renewal during graph");
 
         // Stage-specific tests supply a claim; isolated failure/lease cases need no searchable prose.
-        async Task<Topic> New(string? claim = null) => (await topics.CreateAsync(new(claim ?? Guid.NewGuid().ToString("N"), null, "", ""))).Topic;
+        async Task<Topic> New(string? claim = null, string? title = null) => (await topics.CreateAsync(new(claim ?? Guid.NewGuid().ToString("N"), title, "", ""))).Topic;
         async Task<object?> Scalar(string command, Guid id) { await using var cmd = new MySqlCommand(command, sql); cmd.Parameters.AddWithValue("id", id.ToString()); return await cmd.ExecuteScalarAsync(); }
         async Task Exec(string command) { await using var cmd = new MySqlCommand(command, sql); await cmd.ExecuteNonQueryAsync(); }
     }
@@ -503,12 +506,13 @@ static class PreparationTests
         {
             var result = await service.PrepareAsync((await processing.TryClaimAsync(failed.Id, TimeSpan.FromSeconds(30)))!);
             var saved = (await topics.GetAsync(failed.Id))!;
-            Check(result.Error is null && saved.Location.Folder == SystemFolder.Inbox && saved.Title is null && saved.OriginalContent == original
-                && saved.FinalContent.StartsWith("Unconfirmed submitted note:") && sockets == 3,
-                "unreadable URL, command and bot tag supply no headline; normal publication retains the original");
+            Check(result.Error is null && saved.Location.Folder == SystemFolder.AiProcessing && saved.Title is null && saved.OriginalContent == original
+                && saved.FinalContent.StartsWith("Unconfirmed submitted note:") && sockets == 3
+                && (await processing.GetDiagnosticsAsync(failed.Id))?.Stage == ProcessingStage.NeedsTitle,
+                "unreadable URL, command and bot tag supply no headline; Processing retains the original and fallback body");
             Check(model.Calls["Extraction"] == 1 && !model.Calls.ContainsKey("Headline") && !model.Calls.ContainsKey("Fidelity"), "unreadable source adds no model work");
         }
-        pass("ready lead: supported headline with public article, readable link-only headline, unreadable link-only lead with no title");
+        pass("readable links get a supported headline; unreadable link-only lead remains in Processing without a title");
 
         const string pageTitle = "Estuary ferry may return for winter";
         const string detail = "The port authority says sailings could resume in December if the pier passes inspection.";

@@ -70,6 +70,8 @@ public sealed class CloudTopicService(AzureWorkspace workspace) : ITopicService
             var topic = await CloudRecords.TopicAsync(tx, id, ct) ?? throw new KeyNotFoundException("Topic not found.");
             if (topic.Location.Folder == SystemFolder.AiProcessing) throw new EditingProhibitedException();
             if (topic.Revision != edit.ExpectedRevision) throw new EditorialConflictException();
+            var isCurrent = topic.Location.EpisodeId is Guid episodeId && (await CloudRecords.CurrentAsync(tx, ct)).EpisodeId == episodeId;
+            EditorialTitle.Validate(edit.Title, topic.Location.Folder, isCurrent);
             var saved = topic with { OriginalContent = edit.OriginalContent, Title = edit.Title, FinalContent = edit.FinalContent, Revision = checked(topic.Revision + 1) };
             CloudRecords.SetTopic(tx, saved);
             var previous = await tx.GetAsync<ReportHeadline>(ReportHeadline.Key(id), ct);

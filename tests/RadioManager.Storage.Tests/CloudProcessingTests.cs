@@ -3,6 +3,7 @@ using Azure.Core.Pipeline;
 using Azure.Data.Tables;
 using Azure.Storage.Blobs;
 using RadioManager.Backend;
+using RadioManager.Cloud;
 using RadioManager.Storage;
 
 public static class CloudProcessingTests
@@ -19,6 +20,61 @@ public static class CloudProcessingTests
         var voice = Encoding.UTF8.GetBytes("exact original voice bytes");
         var stored = await workspace.UploadAttachmentAsync(blobId, new MemoryStream(voice));
         var attachment = new AttachmentInfo(blobId, "original.ogg", "audio/ogg", AttachmentKind.OriginalVoice, stored.ByteLength, stored.Sha256);
+        var connection = Environment.GetEnvironmentVariable("RADIOMANAGER_TEST_STORAGE")
+            ?? throw new InvalidOperationException("Use the isolated test-storage-local.py fixture.");
+        foreach (var disposition in Enum.GetValues<PreparationDisposition>())
+        {
+            var message = 100 + (int)disposition;
+            var source = $"telegram:-1042:{message}";
+            var origin = new CloudTelegramOrigin(source, 42, -1042, message, 9, "test");
+            var receiptId = CloudTelegramRecords.AcceptedId(origin.BotId, origin.ChatId, origin.MessageId);
+            var receiptKey = CloudTelegramRecords.DeliveryKey(origin.BotId, receiptId);
+            var untitled = await CloudTelegramIntakeCommit.CommitAsync(workspace, "Exact untitled original", "test", source, [attachment], origin,
+                (_, _) => Task.CompletedTask, (tx, topic, _) =>
+                {
+                    tx.Set(receiptKey, new CloudTelegramDelivery(receiptId, origin.BotId, "accepted", origin.ChatId, origin.SenderId, origin.InternalUser,
+                        "Submission accepted.", null, tx.UtcNow) { SourceUniqueId = source });
+                    if (disposition != PreparationDisposition.Inbox) CloudRecords.SetTopic(tx, topic with { Title = " \t\u00a0" });
+                    return Task.CompletedTask;
+                });
+            var attempt = (await processing.TryClaimAsync(untitled.Id, lease))!;
+            var held = await processing.PublishAsync(attempt, new("Retained body.", disposition == PreparationDisposition.Inbox ? null : "\t\u00a0", disposition));
+            check(held.Location.Folder == SystemFolder.AiProcessing, "cloud processing: title gate takes precedence over " + disposition);
+            var reopened = AzureWorkspace.FromConnectionString(connection, workspace.Name, "radiomanagertests");
+            var service = new CloudProcessingService(reopened);
+            var hold = await service.GetDiagnosticsAsync(held.Id);
+            var head = await reopened.ReadAsync();
+            var retained = await CloudRecords.TopicAsync(head, held.Id);
+            check(retained is { Location.Folder: SystemFolder.AiProcessing, FinalContent: "Retained body." } && retained.Id == untitled.Id &&
+                string.IsNullOrWhiteSpace(retained.Title) && retained.OriginalContent == untitled.OriginalContent &&
+                retained.Attachments.SequenceEqual(untitled.Attachments) && retained.Revision == untitled.Revision + 2,
+                "cloud processing: reopened title hold preserves original and prepared material for " + disposition);
+            check(hold is { Stage: ProcessingStage.NeedsTitle, AttemptId: null, LeaseUntilUtc: null, RetryAtUtc: null, FailureCount: 0, Error: null } &&
+                await head.GetAsync<CloudWorkSignal>("signal:prepare:" + held.Id.ToString("D")) is null &&
+                await head.GetAsync<CloudWorkSignal>("signal:delivery:" + attempt.AttemptId.ToString("D")) is null &&
+                await head.GetAsync<CloudCompletionRecord>(CloudRecords.CompletionKey(attempt.AttemptId)) is null &&
+                await head.GetAsync<CloudTelegramDelivery>(receiptKey) is { Kind: "accepted", ReadyAttemptId: null },
+                "cloud processing: title hold clears wake and ownership without a ready completion for " + disposition);
+            await new CloudReconciler(reopened).RepairPreparationAsync();
+            check(!(await reopened.ReadAsync()).Keys("signal:prepare:" + held.Id.ToString("D")).Any(),
+                "cloud processing: restarted reconciliation does not wake the title hold for " + disposition);
+            check(!(await service.DiscoverEligibleAsync(100)).Contains(held.Id) && await service.TryClaimAsync(held.Id, lease) is null,
+                "cloud processing: reopened claim and discovery skip the title hold for " + disposition);
+            await Throws<ProcessingOwnershipException>(() => service.PublishAsync(attempt, new("Stale body.", "A stale title", disposition)));
+            check(await service.GetDiagnosticsAsync(held.Id) == hold && (await Read(held.Id)).Revision == held.Revision,
+                "cloud processing: refusal leaves title hold untouched for " + disposition);
+            if (disposition == PreparationDisposition.Review)
+            {
+                await service.RegenerateTextAndTitleAsync(held.Id, held.Revision);
+                var successor = (await service.TryClaimAsync(held.Id, lease))!;
+                await Throws<ProcessingOwnershipException>(() => service.PublishAsync(attempt, new("Stale again.", "A stale title", disposition)));
+                var titled = await service.PublishAsync(successor, new("New body.", "A recovered headline", disposition));
+                var receipt = await (await reopened.ReadAsync()).GetAsync<CloudTelegramDelivery>(receiptKey);
+                check(titled.Id == held.Id && titled.Location.Folder == SystemFolder.Review && titled.Title == "A recovered headline" &&
+                    receipt?.ReadyAttemptId == successor.AttemptId,
+                    "cloud processing: explicit retry of the same held Topic earns ready only on the fresh titled attempt");
+            }
+        }
         var original = await New("Human title", [attachment]);
         var claims = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => new CloudProcessingService(workspace).TryClaimAsync(original.Id, lease)));
         check(claims.Count(x => x is not null) == 1, "cloud processing: exclusive cross-instance claim");
@@ -89,7 +145,8 @@ public static class CloudProcessingTests
         var immutableCompletion = await (await workspace.ReadAsync()).GetAsync<CloudCompletionRecord>(CloudRecords.CompletionKey(first.AttemptId));
         check(immutableCompletion == completion, "cloud processing: completion snapshot survives subsequent topic movement and regeneration");
 
-        var queued = await processing.RegenerateTextAndTitleAsync(moved.Id, moved.Revision);
+        var processingDraft = await composition.MoveToFolderAsync(moved.Id, moved.Revision, SystemFolder.AiProcessing);
+        var queued = await processing.RegenerateTextAndTitleAsync(moved.Id, processingDraft.Revision);
         check(queued is { Title: null, FinalContent: "", Location.Folder: SystemFolder.AiProcessing }
             && queued.Attachments.SequenceEqual(original.Attachments) && queued.OriginalContent == original.OriginalContent
             && (await workspace.ReadAsync()).Keys("signal:prepare:" + moved.Id.ToString("D")).Any(), "cloud processing: two-field requeue preserves originals and commits a preparation wake");
@@ -110,10 +167,10 @@ public static class CloudProcessingTests
             check(outbox?.TopicRevision == result.Revision && outbox.ReviewToken is null,
                 "cloud processing: no new Telegram action token for " + disposition);
         }
-        var whitespaceTitle = await New(" ");
+        var whitespaceTitle = await New(" \t\u00a0");
         var whitespaceAttempt = (await processing.TryClaimAsync(whitespaceTitle.Id, lease))!;
-        check((await processing.PublishAsync(whitespaceAttempt, new("News.", "Replacement", PreparationDisposition.Inbox))).Title == " ",
-            "cloud processing: nonempty whitespace manual title is preserved");
+        check((await processing.PublishAsync(whitespaceAttempt, new("News.", "Replacement", PreparationDisposition.Inbox))) is
+            { Title: "Replacement", Location.Folder: SystemFolder.Inbox }, "cloud processing: a valid generated title replaces whitespace");
         var preparedRaw = await New(null, final: "Already prepared.");
         check(await processing.TryClaimAsync(preparedRaw.Id, lease) is null, "cloud processing: prepared Raw Input is not implicitly regenerated");
 
@@ -153,12 +210,10 @@ public static class CloudProcessingTests
         check(recovered.AttemptId != expired.AttemptId && (await processing.GetDiagnosticsAsync(expiredTopic.Id))!.AttemptNumber == 2,
             "cloud processing: expired lease cannot be revived by restart");
         await Fenced(expired);
-        await processing.PublishAsync(recovered, new("Recovered news.", null, PreparationDisposition.Inbox));
+        await processing.PublishAsync(recovered, new("Recovered news.", "Recovered headline", PreparationDisposition.Inbox));
 
         // Delay the real final HEAD request, not the worker's clock or a production bypass.
         // This proves the SERVER rejects writes that passed ownership validation before their lease expired.
-        var connection = Environment.GetEnvironmentVariable("RADIOMANAGER_TEST_STORAGE")
-            ?? throw new InvalidOperationException("Use the isolated test-storage-local.py fixture.");
         using (var delay = new DelayCommit())
         using (var http = new HttpClient(delay))
         {
@@ -166,7 +221,7 @@ public static class CloudProcessingTests
             options.Retry.MaxRetries = 0;
             var delayedWorkspace = AzureWorkspace.FromConnectionString(connection, workspace.Name, "radiomanagertests", options);
             var delayedProcessing = new CloudProcessingService(delayedWorkspace);
-            foreach (var operation in new[] { "stage", "publication", "renewal", "cache-read" })
+            foreach (var operation in new[] { "stage", "publication", "title hold", "renewal", "cache-read" })
             {
                 var topic = await New();
                 var attempt = (await processing.TryClaimAsync(topic.Id, lease))!;
@@ -180,6 +235,7 @@ public static class CloudProcessingTests
                 {
                     "stage" => delayedProcessing.SaveIntermediateAsync(attempt, PreparationStep.Extraction, hash, "{\"mustNotPublish\":true}"),
                     "publication" => delayedProcessing.PublishAsync(attempt, new("Must not publish.", "Wrong title", PreparationDisposition.Review)),
+                    "title hold" => delayedProcessing.PublishAsync(attempt, new("Must not be retained.", null, PreparationDisposition.Review)),
                     "renewal" => delayedProcessing.RenewAsync(attempt, lease),
                     _ => delayedProcessing.ReadIntermediateAsync(attempt, PreparationStep.Extraction, hash)
                 });
@@ -194,7 +250,7 @@ public static class CloudProcessingTests
                 var successor = await ClaimWhenDue(topic.Id);
                 check(await processing.ReadIntermediateAsync(successor, PreparationStep.Extraction, hash) == "{\"retained\":true}",
                     "cloud preparation: delayed " + operation + " cannot replace committed intermediate");
-                await processing.PublishAsync(successor, new("Recovered after delayed commit.", null, PreparationDisposition.Inbox));
+                await processing.PublishAsync(successor, new("Recovered after delayed commit.", "Recovered headline", PreparationDisposition.Inbox));
             }
         }
 

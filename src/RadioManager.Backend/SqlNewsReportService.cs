@@ -5,32 +5,28 @@ namespace RadioManager.Backend;
 
 public sealed class SqlNewsReportService(string connectionString) : INewsReportService
 {
-    public async Task<string?> GenerateAsync(Guid episodeId, CancellationToken ct = default, IReadOnlyDictionary<Guid, ReportHeadlineChoice>? reviewed = null)
+    public async Task<string?> GenerateAsync(Guid episodeId, CancellationToken ct = default)
     {
         await using var connection = new MySqlConnection(connectionString);
         await connection.OpenAsync(ct);
         await using var tx = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
         var episode = await CompositionService.ReadEpisodeAsync(connection, tx, episodeId, ct);
+        if (!episode.Episode.Aired) throw new EpisodeNotAiredException();
+        if (episode.Topics.Count == 0) return null;
         var headlines = new Dictionary<Guid, ReportHeadline>();
         await using var cmd = new MySqlCommand("SELECT h.TopicId,h.TitleHash,h.IncludeTitle FROM ReportHeadlines h JOIN TopicLocations l ON l.TopicId=h.TopicId WHERE l.EpisodeId=@id", connection, tx);
         cmd.Parameters.AddWithValue("id", episodeId.ToString());
         await using (var row = await cmd.ExecuteReaderAsync(ct))
             while (await row.ReadAsync(ct)) { var id = row.GetGuid(0); headlines.Add(id, new(id, row.GetString(1), row.GetBoolean(2))); }
-        var wording = await ReadWordingAsync(connection, tx, ct);
         await tx.CommitAsync(ct);
-        return wording.Format(episode, headlines, reviewed);
+        return ListenerFollowUp.Format(episode.Topics, headlines);
     }
 
     public async Task<NewsReportWording> GetWordingAsync(CancellationToken ct = default)
     {
         await using var connection = new MySqlConnection(connectionString);
         await connection.OpenAsync(ct);
-        return await ReadWordingAsync(connection, null, ct);
-    }
-
-    private static async Task<NewsReportWording> ReadWordingAsync(MySqlConnection connection, MySqlTransaction? tx, CancellationToken ct)
-    {
-        await using var command = new MySqlCommand("SELECT Opening,Closing,Revision FROM NewsReportWording WHERE Id=1", connection, tx);
+        await using var command = new MySqlCommand("SELECT Opening,Closing,Revision FROM NewsReportWording WHERE Id=1", connection);
         await using var row = await command.ExecuteReaderAsync(ct);
         return await row.ReadAsync(ct) ? new(row.GetString(0), row.GetString(1), row.GetInt64(2)) : NewsReportWording.Default;
     }

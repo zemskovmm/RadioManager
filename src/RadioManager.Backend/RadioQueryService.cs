@@ -33,7 +33,7 @@ public sealed record RadioQuery(string Operation, string? Text)
 
 public sealed class RadioQueryService(string connectionString, IHybridSearchService? retrieval = null) : IRadioQueryService
 {
-    public const string Guidance = "I can search Radio Manager material, locate a topic by title or ID, count prepared Inbox/current-episode topics, or show separate Raw Input and AI Processing counts. Please specify one of these and include search words or a topic title/ID when needed.";
+    public const string Guidance = "I can search Radio Manager material, locate a topic by title or ID, count prepared Inbox/current-episode topics, or show separate Raw Input and Processing counts. Please specify one of these and include search words or a topic title/ID when needed.";
     public async Task<string> AnswerAsync(RadioQuery request, CancellationToken ct = default)
     {
         // Validate callers as well as model output.
@@ -81,7 +81,7 @@ public sealed class RadioQueryService(string connectionString, IHybridSearchServ
             answer = request.Operation switch
             {
                 "inbox_count" => $"Prepared Inbox topics: {r.GetInt64(0)}.",
-                "processing_counts" => $"Raw Input topics: {r.GetInt64(1)}. AI Processing topics: {r.GetInt64(2)}.",
+                "processing_counts" => $"Raw Input topics: {r.GetInt64(1)}. Processing topics: {r.GetInt64(2)}.",
                 _ => $"Current-episode topics: {r.GetInt64(3)}." + (r.IsDBNull(4) ? " The current episode is virtual and empty." : $" Episode {r.GetGuid(4)}.")
             };
         }
@@ -93,7 +93,7 @@ public sealed class RadioQueryService(string connectionString, IHybridSearchServ
     {
         var location = hit.EpisodeId is { } episode
             ? $"{(hit.EpisodeIsCurrent == true ? "Current" : "Historical")} episode {episode}" + (hit.EpisodeDate is { } date ? $" ({date:yyyy-MM-dd})" : "") + (string.IsNullOrWhiteSpace(hit.EpisodeTheme) ? "" : ": " + Clean(hit.EpisodeTheme, 50))
-            : hit.Location?.Folder is { } folder ? TopicService.FolderNames[(int)folder] : "Unknown location";
+            : hit.Location?.Folder?.DisplayName() ?? "Unknown location";
         return (hit.TopicId is { } topic ? $"Topic {topic}: {Clean(hit.Title, 100)} — " : "Episode — ") + location;
     }
     private static string Clean(string? value, int limit)
