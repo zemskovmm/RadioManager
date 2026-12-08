@@ -113,6 +113,23 @@ public static class CloudConsoleTests
                 if (!batch.HasMore) break;
                 Require(i < 20, "finite fixture vector sweep");
             }
+            // Legacy archives have editorial and location records, but no report-headline records.
+            await workspace.MutateAsync((tx, _) =>
+            {
+                foreach (var (day, edition) in new[] { (2, "Harbour"), (3, "Valley") })
+                {
+                    var id = Guid.NewGuid();
+                    tx.Set(CloudRecords.EpisodeKey(id), new CloudEpisodeRecord(id, new(2026, 11, day), edition, true, 1));
+                    foreach (var n in Enumerable.Range(1, 7).Reverse())
+                    {
+                        var original = n % 2 == 0 ? $"https://news.example.org/{edition.ToLowerInvariant()}/{n}" : "Private submission";
+                        CloudRecords.SetTopic(tx, new(Guid.NewGuid(), original, $"{edition} bulletin {n}",
+                            "Saved summary.\n\n## Presenter notes\nInternal note.", "Fixture sender", null, 1, new(null, id, n - 1), []));
+                    }
+                }
+                return Task.FromResult(true);
+            });
+            var seededLocations = (await workspace.ReadAsync()).Keys("location:").ToHashSet(StringComparer.Ordinal);
             foreach (var pair in config) Environment.SetEnvironmentVariable(pair.Key, pair.Value);
             using var rsa = RSA.Create(2048);
             var certificateRequest = new CertificateRequest("CN=localhost", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
@@ -196,7 +213,7 @@ public static class CloudConsoleTests
                             && historical.Episode.Aired && !historical.Episode.IsCurrent && historical.Episode.BroadcastDate == new DateOnly(2026, 11, 12)
                             && historical.Episode.Theme == "Cloud browser programme" && historical.Topics.Select(t => t.Id).SequenceEqual(new[] { running.Id })
                             && actual.Location.Folder == SystemFolder.Inbox && actual.Title == "Other presenter title"
-                            && (await reopened.ReadAsync(deadline.Token)).Keys("location:").Count() == 6, "air/rollover/history/removal preserve unique Topic identities");
+                            && seededLocations.SetEquals((await reopened.ReadAsync(deadline.Token)).Keys("location:")), "air/rollover/history/removal preserve unique Topic identities");
                         await using var content = await reader.OpenAttachmentAsync(actual.Id, actual.Attachments.Single().Id, deadline.Token);
                         Require(string.Equals(Convert.ToHexString(await SHA256.HashDataAsync(content, deadline.Token)), editable.Attachments.Single().Sha256, StringComparison.OrdinalIgnoreCase),
                             "physical original hash survives browser save and moves");
@@ -214,7 +231,7 @@ public static class CloudConsoleTests
                         }
                         var topic = await processor.PublishAsync(attempt, action == "hold-for-comparison"
                             ? new("Retained comparison copy.", null, PreparationDisposition.Review, DuplicateTargetIds: [archive.Id])
-                            : new("Saved preparation.", title, PreparationDisposition.Inbox, PublicHeadline: true), deadline.Token);
+                            : new("Saved preparation.", title, PreparationDisposition.Inbox), deadline.Token);
                         if (action == "hold-for-comparison") comparisonHold = topic;
                         Require(topic.Location.Folder == (title is null ? SystemFolder.AiProcessing : SystemFolder.Inbox), "only the titled completion reaches Inbox");
                     }

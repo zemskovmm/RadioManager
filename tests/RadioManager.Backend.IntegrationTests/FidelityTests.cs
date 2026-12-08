@@ -149,8 +149,7 @@ static class FidelityTests
                     ? PreparationDiagnosticCode.RecoveredReviewedTitle : PreparationDiagnosticCode.RecoveredSourceClaim), "closed fidelity and recovery reasons: " + verdict);
             Check(!diagnostics.Any(d => d.Description.Contains("controlled reviewer", StringComparison.OrdinalIgnoreCase)),
                 "display descriptions never include the reviewer reason");
-            var titleDecision = await (await workspace.ReadAsync()).GetAsync<ReportHeadline>(ReportHeadline.Key(saved.Id));
-            Check(titleDecision is { IncludeTitle: false } && titleDecision.Matches(saved), "the private title stays excluded from listener copy: " + verdict);
+            Check(!(await workspace.ReadAsync()).Keys("report-headline:").Any(), "fidelity recovery does not classify titles: " + verdict);
         }
         pass("aggregate summary rejection preserves an independently supported title only with exact candidate and source evidence");
 

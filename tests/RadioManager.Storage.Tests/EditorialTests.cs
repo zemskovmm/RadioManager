@@ -7,12 +7,6 @@ using RadioManager.Storage;
 // Exercise the real Storage clients against the runner-owned emulator.
 public static class EditorialTests
 {
-    internal static async Task<bool> NeedsListenerTitles(INewsReportService reports, Guid episode, string expected)
-    {
-        try { await reports.GenerateAsync(episode); }
-        catch (ReportTitlesNeededException diagnostic) { return diagnostic.Message == "No report generated. No public headline is recorded for " + expected + ". A title shown in the console may be private or may have no record that it can be shared."; }
-        return false;
-    }
 
     public static async Task RunAsync(AzureWorkspace workspace, Action<bool, string> check)
     {
@@ -241,52 +235,39 @@ public static class EditorialTests
         var listed = await episodes.ListAsync();
         check(listed.Where(x => !x.IsCurrent).Select(x => x.Id).SequenceEqual(listed.Where(x => !x.IsCurrent).OrderByDescending(x => x.BroadcastDate).ThenBy(x => x.Id.ToString("D"), StringComparer.Ordinal).Select(x => x.Id)), "historical navigation sorts date descending, undated last and UUID ascending");
         await CheckOriginal("original bytes survive episode changes, races and large commits");
-        // A prepared private fallback can survive headline punctuation, body edits, or a later rename.
-        const string offAir = "Call the producer on 555 0142 before air";
-        const string callback = offAir + ", @radio_test.";
-        var address = SubmissionAddressing.Capture(callback, [new(callback.IndexOf(','), ", @radio_test".Length)]);
-        var routed = (await topics.CreateAsync(new(callback, null, "", "Telegram", "telegram:313:100"))).Topic;
-        var privateTitle = address.WithoutAddress(callback);
-        var processor = new CloudProcessingService(workspace);
-        var attempt = (await processor.TryClaimAsync(routed.Id, TimeSpan.FromMinutes(2)))!;
-        routed = await processor.PublishAsync(attempt, new("Unconfirmed submitted note: “" + offAir + "”. Supporting details could not be verified.", privateTitle, PreparationDisposition.Inbox));
-        var target = airedSecond.HistoricalEpisode;
-        routed = await composition.MoveToEpisodeAsync(routed.Id, routed.Revision, target);
-        check(privateTitle == offAir + "." && await NeedsListenerTitles(reports, target.Id, "story 1 (in episode order)"),
-            "the original private fallback blocks the whole report without offering its text");
-        var privateBody = privateTitle.Replace("555 0142", "555.0142") + "\nThe briefing starts on Friday.";
-        routed = await topics.SaveAsync(routed.Id, new(routed.Revision, callback, offAir, privateBody));
-        check(await NeedsListenerTitles(reports, target.Id, "story 1 (in episode order)"), "correcting private title punctuation and repeating it in a saved body does not make it public");
-        routed = await topics.SaveAsync(routed.Id, new(routed.Revision, callback, null, privateBody));
-        check(await NeedsListenerTitles(reports, target.Id, "story 1 (in episode order)"), "clearing a private title does not release its saved body as a substitute");
-        routed = await topics.SaveAsync(routed.Id, new(routed.Revision, callback, "Briefing starts Friday", privateBody));
-        check(await NeedsListenerTitles(reports, target.Id, "story 1 (in episode order)"), "clearing and rewriting a formerly private title does not create public provenance");
-
-        using var photo = new MemoryStream([1, 2, 3]);
-        var broadcast = (await topics.CreateAsync(new("photo", null, "", "Telegram", "telegram:313:101", [new("local.png", "image/png", AttachmentKind.OriginalImage, photo)]))).Topic;
-        broadcast = await topics.SaveAsync(broadcast.Id, new(broadcast.Revision, "photo", "Verified ferry timetable", "A saved summary."));
-        await composition.MoveToEpisodeAsync(broadcast.Id, broadcast.Revision, (await episodes.GetAsync(target.Id))!);
-        var legacy = (await topics.CreateAsync(new("Old producer note", "Unclassified old title", "Old summary", "Controlled source"))).Topic;
-        await workspace.MutateAsync((tx, _) => { tx.Delete("report-headline:" + legacy.Id.ToString("D")); return Task.FromResult(true); });
-        await composition.MoveToEpisodeAsync(legacy.Id, legacy.Revision, (await episodes.GetAsync(target.Id))!);
-        var untitled = (await topics.CreateAsync(new("Producer only", null, "An untitled saved summary.", "Controlled source"))).Topic;
-        await composition.MoveToEpisodeAsync(untitled.Id, untitled.Revision, (await episodes.GetAsync(target.Id))!);
-        var beforeFailedReport = await workspace.ReadAsync();
-        check(await NeedsListenerTitles(reports, target.Id, "stories 1, 3, 4 (in episode order)"), "one non-disclosing diagnostic lists every private, unclassified or missing title in saved order");
-        check((await workspace.ReadAsync()).Generation == beforeFailedReport.Generation && (await topics.GetAsync(routed.Id))!.FinalContent == privateBody,
-            "an incomplete follow-up commits nothing and leaves the saved private material untouched");
-        var programme = await composition.GetEpisodeAsync(target.Id);
-        var publicStory = programme.Topics.Single(t => t.Id == broadcast.Id);
-        publicStory = await composition.RemoveToInboxAsync(publicStory.Id, publicStory.Revision, programme.Episode.Revision);
-        check(await NeedsListenerTitles(reports, target.Id, "any of the 3 stories in this episode"), "when every story lacks a shareable headline, explain it once without enumerating the entire episode");
-        await composition.MoveToEpisodeAsync(publicStory.Id, publicStory.Revision, (await episodes.GetAsync(target.Id))!);
-        foreach (var id in new[] { routed.Id, legacy.Id, untitled.Id })
-        {
-            var member = (await topics.GetAsync(id))!;
-            await composition.MoveToFolderAsync(id, member.Revision, SystemFolder.RawInput, (await episodes.GetAsync(target.Id))!.Revision);
-        }
-        check(await reports.GenerateAsync(target.Id) == "• Verified ferry timetable", "independently edited Telegram media title prints without copying the saved body or local attachment");
+        await HistoricalReportRecovery(workspace, airedSecond.HistoricalEpisode.Id, check);
         await InboxOrderInterleaving(workspace, check);
+    }
+
+    private static async Task HistoricalReportRecovery(AzureWorkspace workspace, Guid episode, Action<bool, string> check)
+    {
+        string?[] titles = ["Ferry timetable", null, "Opening hours", "", " \t"];
+        var stories = titles.Select((title, i) => new Topic(Guid.NewGuid(), "Producer only", title, "Programme notes", "Fixture sender", null, 1, new(null, episode, i), [])).ToArray();
+        await workspace.MutateAsync((tx, _) =>
+        {
+            foreach (var story in stories) CloudRecords.SetTopic(tx, story);
+            // Predecessor-shaped records: one negative decision and one decision for an old title.
+            foreach (var i in new[] { 0, 2 })
+            {
+                var hash = SHA256.HashData(Encoding.UTF8.GetBytes(i == 0 ? stories[i].Title! : "Previous name"));
+                tx.Set($"report-headline:{stories[i].Id:D}", new { TopicId = stories[i].Id, TitleHash = Convert.ToHexString(hash), IncludeTitle = i == 2 });
+            }
+            return Task.FromResult(true);
+        });
+        var reports = new CloudNewsReportService(workspace);
+        var generation = (await workspace.ReadAsync()).Generation;
+        var diagnostic = await Try(() => reports.GenerateAsync(episode));
+        check(diagnostic is ReportTitlesNeededException && diagnostic.Message == "No report generated. Save a title for stories 2, 4, 5 (in episode order).",
+            "null, empty and whitespace titles suppress the entire list and disclose only their programme positions");
+        check((await workspace.ReadAsync()).Generation == generation, "failed generation commits nothing");
+        var topics = new CloudTopicService(workspace);
+        foreach (var i in new[] { 1, 3, 4 })
+        {
+            var story = stories[i];
+            await topics.SaveAsync(story.Id, new(story.Revision, story.OriginalContent, $"Bulletin {i + 1}", story.FinalContent));
+        }
+        check(await reports.GenerateAsync(episode) == "• Ferry timetable\n• Bulletin 2\n• Opening hours\n• Bulletin 4\n• Bulletin 5",
+            "saving the missing titles restores the whole ordered report regardless of legacy decisions");
     }
 
     private static async Task RegenerateInProcessing(AzureWorkspace workspace, CloudTopicService topics, Action<bool, string> check)

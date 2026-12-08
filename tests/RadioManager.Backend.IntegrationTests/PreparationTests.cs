@@ -120,8 +120,7 @@ static class PreparationTests
                 ? PreparationDiagnosticCode.UnsupportedArticle : PreparationDiagnosticCode.EvidenceMismatch)
                 && diagnostics.Single(d => d.Step == PreparationStep.TitleRecovery).Code == (validTitleEvidence
                     ? PreparationDiagnosticCode.RecoveredReviewedTitle : PreparationDiagnosticCode.RecoveredPublisherTitle), "publisher fallback reasons are distinct");
-            var titleDecision = await (await workspace.ReadAsync()).GetAsync<ReportHeadline>(ReportHeadline.Key(saved.Id));
-            Check(titleDecision is { IncludeTitle: true } && titleDecision.Matches(saved), "publisher-supported recovery keeps listener-report provenance");
+            Check(!(await workspace.ReadAsync()).Keys("report-headline:").Any(), "publisher-supported recovery does not classify titles");
         }
         pass("publisher rejection preserves supported exact title and publisher fallback; invalid publisher title evidence uses the publisher's own qualified headline");
 

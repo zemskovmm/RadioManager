@@ -35,9 +35,7 @@ public sealed class TextPreparationService : IDisposable
     private const string SubmittedNote = "Unconfirmed submitted note:";
     private const string NoReadableSource = "Unconfirmed lead retained; supporting source content was unavailable.";
     private const string SubmissionOnly = "Unconfirmed lead:";
-    // Historical records use these same labels. Neither the text nor its fallback headline is public evidence.
-    internal static bool IsSubmissionOnly(string text) => text.Contains(SubmittedNote, StringComparison.OrdinalIgnoreCase)
-        || text.Contains(NoReadableSource, StringComparison.OrdinalIgnoreCase) || text.Contains(SubmissionOnly, StringComparison.OrdinalIgnoreCase);
+
     private const string InvestigationContract = "bounded-lead-summary-v4:submitted-article-first:publisher-excerpt-fallback:3-public-pages:two-sentences:required-references:conservative-fallback-duplicates";
     public TextPreparationService(ITopicService topics, IProcessingService processing, IHybridSearchService search, WebSourceService web,
         PreparationModelOptions model, TextPreparationOptions? options = null, HttpClient? modelTransport = null, ImagePreparationOptions? imageCapability = null, HttpClient? imageTransport = null, VoicePreparationOptions? voiceCapability = null, HttpClient? voiceTransport = null, INewsResearch? research = null)
@@ -89,7 +87,7 @@ public sealed class TextPreparationService : IDisposable
             if (!state.Fallback && state.UseProviderSummary)
                 markdown = ResearchReferences.SummaryHeading + markdown;
             if (!state.Fallback && state.ResearchMaterialUsed) markdown += ResearchReferences.Footer(state.ResearchReferences);
-            var published = await processing.PublishAsync(attempt, new(markdown, state.Title, state.Disposition, state.PublicHeadline, state.DuplicateTargetIds), operation.Token);
+            var published = await processing.PublishAsync(attempt, new(markdown, state.Title, state.Disposition, state.DuplicateTargetIds), operation.Token);
             return new(published, null, false);
         }
         catch (OperationCanceledException) when (ownershipFailure is not null) { ExceptionDispatchInfo.Capture(ownershipFailure).Throw(); throw; }
@@ -417,10 +415,7 @@ public sealed class TextPreparationService : IDisposable
                     throw new InvalidPreparationException(PreparationDiagnosticCode.EvidenceMismatch, "submitted article support");
             }, ct,
             evidence.Length == 0 ? null : raw => PreparationAgents.Parse<PublisherReview>(raw).Resolve(prose, generatedTitle, evidence));
-        // A submission (including a transcription) is never public corroboration.
-        // Even a well-formed approving assessment must cite actual acquired public text.
-        s.PublicHeadline = s.ReviewedTitle is { } reviewed && (FromPage(reviewed) ||
-            s.UseProviderSummary && reviewed.Evidence.Any(e => e.SourceId == "web-search"));
+
         if (!s.UseProviderSummary && !review.Article.All(FromPage))
             s.Article = new(SubmissionOnly + " " + s.Article.Markdown);
         SourceFidelity.Summary(s.Article.Markdown, s.UseProviderSummary);
@@ -503,14 +498,14 @@ public sealed class TextPreparationService : IDisposable
     {
         s.Fallback = true;
         s.UseProviderSummary = false;
-        s.PublicHeadline = false;
+
         var reviewed = s.ReviewedTitle;
         if ((s.Articles.FirstOrDefault(a => reviewed?.Evidence.Any(e => e.SourceId == a.Url) == true) ?? s.Articles.FirstOrDefault()) is { } page)
         {
             var (title, markdown) = page.ForPublication();
             var humanTitle = s.Topic!.Title;
             s.Title = humanTitle ?? reviewed?.Text ?? title;
-            s.PublicHeadline = humanTitle is null && (reviewed is null ? title is not null : reviewed.Evidence.All(e => e.SourceId == page.Url));
+
             s.Article = new(markdown);
             var evidence = s.Articles.SelectMany(a => a.Evidence).ToArray();
             s.Facts = new(title ?? page.Paragraphs[0], evidence.Select(e => e.Quote).ToArray(), s.Links, [], evidence);
@@ -565,7 +560,7 @@ public sealed class TextPreparationService : IDisposable
         internal NewsArticle? Article;
         internal PreparationDisposition Disposition = PreparationDisposition.Inbox;
         internal Guid[] DuplicateTargetIds = [];
-        internal bool Ready, Fallback, FetchIncomplete, ResearchMaterialUsed, UseProviderSummary, PublicHeadline;
+        internal bool Ready, Fallback, FetchIncomplete, ResearchMaterialUsed, UseProviderSummary;
         internal ExceptionDispatchInfo? Failure;
     }
     private sealed class InterventionException(ProcessingError error) : Exception { internal ProcessingError Error = error; }

@@ -123,9 +123,7 @@ public sealed partial class CloudProcessingService(AzureWorkspace workspace) : I
                 tx.Delete(PrepareSignalKey(topic.Id));
                 return held; // No completion or delivery signal for a hold.
             }
-            var headline = string.IsNullOrWhiteSpace(topic.Title) ? ReportHeadline.For(topic.Id, title,
-                result.PublicHeadline && !TextPreparationService.IsSubmissionOnly(result.FinalContent)) : null;
-            return await CompleteAsync(tx, attempt, draft, work, filing, headline, token);
+            return await CompleteAsync(tx, attempt, draft, work, filing, token);
         }, ct);
     }
 
@@ -139,14 +137,12 @@ public sealed partial class CloudProcessingService(AzureWorkspace workspace) : I
             PreparationFiling.RequireHold(topic, expectedRevision, work is { Stage: ProcessingStage.NeedsTitle, AttemptId: null, LeaseUntilUtc: null, RetryAtUtc: null });
             var retained = await tx.GetAsync<IntermediateRecord>(IntermediateKey(id, PreparationStep.TitleRecovery), token);
             var (attempt, filing) = PreparationFiling.Resume(topic, retained?.AttemptId, retained?.DependencyHash, retained?.ResultJson);
-            var previous = await tx.GetAsync<ReportHeadline>(ReportHeadline.Key(id), token);
-            var headline = ReportHeadline.FromEdit(topic, new(expectedRevision, topic.OriginalContent, title, topic.FinalContent), previous);
-            return await CompleteAsync(tx, attempt, topic with { Title = title }, work!, filing, headline, token);
+            return await CompleteAsync(tx, attempt, topic with { Title = title }, work!, filing, token);
         }, ct);
     }
 
     private static async Task<Topic> CompleteAsync(WorkspaceTransaction tx, ProcessingAttempt attempt, Topic draft, ProcessingDiagnostics work,
-        PreparationFiling filing, ReportHeadline? headline, CancellationToken ct)
+        PreparationFiling filing, CancellationToken ct)
     {
         var targets = await CloudDuplicateLinks.ExistingAsync(tx, filing.TargetIds, ct);
         var folder = filing.Folder(targets.Length);
@@ -157,7 +153,7 @@ public sealed partial class CloudProcessingService(AzureWorkspace workspace) : I
         tx.Set(CloudRecords.ProcessingKey(draft.Id), work with { AttemptId = null, LeaseUntilUtc = null, RetryAtUtc = null,
             Stage = ProcessingStage.Completed, UpdatedAtUtc = tx.UtcNow });
         tx.Delete(PrepareSignalKey(draft.Id));
-        headline?.Save(tx);
+
         await BindReadyAsync(tx, CaptureCompletion(tx, attempt, published, tx.UtcNow), ct);
         return published;
     }

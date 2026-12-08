@@ -12,10 +12,7 @@ public sealed class CloudNewsReportService(AzureWorkspace workspace) : INewsRepo
         var episode = await CloudCompositionService.ReadEpisodeAsync(snapshot, episodeId, ct);
         if (!episode.Episode.Aired) throw new EpisodeNotAiredException();
         if (episode.Topics.Count == 0) return null;
-        var headlines = new Dictionary<Guid, ReportHeadline>();
-        foreach (var t in episode.Topics)
-            if (await snapshot.GetAsync<ReportHeadline>(ReportHeadline.Key(t.Id), ct) is { } saved) headlines.Add(t.Id, saved);
-        return ListenerFollowUp.Format(episode.Topics, headlines);
+        return ListenerFollowUp.Format(episode.Topics);
     }
 
     public async Task<NewsReportWording> GetWordingAsync(CancellationToken ct = default)

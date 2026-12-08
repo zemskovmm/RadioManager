@@ -92,10 +92,7 @@ static class HeadlineTests
             Check(saved.Title == subject && saved.OriginalContent == submitted
                 && saved.FinalContent.StartsWith("Unconfirmed submitted note:"), "Review title is just the news; the body retains its caveat");
             SourceFidelity.Summary(saved.FinalContent);
-            var decision = await (await workspace.ReadAsync()).GetAsync<ReportHeadline>(ReportHeadline.Key(saved.Id));
-            Check(decision is { IncludeTitle: false } && decision.Matches(saved), "the saved fallback title has private provenance");
-            try { ListenerFollowUp.Format([saved], new Dictionary<Guid, ReportHeadline> { [saved.Id] = decision! }); throw new Exception("A private fallback entered listener copy"); }
-            catch (ReportTitlesNeededException ex) { Check(ex.Message == "No report generated. No public headline is recorded for story 1 (in episode order). A title shown in the console may be private or may have no record that it can be shared.", "identify the affected story without disclosing the fallback headline or the submitted excerpt"); }
+            Check(ListenerFollowUp.Format([saved]) == "• " + subject, "use the saved title without appending the caveat or submission addressing");
         }
         pass("ready lead: Review title is the news headline alone");
         await Exercise("Alderwick opens library", opening, true, toReview: true);
@@ -207,13 +204,9 @@ static class HeadlineTests
                     : expected is not null ? PreparationDiagnosticCode.RecoveredSourceClaim
                     : submission is "Processing" or "AI Processing" or "@radio_test\n#transport\nAttachment: timetable.pdf"
                         ? PreparationDiagnosticCode.NoTitleEvidence : PreparationDiagnosticCode.NoSafeTitle), "distinct closed stage and recovery reason");
-            if (expected == standalone)
-            {
-                var decision = await (await workspace.ReadAsync()).GetAsync<ReportHeadline>(ReportHeadline.Key(saved.Id));
-                Check(decision is { IncludeTitle: false } && decision.Matches(saved), "long-note recovery does not approve the title for listener copy");
-            }
+            Check(!(await workspace.ReadAsync()).Keys("report-headline:").Any(), "submission recovery does not classify titles");
         }
-        pass("bounded headline fallback recovers the 25-unit heading of a 651-unit Russian lead privately, keeps intact qualified claims and holds ambiguous or evidence-free notes with distinct reasons");
+        pass("bounded headline fallback recovers the 25-unit heading of a 651-unit Russian lead, keeps intact qualified claims and holds ambiguous or evidence-free notes with distinct reasons");
 
         // One written submission, not a heading-only fixture and a separate image-only fixture.
         const string filename = "diagram.png";

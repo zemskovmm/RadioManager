@@ -166,10 +166,10 @@ public static class CloudProcessingTests
         await workspace.MutateAsync((tx, _) => { tx.Delete($"preparation-stage:{oldHold.Id:D}:TitleRecovery"); return Task.FromResult(true); });
         var oldFiled = await processing.ResolveTitleAsync(oldHold.Id, oldHold.Revision, "Internal presenter title");
         var legacyHead = await workspace.ReadAsync();
-        var privateDecision = await legacyHead.GetAsync<HeadlineDecision>($"report-headline:{oldHold.Id:D}");
-        check(oldFiled.Location.Folder == SystemFolder.Review && oldFiled.FinalContent == privateBody && privateDecision is { IncludeTitle: false } &&
+        check(oldFiled.Location.Folder == SystemFolder.Review && oldFiled.FinalContent == privateBody && oldFiled.Title == "Internal presenter title" &&
+            !legacyHead.Keys().Contains($"report-headline:{oldHold.Id:D}") &&
             (await composition.GetDuplicateTargetsAsync(oldHold.Id)).Count == 0 && await legacyHead.GetAsync<CloudCompletionRecord>(CloudRecords.CompletionKey(oldOwner.AttemptId)) is null,
-            "cloud processing: preexisting hold without a filing uses Review, never invents historical ownership or releases a private title");
+            "cloud processing: preexisting hold without a filing uses Review, retaining the supplied title without classification or invented ownership");
         var original = await New("Human title", [attachment]);
         var claims = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => new CloudProcessingService(workspace).TryClaimAsync(original.Id, lease)));
         check(claims.Count(x => x is not null) == 1, "cloud processing: exclusive cross-instance claim");
@@ -405,8 +405,6 @@ public static class CloudProcessingTests
             throw new InvalidOperationException("Expected " + typeof(T).Name);
         }
     }
-
-    private sealed record HeadlineDecision(bool IncludeTitle);
 
     private sealed class DelayCommit : DelegatingHandler
     {

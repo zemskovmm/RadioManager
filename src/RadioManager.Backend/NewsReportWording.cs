@@ -24,17 +24,13 @@ public sealed record NewsReportWording(string Opening, string Closing, long Revi
 
 internal static class ListenerFollowUp
 {
-    internal static string Format(IReadOnlyList<Topic> topics, IReadOnlyDictionary<Guid, ReportHeadline> headlines)
+    internal static string Format(IReadOnlyList<Topic> topics)
     {
         var needsTitle = new List<int>();
         for (var i = 0; i < topics.Count; i++)
-        {
-            var topic = topics[i];
-            // Nonempty legacy (or rewritten formerly private) titles don't establish public provenance.
-            if (headlines.GetValueOrDefault(topic.Id) is not { IncludeTitle: true } headline || !headline.Matches(topic))
+            if (string.IsNullOrWhiteSpace(topics[i].Title))
                 needsTitle.Add(i + 1);
-        }
-        if (needsTitle.Count != 0) throw new ReportTitlesNeededException(needsTitle, topics.Count);
+        if (needsTitle.Count != 0) throw new ReportTitlesNeededException(needsTitle);
 
         return string.Join('\n', topics.Select(topic =>
         {
@@ -48,12 +44,7 @@ internal static class ListenerFollowUp
 public sealed class EpisodeNotAiredException() : InvalidOperationException("This episode is not marked aired.");
 public sealed class ReportTitlesNeededException : InvalidOperationException
 {
-    internal ReportTitlesNeededException(IReadOnlyList<int> positions, int storyCount) : base(
-        $"No report generated. No public headline is recorded for {AffectedStories(positions, storyCount)}. " +
-        "A title shown in the console may be private or may have no record that it can be shared.") { }
-
-    private static string AffectedStories(IReadOnlyList<int> positions, int storyCount) =>
-        positions.Count == storyCount && storyCount > 1 ? $"any of the {storyCount} stories in this episode"
-        : $"{(positions.Count == 1 ? "story" : "stories")} {string.Join(", ", positions)} (in episode order)";
+    internal ReportTitlesNeededException(IReadOnlyList<int> positions) : base(
+        $"No report generated. Save a title for {(positions.Count == 1 ? "story" : "stories")} {string.Join(", ", positions)} (in episode order).") { }
 }
 public sealed class NewsReportWordingConflictException() : Exception("Report wording changed elsewhere. Reload before saving.");

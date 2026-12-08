@@ -19,6 +19,33 @@ public static class CloudBackupTests
         AzureWorkspace NewWorkspace() => AzureWorkspace.FromConnectionString(connection, "b" + Guid.NewGuid().ToString("N")[..24], "radiomanagertests");
         async Task<AzureWorkspace> Empty()
         { var target = NewWorkspace(); await target.InitializeAsync(); return target; }
+        var reportSource = await Empty();
+        var reportTopics = new CloudTopicService(reportSource);
+        var episodes = new CloudEpisodeService(reportSource);
+        var story = (await reportTopics.CreateAsync(new("Producer note", "First title", "Off-air notes", "fixture"))).Topic;
+        story = await reportTopics.SaveAsync(story.Id, new(story.Revision, story.OriginalContent, "Saved title", story.FinalContent));
+        await new CloudCompositionService(reportSource).AppendToCurrentAsync(story.Id, story.Revision, await episodes.GetCurrentAsync());
+        var aired = await episodes.AirCurrentAsync(await episodes.GetCurrentAsync());
+        var key = $"report-headline:{story.Id:D}";
+        var titleHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("Saved title")));
+        foreach (var legacy in new[] { false, true })
+        {
+            if (legacy)
+                await reportSource.MutateAsync((tx, _) =>
+                {
+                    tx.Set(key, new { TopicId = story.Id, TitleHash = titleHash, IncludeTitle = false });
+                    return Task.FromResult(true);
+                });
+            await using var archive = WorkspaceArchive.PrivateTemporaryFile();
+            await CloudBackup.ExportAsync(reportSource, archive); archive.Position = 0;
+            var target = await Empty(); await CloudBackup.RestoreAsync(target, archive);
+            var reportSnapshot = await target.ReadAsync();
+            check(reportSnapshot.Keys("report-headline:").SequenceEqual(legacy ? new[] { key } : Array.Empty<string>()),
+                "restore preserves title classification inventory (legacy=" + legacy + ")");
+            check(await new CloudNewsReportService(target).GenerateAsync(aired.HistoricalEpisode.Id) == "• Saved title" &&
+                (await target.ReadAsync()).Generation == reportSnapshot.Generation,
+                "restored saved title generates without repair or legacy approval (legacy=" + legacy + ")");
+        }
         var id = Guid.NewGuid(); var attachmentId = Guid.NewGuid(); var episode = Guid.NewGuid(); var historical = Guid.NewGuid(); var attempt = Guid.NewGuid();
         var bytes = new byte[1024 * 1024 + 17]; new Random(31337).NextBytes(bytes);
         var hash = Convert.ToHexString(SHA256.HashData(bytes));

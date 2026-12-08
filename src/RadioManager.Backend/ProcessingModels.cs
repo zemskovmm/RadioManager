@@ -8,11 +8,9 @@ internal enum Regeneration { None, TextOnly, TextAndTitle }
 public sealed record ProcessingAttempt(Guid TopicId, Guid AttemptId);
 public sealed record ProcessingDiagnostics(Guid TopicId, Guid? AttemptId, long AttemptNumber, DateTime? LeaseUntilUtc,
     DateTime? RetryAtUtc, long FailureCount, ProcessingStage Stage, ProcessingError? Error, DateTime UpdatedAtUtc);
-public sealed record PreparationResult(string FinalContent, string? GeneratedTitle, PreparationDisposition Disposition, bool PublicHeadline = false,
+public sealed record PreparationResult(string FinalContent, string? GeneratedTitle, PreparationDisposition Disposition,
     IReadOnlyList<Guid>? DuplicateTargetIds = null)
 {
-    public void Deconstruct(out string finalContent, out string? generatedTitle, out PreparationDisposition disposition, out bool publicHeadline)
-        => (finalContent, generatedTitle, disposition, publicHeadline) = (FinalContent, GeneratedTitle, Disposition, PublicHeadline);
 
     internal string? ResolveTitle(string? savedTitle) => !string.IsNullOrWhiteSpace(savedTitle) ? savedTitle
         : !string.IsNullOrWhiteSpace(GeneratedTitle) ? GeneratedTitle : null;

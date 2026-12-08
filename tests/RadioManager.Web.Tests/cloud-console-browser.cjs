@@ -265,16 +265,39 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     check(await page.getByText('Virtual empty episode', {exact: true}).count() === 1 && (await ids()).length === 0, 'airing immediately rolls to virtual empty successor');
     await page.getByRole('button', {name: 'Generate report for aired episode', exact: true}).click();
     const report = page.getByLabel('Report text', {exact: true}); await report.waitFor();
-    const recap = await report.inputValue();
-    check(recap === '• Other presenter title — https://news.example.org/report\n• Cloud running order item' &&
-      await page.getByRole('button', {name: /Use reviewed/}).count() === 0, 'one click generates only the just-aired listener headlines and public source link in order');
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'], {origin: f.origin});
+    async function checkCopy(expected) {
+      await report.waitFor();
+      check(await report.inputValue() === expected, 'preview has the exact saved programme');
+      await page.getByRole('button', {name: 'Copy report', exact: true}).click();
+      await page.getByText('Report copied.', {exact: true}).waitFor();
+      check(await page.evaluate(() => navigator.clipboard.readText()) === expected,
+        'clipboard contains only ordered title bullets and article links, without summary, notes, sender or Settings wording');
+    }
+    await checkCopy('• Other presenter title — https://news.example.org/report\n• Cloud running order item');
     await page.screenshot({path: path.join(f.evidence, 'episode-news-report.png'), fullPage: true});
     await page.getByRole('button', {name: 'Close report', exact: true}).click();
-    await page.getByRole('button', {name: /01 Nov 2026/}).click();
-    await page.getByRole('button', {name: 'Generate news report', exact: true}).click();
-    await page.getByRole('status').filter({hasText: 'No public headline is recorded for story 1 (in episode order).'}).waitFor();
-    check(await report.count() === 0 && await page.getByRole('button', {name: /Use reviewed|Copy report/}).count() === 0, 'a private historical title never becomes listener copy or a per-story review prompt');
-    passed.push('Private historical material stays outside the listener follow-up');
+    const generate = page.getByRole('button', {name: 'Generate news report', exact: true});
+    for (const [date, edition] of [[/02 Nov 2026/, 'Harbour'], [/03 Nov 2026/, 'Valley']]) {
+      await page.getByRole('button', {name: date}).click();
+      const firstStory = page.locator('.topic-card').filter({hasText: `${edition} bulletin 1`});
+      await firstStory.waitFor();
+      const bullets = Array.from({length: 7}, (_, i) => `• ${edition} bulletin ${i + 1}` +
+        (i % 2 === 1 ? ` — https://news.example.org/${edition.toLowerCase()}/${i + 1}` : ''));
+      await generate.click(); await checkCopy(bullets.join('\n'));
+      await page.getByRole('button', {name: 'Close report', exact: true}).click();
+      if (edition === 'Valley') {
+        await firstStory.click();
+        await page.waitForFunction(() => document.querySelector('#topic-title')?.value === 'Valley bulletin 1');
+        await page.locator('#topic-title').fill('Revised Valley timetable');
+        await page.getByRole('button', {name: 'Save', exact: true}).click();
+        await page.getByText('Saved. Manual edits do not start processing.', {exact: true}).waitFor();
+        bullets[0] = '• Revised Valley timetable';
+        await generate.click(); await checkCopy(bullets.join('\n'));
+        await page.getByRole('button', {name: 'Close report', exact: true}).click();
+      }
+    }
+    passed.push('Both seven-story archives copy their own ordered titles and links; regenerating reflects the saved rename');
     await page.getByRole('button', {name: /12 Nov 2026/}).click();
     await page.waitForFunction(id => document.querySelector(`.topic-card[data-topic-id="${id}"]`) !== null && document.querySelector('.feed')?.getAttribute('aria-busy') === 'false', f.topic);
     check((await ids()).join(',') === [f.topic, f.running].join(',') && await page.getByLabel('Episode aired').isChecked(), 'aired historical identity preserves running order');
