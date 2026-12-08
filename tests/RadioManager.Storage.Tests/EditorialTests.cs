@@ -4,7 +4,7 @@ using RadioManager.Backend;
 using RadioManager.Storage;
 
 // The caller must supply an initialized, isolated real Storage/Azurite workspace.
-// No SQL connection, in-memory provider or fabricated Storage responses are used.
+// Exercise the real Storage clients against the runner-owned emulator.
 public static class EditorialTests
 {
     internal static async Task<bool> NeedsListenerTitles(INewsReportService reports, Guid episode, string expected)

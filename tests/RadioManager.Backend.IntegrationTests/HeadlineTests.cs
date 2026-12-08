@@ -1,17 +1,17 @@
 using System.Text.Json;
-using MySqlConnector;
+using RadioManager.Storage;
 using RadioManager.Backend;
 
 static class HeadlineTests
 {
-    internal static async Task Run(string cs, string root, Action<string> pass)
+    internal static async Task Run(AzureWorkspace workspace, Action<string> pass)
     {
         const string original = "The fictional town of Alderwick opened a library on Tuesday. The council said it cost 2 million dollars. Officials say it may serve 5,000 residents, but that estimate is not confirmed.";
         const string opening = "The fictional town of Alderwick opened a library on Tuesday.";
         const string cost = "The council said it cost 2 million dollars.";
         const string estimate = "Officials say it may serve 5,000 residents, but that estimate is not confirmed.";
-        var topics = new TopicService(cs, new ManagedAttachmentStore(root));
-        var processing = new ProcessingService(cs);
+        var topics = new CloudTopicService(workspace);
+        var processing = new CloudProcessingService(workspace);
         foreach (var (title, selected) in new[] {
             ("Alderwick opens library", opening),
             ("Alderwick opens library", original),
@@ -40,7 +40,7 @@ static class HeadlineTests
         // Reproduce the actual private candidate. Passing mechanical checks does not
         // approve its meaning: a separate reviewer may still reject its cost framing.
         await Exercise("Alderwick Opens New Library at $2 Million Cost", original, false, semanticDisagreement: true);
-        pass("source-bound headline MySQL: equivalent currency/attribution and short paragraph-supported title pass; quantity/scale/national specificity guards and independent semantic certainty/attribution/purpose/reversal rejection retained");
+        pass("source-bound headline Storage: equivalent currency/attribution and short paragraph-supported title pass; quantity/scale/national specificity guards and independent semantic certainty/attribution/purpose/reversal rejection retained");
 
         foreach (var corruption in new[] { "missing", "unknown", "duplicate", "null", "fabricated", "legacy", "wrongtype", "other-source" })
             await Exercise("Alderwick opens library", opening, false, corruption: corruption);
@@ -60,21 +60,21 @@ static class HeadlineTests
         Check(HeadlineClaims.Create(sources).SequenceEqual(table), "deterministic identities");
         var repeated = HeadlineClaims.Create([new("a", opening + "\n\n" + opening), new("b", opening)]);
         Check(repeated.Select(c => c.ClaimId).Distinct().Count() == repeated.Length, "source and position distinguish repeated prose");
-        pass("headline wire rejects malformed/fabricated/cross-source selections through production parser and MySQL; deterministic exact spans validate identity, bounds and correspondence");
+        pass("headline wire rejects malformed/fabricated/cross-source selections through production parser and Storage; deterministic exact spans validate identity, bounds and correspondence");
 
-        var correction = (await topics.CreateAsync(new(LivePreparationSmoke.CorrectionOriginal, "Bridge opening", "", "controlled correction smoke"))).Topic;
+        var correction = (await topics.CreateAsync(new(CorrectionFixture.CorrectionOriginal, "Bridge opening", "", "controlled correction smoke"))).Topic;
         var attempt = (await processing.TryClaimAsync(correction.Id, TimeSpan.FromSeconds(30)))!;
-        using (var handler = LivePreparationSmoke.CorrectionModel())
+        using (var handler = CorrectionFixture.CorrectionModel())
         using (var http = new HttpClient(handler))
         {
-            var result = await PreparationTests.Service(cs, root, http).PrepareAsync(attempt);
+            var result = await PreparationTests.Service(workspace, http).PrepareAsync(attempt);
             var persisted = (await topics.GetAsync(correction.Id))!;
-            Check(result.PublishedTopic is not null && LivePreparationSmoke.HasExpectedCorrection(persisted.FinalContent.Replace("Unconfirmed lead: ", "", StringComparison.Ordinal))
-                && !LivePreparationSmoke.HasExpectedCorrection(LivePreparationSmoke.CorrectionOriginal)
-                && persisted.OriginalContent == LivePreparationSmoke.CorrectionOriginal && persisted.Title == "Bridge opening"
+            Check(result.PublishedTopic is not null && CorrectionFixture.HasExpectedCorrection(persisted.FinalContent.Replace("Unconfirmed lead: ", "", StringComparison.Ordinal))
+                && !CorrectionFixture.HasExpectedCorrection(CorrectionFixture.CorrectionOriginal)
+                && persisted.OriginalContent == CorrectionFixture.CorrectionOriginal && persisted.Title == "Bridge opening"
                 && !handler.Calls.ContainsKey("Headline") && handler.Calls["Fidelity"] == 1, "actual correction smoke requires expected clean prose, retains original and human title");
         }
-        pass("controlled correction smoke article actually fixes councel/say/open; unchanged erroneous input fails expected-wording assertion; MySQL originals and human title exact");
+        pass("controlled correction smoke article actually fixes councel/say/open; unchanged erroneous input fails expected-wording assertion; Storage originals and human title exact");
 
         const string subject = "Riverside bridge may reopen on Friday.";
         const string submitted = "/add_news@radio_test " + subject + "\n@radio_test";
@@ -82,7 +82,7 @@ static class HeadlineTests
         var lead = (await topics.CreateAsync(new(submitted, null, "", "fixture"))).Topic;
         using (var handler = new ControlledModel { Relationship = "Uncertain", Override = (step, _) => step == "Extraction" ? "{}" : null })
         using (var http = new HttpClient(handler))
-        using (var preparer = PreparationTests.Service(cs, root, http))
+        using (var preparer = PreparationTests.Service(workspace, http))
         {
             var outcome = await preparer.PrepareAsync((await processing.TryClaimAsync(lead.Id, TimeSpan.FromSeconds(30)))!);
             var saved = (await topics.GetAsync(lead.Id))!;
@@ -92,9 +92,7 @@ static class HeadlineTests
             Check(saved.Title == subject && saved.OriginalContent == submitted
                 && saved.FinalContent.StartsWith("Unconfirmed submitted note:"), "Review title is just the news; the body retains its caveat");
             SourceFidelity.Summary(saved.FinalContent);
-            await using var connection = new MySqlConnection(cs); await connection.OpenAsync();
-            await using var tx = await connection.BeginTransactionAsync();
-            var decision = await ReportHeadline.ReadAsync(connection, tx, saved.Id, default);
+            var decision = await (await workspace.ReadAsync()).GetAsync<ReportHeadline>(ReportHeadline.Key(saved.Id));
             Check(decision is { IncludeTitle: false } && decision.Matches(saved), "the saved fallback title has private provenance");
             try { ListenerFollowUp.Format([saved], new Dictionary<Guid, ReportHeadline> { [saved.Id] = decision! }); throw new Exception("A private fallback entered listener copy"); }
             catch (ReportTitlesNeededException ex) { Check(ex.Message == "No report generated. No public headline is recorded for story 1 (in episode order). A title shown in the console may be private or may have no record that it can be shared.", "identify the affected story without disclosing the fallback headline or the submitted excerpt"); }
@@ -191,7 +189,7 @@ static class HeadlineTests
             var item = (await topics.CreateAsync(new(submission, null, "", "fixture"))).Topic;
             using var handler = new ControlledModel { Override = (step, _) => step == "Extraction" ? "{}" : null };
             using var http = new HttpClient(handler);
-            using var preparer = PreparationTests.Service(cs, root, http);
+            using var preparer = PreparationTests.Service(workspace, http);
             var claim = (await processing.TryClaimAsync(item.Id, TimeSpan.FromSeconds(30)))!;
             var result = await preparer.PrepareAsync(claim);
             var saved = (await topics.GetAsync(item.Id))!;
@@ -211,9 +209,7 @@ static class HeadlineTests
                         ? PreparationDiagnosticCode.NoTitleEvidence : PreparationDiagnosticCode.NoSafeTitle), "distinct closed stage and recovery reason");
             if (expected == standalone)
             {
-                await using var connection = new MySqlConnection(cs); await connection.OpenAsync();
-                await using var tx = await connection.BeginTransactionAsync();
-                var decision = await ReportHeadline.ReadAsync(connection, tx, saved.Id, default);
+                var decision = await (await workspace.ReadAsync()).GetAsync<ReportHeadline>(ReportHeadline.Key(saved.Id));
                 Check(decision is { IncludeTitle: false } && decision.Matches(saved), "long-note recovery does not approve the title for listener copy");
             }
         }
@@ -236,7 +232,7 @@ static class HeadlineTests
             var research = new ControlledResearch("pictures-not-sources", NewsResearchStatus.Unavailable, []);
             using var model = new ControlledModel { Override = (step, _) => step == "Extraction" ? "{}" : null };
             using var http = new HttpClient(model);
-            using var preparer = new TextPreparationService(topics, processing, new TextSearchService(cs), new WebSourceService(),
+            using var preparer = new TextPreparationService(topics, processing, new CloudSearchService(workspace), new WebSourceService(),
                 PreparationTests.Model, modelTransport: http, research: research);
             await preparer.PrepareAsync(attemptWithText);
             var saved = (await topics.GetAsync(item.Id))!;
@@ -271,7 +267,7 @@ static class HeadlineTests
                 Headline = [review.Headline[0] with { Evidence = [new("submission", qualifiedClaim)] }] });
         } })
         using (var http = new HttpClient(model))
-        using (var preparer = PreparationTests.Service(cs, root, http))
+        using (var preparer = PreparationTests.Service(workspace, http))
         {
             await preparer.PrepareAsync((await processing.TryClaimAsync(ferry.Id, TimeSpan.FromSeconds(30)))!);
             var saved = (await topics.GetAsync(ferry.Id))!;
@@ -283,28 +279,6 @@ static class HeadlineTests
         }
         pass("unreviewed substantive context is never cut to fit; the same long ferry note files with an independently supported headline despite article rejection");
 
-        const string bot = "@radio_test";
-        var tagged = bot + " " + noteWithVideoCheck;
-        foreach (var ambiguous in new[] { false, true })
-        {
-            var origin = new TopicService.TelegramOrigin(123, 123, ambiguous ? 2 : 1, 123, "controlled sender") {
-                Addressing = SubmissionAddressing.Capture(tagged, [new(0, bot.Length)]) with { HasAmbiguousAddress = ambiguous }
-            };
-            var item = (await topics.CreateAsync(new(tagged, null, "", "fixture", origin.SourceUniqueId), origin, recordAcceptance: true)).Topic;
-            var claim = (await processing.TryClaimAsync(item.Id, TimeSpan.FromSeconds(30)))!;
-            using var model = new ControlledModel { Override = (step, _) => step == "Extraction" ? "{}" : null };
-            using var http = new HttpClient(model);
-            using var preparer = PreparationTests.Service(cs, root, http);
-            await preparer.PrepareAsync(claim);
-            var saved = (await topics.GetAsync(item.Id))!;
-            Check(saved.OriginalContent == tagged && saved.Title == (ambiguous ? null : standalone)
-                && saved.Location.Folder == (ambiguous ? SystemFolder.AiProcessing : SystemFolder.Inbox)
-                && (await processing.GetLatestPreparationDiagnosticsAsync(item.Id)).Single(d => d.Step == PreparationStep.TitleRecovery).Code == (ambiguous
-                    ? PreparationDiagnosticCode.UnsafeSubmissionAddress : PreparationDiagnosticCode.RecoveredSourceHeading),
-                "the leading receiving bot mention uses retained Telegram addressing; ambiguity never becomes a guessed headline");
-        }
-        pass("bound Telegram addressing recovers the standalone heading without mutating the original and reports a distinct reason for ambiguous routing");
-
         var detailed = (await topics.CreateAsync(new("Diagnostic envelope fixture", null, "", "fixture"))).Topic;
         var detailedAttempt = (await processing.TryClaimAsync(detailed.Id, TimeSpan.FromSeconds(30)))!;
         var stages = Enum.GetValues<PreparationStep>();
@@ -315,9 +289,8 @@ static class HeadlineTests
         Check(all.Select(d => d.Step).Order().SequenceEqual(stages) && all.SequenceEqual(await processing.GetLatestPreparationDiagnosticsAsync(detailed.Id))
             && all.Single(d => d.Step == PreparationStep.TitleRecovery).Code == PreparationDiagnosticCode.NoSafeTitle,
             "both read paths include the ninth stage with every previous stage present");
-        pass("both MySQL diagnostic read paths include all nine closed stages, including TitleRecovery");
+        pass("both Storage diagnostic read paths include all nine closed stages, including TitleRecovery");
 
-        await PreparationTests.AcquiredHeadlines(cs, root, pass);
 
         async Task Exercise(string title, string selection, bool accepted, bool semanticDisagreement = false, string? corruption = null, bool toReview = false)
         {
@@ -353,7 +326,7 @@ static class HeadlineTests
                         : "Independent controlled alignment retains the event and all qualifiers relevant to the selected complete sentence.")] });
             } };
             using var http = new HttpClient(handler);
-            var result = await PreparationTests.Service(cs, root, http).PrepareAsync(attempt);
+            var result = await PreparationTests.Service(workspace, http).PrepareAsync(attempt);
             var saved = (await topics.GetAsync(topic.Id))!;
             Check(saved.OriginalContent == original && (accepted
                 ? result.PublishedTopic is not null && saved.Title == title && saved.Location.Folder == (toReview ? SystemFolder.Review : SystemFolder.Inbox) && handler.Calls["Fidelity"] == 1
@@ -363,11 +336,8 @@ static class HeadlineTests
             if (semanticDisagreement) Check(handler.Calls["Fidelity"] == 1, "independent review reached");
             if (!accepted)
             {
-                await using var sql = new MySqlConnection(cs); await sql.OpenAsync();
-                await using var cmd = new MySqlCommand("SELECT COUNT(*) FROM PreparationStages WHERE TopicId=@id AND Stage=@step", sql);
-                cmd.Parameters.AddWithValue("@id", topic.Id.ToString());
-                cmd.Parameters.AddWithValue("@step", semanticDisagreement ? "Fidelity" : "Headline");
-                Check(Convert.ToInt32(await cmd.ExecuteScalarAsync()) == 0, "invalid stage never reusable");
+                var stage = semanticDisagreement ? "Fidelity" : "Headline";
+                Check(!(await workspace.ReadAsync()).Keys($"preparation-stage:{topic.Id:D}:{stage}").Any(), "invalid stage never reusable");
             }
         }
     }

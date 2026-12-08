@@ -105,7 +105,7 @@ public sealed class CloudVectorIndex
                 {
                     var token = deadline.Token;
                     await embedding.ValidateIdentityAsync(token).WaitAsync(token);
-                    var values = await embedding.EmbedDocumentAsync(w.Text!, token).WaitAsync(token); VectorHttp.ValidateVector(values, options.Dimensions);
+                    var values = await embedding.EmbedDocumentAsync(w.Text!, token).WaitAsync(token); VectorValidation.ValidateVector(values, options.Dimensions);
                     await embedding.ValidateIdentityAsync(token).WaitAsync(token);
                     staged.Add(new(w, new(w.Material.Key, w.Material.SourceHash, identity, state.Generation, w.Chunk, w.ChunkCount, VectorOptions.Hash(w.Text!), values)));
                     projectedCount++;

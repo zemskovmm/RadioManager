@@ -31,17 +31,9 @@ internal static class WebHostSetup
         // The explicit ACA branch below owns raw-header validation and middleware ordering.
         builder.Configuration["FORWARDEDHEADERS_ENABLED"] = "false";
         var seed = new TeamAccess(settings.Emails,
-            PrivateSettings.ReadTelegramSeed(builder.Configuration["RADIOMANAGER_TELEGRAM_USERS"], optional: !settings.AzureStorage));
-        if (settings.AzureStorage)
-        {
-            CloudHosting.AddServices(builder, protection);
-            builder.Services.AddSingleton<ITeamAccessStore>(sp => new CloudTeamAccessStore(sp.GetRequiredService<AzureWorkspace>(), seed));
-        }
-        else
-        {
-            protection.PersistKeysToFileSystem(new DirectoryInfo(settings.LocalStorage!.Keys));
-            builder.Services.AddSingleton<ITeamAccessStore>(_ => new SqlTeamAccessStore(settings.LocalStorage.Connection, seed));
-        }
+            PrivateSettings.ReadTelegramSeed(builder.Configuration["RADIOMANAGER_TELEGRAM_USERS"], optional: false));
+        CloudHosting.AddServices(builder, protection);
+        builder.Services.AddSingleton<ITeamAccessStore>(sp => new CloudTeamAccessStore(sp.GetRequiredService<AzureWorkspace>(), seed));
         builder.Services.AddScoped<TeamAuthentication>();
         builder.Services.AddScoped<IAuthorizationHandler, TeamApprovalHandler>();
         builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
@@ -88,26 +80,6 @@ internal static class WebHostSetup
         builder.Services.AddCascadingAuthenticationState();
         builder.Services.AddScoped<AuthenticationStateProvider, CircuitAuthentication>();
         builder.Services.AddRazorComponents().AddInteractiveServerComponents(o => o.DetailedErrors = false);
-        if (settings.LocalStorage is { } local)
-        {
-            var store = new ManagedAttachmentStore(local.Attachments);
-            builder.Services.AddSingleton(store);
-            // Keep concrete local registrations for existing callers/tests; the UI and endpoints
-            // consume the same instances through contracts in both storage modes.
-            builder.Services.AddScoped(_ => new TopicService(local.Connection, store));
-            builder.Services.AddScoped<ITopicService>(sp => sp.GetRequiredService<TopicService>());
-            builder.Services.AddScoped(_ => new EpisodeService(local.Connection));
-            builder.Services.AddScoped<IEpisodeService>(sp => sp.GetRequiredService<EpisodeService>());
-            builder.Services.AddScoped(_ => new CompositionService(local.Connection));
-            builder.Services.AddScoped<ICompositionService>(sp => sp.GetRequiredService<CompositionService>());
-            builder.Services.AddScoped<INewsReportService>(_ => new SqlNewsReportService(local.Connection));
-            builder.Services.AddScoped(_ => new ProcessingService(local.Connection));
-            builder.Services.AddScoped<IProcessingService>(sp => sp.GetRequiredService<ProcessingService>());
-            var vectorServices = VectorServices.OptionalFromEnvironment();
-            if (vectorServices is not null) builder.Services.AddSingleton(vectorServices);
-            builder.Services.AddScoped(_ => vectorServices?.Retrieval(local.Connection) ?? new HybridSearchService(local.Connection));
-            builder.Services.AddScoped<IHybridSearchService>(sp => sp.GetRequiredService<HybridSearchService>());
-        }
         builder.Services.AddHostedService<StorageReadiness>();
         var app = builder.Build();
         if (settings.AzureContainerApps) CloudHosting.UseIngress(app);
@@ -135,7 +107,7 @@ internal static class WebHostSetup
         }).RequireAuthorization(ApprovedPolicy);
         app.MapGet("/auth/signed-out", () => Results.Content("Signed out. <a href='/auth/sign-in'>Sign in with Google</a>", "text/html")).AllowAnonymous();
         TeamAccessEndpoints.Map(app);
-        if (settings.AzureStorage) CloudHosting.MapWebhook(app);
+        CloudHosting.MapWebhook(app);
         app.MapGet("/topics/{topicId:guid}/attachments/{attachmentId:guid}", async (Guid topicId, Guid attachmentId, bool? download, ITopicService topics, HttpContext context) =>
         {
             var topic = await topics.GetAsync(topicId, context.RequestAborted);

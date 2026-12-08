@@ -1,6 +1,5 @@
 using System.Security.Cryptography;
 using System.Text;
-using MySqlConnector;
 using RadioManager.Storage;
 
 namespace RadioManager.Backend;
@@ -35,22 +34,4 @@ internal sealed record ReportHeadline(Guid TopicId, string TitleHash, bool Inclu
 
     internal void Save(WorkspaceTransaction tx) => tx.Set(Key(TopicId), this);
 
-    internal static async Task<ReportHeadline?> ReadAsync(MySqlConnection c, MySqlTransaction tx, Guid id, CancellationToken ct)
-    {
-        await using var cmd = new MySqlCommand("SELECT TitleHash,IncludeTitle FROM ReportHeadlines WHERE TopicId=@id", c, tx);
-        cmd.Parameters.AddWithValue("id", id.ToString());
-        await using var row = await cmd.ExecuteReaderAsync(ct);
-        return await row.ReadAsync(ct) ? new(id, row.GetString(0), row.GetBoolean(1)) : null;
-    }
-
-    internal async Task SaveAsync(MySqlConnection c, MySqlTransaction tx, CancellationToken ct)
-    {
-        await using var cmd = new MySqlCommand("""
-            INSERT INTO ReportHeadlines (TopicId,TitleHash,IncludeTitle) VALUES (@id,@hash,@include)
-            ON DUPLICATE KEY UPDATE TitleHash=@hash, IncludeTitle=@include
-            """, c, tx);
-        cmd.Parameters.AddWithValue("id", TopicId.ToString()); cmd.Parameters.AddWithValue("hash", TitleHash);
-        cmd.Parameters.AddWithValue("include", IncludeTitle);
-        await cmd.ExecuteNonQueryAsync(ct);
-    }
 }

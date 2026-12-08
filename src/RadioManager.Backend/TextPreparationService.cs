@@ -21,7 +21,7 @@ public sealed record PreparationRunOptions
 }
 public sealed record TextPreparationOutcome(Topic? PublishedTopic, ProcessingError? Error, bool InterventionRequired);
 
-// Owns one explicitly supplied attempt. The private Quartz worker discovers and claims work.
+// Owns one explicitly supplied attempt. The durable Storage worker discovers and claims work.
 public sealed class TextPreparationService : IDisposable
 {
     private readonly ITopicService topics;
@@ -39,9 +39,6 @@ public sealed class TextPreparationService : IDisposable
     internal static bool IsSubmissionOnly(string text) => text.Contains(SubmittedNote, StringComparison.OrdinalIgnoreCase)
         || text.Contains(NoReadableSource, StringComparison.OrdinalIgnoreCase) || text.Contains(SubmissionOnly, StringComparison.OrdinalIgnoreCase);
     private const string InvestigationContract = "bounded-lead-summary-v4:submitted-article-first:publisher-excerpt-fallback:3-public-pages:two-sentences:required-references:conservative-fallback-duplicates";
-    public TextPreparationService(ITopicService topics, IProcessingService processing, TextSearchService search, WebSourceService web,
-        PreparationModelOptions model, TextPreparationOptions? options = null, HttpClient? modelTransport = null, ImagePreparationOptions? imageCapability = null, HttpClient? imageTransport = null, VoicePreparationOptions? voiceCapability = null, HttpClient? voiceTransport = null, INewsResearch? research = null)
-        : this(topics, processing, search.TextualRetrieval(), web, model, options, modelTransport, imageCapability, imageTransport, voiceCapability, voiceTransport, research) { }
     public TextPreparationService(ITopicService topics, IProcessingService processing, IHybridSearchService search, WebSourceService web,
         PreparationModelOptions model, TextPreparationOptions? options = null, HttpClient? modelTransport = null, ImagePreparationOptions? imageCapability = null, HttpClient? imageTransport = null, VoicePreparationOptions? voiceCapability = null, HttpClient? voiceTransport = null, INewsResearch? research = null)
     {

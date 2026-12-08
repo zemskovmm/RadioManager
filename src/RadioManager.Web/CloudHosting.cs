@@ -21,8 +21,8 @@ internal static class CloudHosting
         services.AddSingleton(_ => AzureWorkspace.FromEnvironment());
         services.AddSingleton<BlobClient>(_ => KeyBlobFromEnvironment());
         protection.PersistKeysToAzureBlobStorage(sp => sp.GetRequiredService<BlobClient>());
-        // Azure Storage encryption-at-rest and private container RBAC protect the ring, as with the
-        // local private key files. The keys container is preprovisioned, never created by the runtime.
+        // Azure Storage encryption-at-rest and private container RBAC protect the ring.
+        // The keys container is preprovisioned, never created by the runtime.
         services.AddScoped<ITopicService>(sp => new CloudTopicService(sp.GetRequiredService<AzureWorkspace>()));
         services.AddScoped<IEpisodeService>(sp => new CloudEpisodeService(sp.GetRequiredService<AzureWorkspace>()));
         services.AddScoped<ICompositionService>(sp => new CloudCompositionService(sp.GetRequiredService<AzureWorkspace>()));

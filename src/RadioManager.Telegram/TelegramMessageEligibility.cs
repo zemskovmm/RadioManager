@@ -8,7 +8,7 @@ namespace RadioManager.Telegram;
 public static class TelegramMessageEligibility
 {
     // Telegram entity offsets/lengths and .NET strings both use UTF-16 code units.
-    // This is the existing TelegramIntake gate: it does not authorize a sender or handle callbacks.
+    // Shared admission gate: it does not authorize a sender or handle callbacks.
     public static bool IgnoreGroupMessage(JsonElement message, long botId, string username)
     {
         if (!message.TryGetProperty("chat", out var chat) || Text(chat, "type") is not ("group" or "supergroup")) return false;

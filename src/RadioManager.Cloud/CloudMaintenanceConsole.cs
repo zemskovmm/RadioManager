@@ -6,10 +6,8 @@ using Azure;
 using Azure.Identity;
 using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
-using MySqlConnector;
 using RadioManager.Backend;
 using RadioManager.Storage;
-using RadioManager.Telegram;
 
 namespace RadioManager.Cloud;
 
@@ -32,8 +30,6 @@ public sealed record CloudBackupPublication(string ArchiveBlob, string PrivateKe
 
 /// <summary>
 /// Finite operator commands; secrets and paths are environment-only, never command arguments.
-/// migrate-mysql --quiesced: RADIOMANAGER_MIGRATION_MYSQL, _ATTACHMENTS and _ARCHIVE (full prefixes).
-/// Writes a new private archive and sibling .report.json; exit 3 means unresolved mappings, NOT permission to activate.
 /// restore --quiesced --activate: RADIOMANAGER_RESTORE_ARCHIVE plus the normal managed-identity workspace settings.
 /// Requires an already initialized, unserved, empty destination; never merges, provisions or starts services.
 /// backup: normal workspace settings, AZURE_CLIENT_ID matching RADIOMANAGER_RECOVERY_CLIENT_ID and distinct from
@@ -41,12 +37,12 @@ public sealed record CloudBackupPublication(string ArchiveBlob, string PrivateKe
 /// /backups in a DIFFERENT Azure account; RADIOMANAGER_KEY_RING_URI must identify /keys/&lt;blob&gt; in the source account.
 /// Uploads immutable .zip and separate secret .keys, then a verified .receipt.json completion marker.
 /// All commands accept RADIOMANAGER_MAINTENANCE_TIMEOUT_SECONDS (30..86400, default 3600).
-/// For migration/restore, quiescence is an operator attestation: stop source/destination writers and settle ambiguous sends/leases
+/// For restore, quiescence is an operator attestation: stop source/destination writers and settle ambiguous sends/leases
 /// independently. This executable never contacts Telegram, controls services, restores keys or switches authority.
 /// </summary>
 public static class CloudMaintenanceConsole
 {
-    public static bool IsCommand(string command) => command is "migrate-mysql" or "backup" or "restore";
+    public static bool IsCommand(string command) => command is "backup" or "restore";
 
     public static async Task<int> RunAsync(string[] args, Func<AzureWorkspace> workspaceFactory,
         CancellationToken ct = default, CloudMaintenanceClients? clients = null)
@@ -63,7 +59,6 @@ public static class CloudMaintenanceConsole
             deadline.Token.ThrowIfCancellationRequested();
             return args[0] switch
             {
-                "migrate-mysql" => await MigrateAsync(clients.ReadEnvironment, deadline.Token),
                 "backup" => await BackupAsync(workspaceFactory, clients, deadline.Token),
                 _ => await RestoreAsync(workspaceFactory, clients.ReadEnvironment, deadline.Token)
             };
@@ -78,32 +73,9 @@ public static class CloudMaintenanceConsole
     private static bool ValidArguments(string[] args) => args.Length > 0 && args[0] switch
     {
         "backup" => args.Length == 1,
-        "migrate-mysql" => args.Length == 2 && args[1] == "--quiesced",
         "restore" => args.Length == 3 && args[1] == "--quiesced" && args[2] == "--activate",
         _ => false
     };
-
-    private static async Task<int> MigrateAsync(Func<string, string?> read, CancellationToken ct)
-    {
-        var connection = Required(read, "RADIOMANAGER_MIGRATION_MYSQL");
-        if (string.IsNullOrEmpty(new MySqlConnectionStringBuilder(connection).Database)) throw new ArgumentException("CloudConfigurationInvalid");
-        var originals = Required(read, "RADIOMANAGER_MIGRATION_ATTACHMENTS");
-        PrivateDirectory(originals);
-        var output = Required(read, "RADIOMANAGER_MIGRATION_ARCHIVE");
-        NewPrivatePath(output); NewPrivatePath(output + ".report.json");
-        // Exactly the existing consistent read-only snapshot, byte verifier and schema-specific Telegram converter.
-        await using var plan = await CloudMigration.PrepareAsync(connection, originals, new CloudTelegramMigration(), ct);
-        await WritePrivateAsync(output + ".report.json", stream => JsonSerializer.SerializeAsync(stream, plan.Report, cancellationToken: ct), ct);
-        await WritePrivateAsync(output, stream => plan.WriteStagingArchiveAsync(stream, ct), ct);
-        await using (var input = OpenPrivate(output))
-        await using (var package = await WorkspaceArchive.OpenAsync(input, ct))
-        {
-            if (plan.Report.CutoverAllowed) await CloudBackup.ValidateAsync(package, ct);
-        }
-        Console.WriteLine(FormattableString.Invariant($"CloudMigrationPrepared records={plan.Report.RuntimeRecords} archivedRows={plan.Report.ArchivedRows} attachments={plan.Report.Attachments} gaps={plan.Report.Gaps.Count}"));
-        if (!plan.Report.CutoverAllowed) { Console.Error.WriteLine("CloudMigrationBlocked"); return 3; }
-        return 0;
-    }
 
     private static async Task<int> RestoreAsync(Func<AzureWorkspace> workspaceFactory, Func<string, string?> read, CancellationToken ct)
     {
@@ -187,11 +159,6 @@ public static class CloudMaintenanceConsole
         if (!OperatingSystem.IsWindows() && (File.GetUnixFileMode(path) & (UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute |
             UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute)) != 0) throw new ArgumentException("CloudConfigurationInvalid");
     }
-    private static void NewPrivatePath(string path)
-    {
-        if (!Path.IsPathFullyQualified(path) || File.Exists(path) || Directory.Exists(path)) throw new ArgumentException("CloudConfigurationInvalid");
-        PrivateDirectory(Path.GetDirectoryName(path)!);
-    }
     private static FileStream OpenPrivate(string path)
     {
         if (!Path.IsPathFullyQualified(path) || !File.Exists(path)) throw new ArgumentException("CloudConfigurationInvalid");
@@ -201,12 +168,5 @@ public static class CloudMaintenanceConsole
         var result = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, FileOptions.Asynchronous);
         if (result.Length > WorkspaceArchive.MaximumArchiveBytes) { result.Dispose(); throw new InvalidDataException("ArchiveBoundExceeded"); }
         return result;
-    }
-    private static async Task WritePrivateAsync(string path, Func<Stream, Task> write, CancellationToken ct)
-    {
-        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None, Options = FileOptions.Asynchronous };
-        if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-        await using var output = new FileStream(path, options);
-        await write(output); await output.FlushAsync(ct); output.Flush(flushToDisk: true);
     }
 }

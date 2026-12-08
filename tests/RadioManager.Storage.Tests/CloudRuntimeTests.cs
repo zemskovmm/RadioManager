@@ -7,7 +7,6 @@ using RadioManager.Backend;
 using RadioManager.Cloud;
 using RadioManager.Storage;
 using RadioManager.Telegram;
-using RadioManager.Worker;
 
 public static class CloudRuntimeTests
 {

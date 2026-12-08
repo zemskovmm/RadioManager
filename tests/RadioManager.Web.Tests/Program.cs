@@ -1,4 +1,6 @@
+using Azure.Storage.Blobs;
 using Microsoft.Extensions.Configuration;
+using RadioManager.Storage;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -13,18 +15,27 @@ using Microsoft.Extensions.Hosting;
 using RadioManager.Backend;
 using RadioManager.Web;
 
-if (args.Contains("--console")) { await ConsoleTests.Run(); return; }
-if (args.Contains("--cloud")) { await CloudHostTests.RunAsync(); return; }
-if (args.Contains("--cloud-console")) { await CloudConsoleTests.RunAsync(); return; }
+if (args is ["--cloud-console"]) { await CloudConsoleTests.RunAsync(); return; }
+if (args is ["--cloud"]) { await CloudHostTests.RunAsync(); }
+else if (args is not ([] or ["--secured-host"])) throw new ArgumentException("Use --secured-host, --cloud or --cloud-console.");
 
-var root = Path.Combine(Path.GetTempPath(), "radiomanager-web-" + Guid.NewGuid().ToString("N"));
-Directory.CreateDirectory(root);
+// This suite starts its own direct-TLS host independently of the ingress and browser fixtures.
+var connection = Environment.GetEnvironmentVariable("RADIOMANAGER_TEST_STORAGE")
+    ?? throw new InvalidOperationException("Run secured-host checks through the isolated Storage fixture.");
+var name = "auth-" + Guid.NewGuid().ToString("N")[..20];
+var workspace = AzureWorkspace.FromConnectionString(connection, name, "radiomanagertests");
+await workspace.InitializeAsync();
+var keys = new BlobContainerClient(connection, "keys");
+await keys.CreateIfNotExistsAsync();
+var keyBlob = keys.GetBlobClient(name + ".xml");
 var config = new Dictionary<string, string?>
 {
     ["Google__ClientId"] = "simulated-client", ["Google__ClientSecret"] = "simulated-secret",
-    ["Google__ApprovedEmails__0"] = "team@example.test", ["RadioManager__MySql"] = "Server=localhost;Database=not-used;User ID=test",
-    ["RadioManager__Attachments"] = root, ["RadioManager__DataProtectionKeys"] = root,
-    ["RadioManager__PublicOrigin"] = "https://localhost", ["RADIOMANAGER_TELEGRAM_USERS"] = null
+    ["Google__ApprovedEmails__0"] = "team@example.test", ["RadioManager__StorageMode"] = "Azure",
+    ["RadioManager__HostingMode"] = "DirectTls", ["RadioManager__PublicOrigin"] = "https://localhost",
+    ["RADIOMANAGER_TELEGRAM_BOT_ID"] = "12345", ["RADIOMANAGER_TELEGRAM_USERNAME"] = "radio_test_bot",
+    ["RADIOMANAGER_TELEGRAM_USERS"] = "{\"42\":\"presenter\"}", ["RADIOMANAGER_TELEGRAM_WEBHOOK_SECRET"] = "controlled_webhook_secret",
+    ["RADIOMANAGER_EMBEDDING_ENABLED"] = "false"
 };
 var saved = config.Keys.ToDictionary(k => k, Environment.GetEnvironmentVariable);
 foreach (var pair in config) Environment.SetEnvironmentVariable(pair.Key, pair.Value);
@@ -34,7 +45,7 @@ try
 {
     // Missing/invalid required config fails before a listener or authentication is available.
     var valid = new Microsoft.Extensions.Configuration.ConfigurationBuilder().AddInMemoryCollection(config.ToDictionary(p => p.Key.Replace("__", ":"), p => p.Value)).Build();
-    foreach (var key in new[] { "Google:ClientId", "Google:ClientSecret", "Google:ApprovedEmails:0", "RadioManager:MySql", "RadioManager:Attachments", "RadioManager:DataProtectionKeys", "RadioManager:PublicOrigin" })
+    foreach (var key in new[] { "Google:ClientId", "Google:ClientSecret", "Google:ApprovedEmails:0", "RadioManager:PublicOrigin" })
     {
         var old = valid[key]; valid[key] = "";
         try { PrivateSettings.Read(valid); throw new Exception("missing config accepted: " + key); }
@@ -47,14 +58,13 @@ try
         try { PrivateSettings.Read(valid); throw new Exception("unsafe origin accepted"); } catch (InvalidOperationException) { assertions++; }
     }
     valid["RadioManager:PublicOrigin"] = "https://localhost";
-    Check(PrivateSettings.ReadTelegramSeed(null, optional: true).Count == 0, "web-only local mode permits a missing Telegram seed");
     foreach (var malformed in new[] { null, "{}", "[]", "{\"42\":\"bad name\"}", "{\"42\":\"one\",\"42\":\"two\"}" })
     {
         try { PrivateSettings.ReadTelegramSeed(malformed, optional: false); throw new Exception("invalid cloud Telegram seed accepted"); }
         catch (InvalidOperationException) { assertions++; }
     }
     var teamAccess = new ControlledTeamAccess();
-    await using var factory = new HostFactory(teamAccess);
+    await using var factory = new HostFactory(workspace, keyBlob, teamAccess);
     var transport = factory.Transport;
     var cookies = new CookieContainer();
     using var client = factory.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false, HandleCookies = false });
@@ -139,7 +149,7 @@ try
         "a valid cookie cannot reach a write during a store outage");
     Check((await Login(approved)).Headers.Location?.OriginalString == "/auth/denied", "verified seed member cannot sign in during a store outage");
     teamAccess.Unavailable = false;
-    await using (var restartedHost = new HostFactory(teamAccess))
+    await using (var restartedHost = new HostFactory(workspace, keyBlob, teamAccess))
     using (var restartedClient = restartedHost.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false, HandleCookies = false }))
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, "/");
@@ -169,14 +179,13 @@ try
     Check((await Login(approved, "/?tab=profile")).Headers.Location?.OriginalString == "/?tab=profile", "local callback destination retained");
     Check(transport.Calls > 0, "controlled backchannel exercised");
     Check(!typeof(WebHostSetup).Assembly.GetTypes().Any(t => t.Name.Contains("TestAuth")), "production assembly contains no test authentication");
-    Console.WriteLine($"PASS: {assertions} secured-host checks; real Google handler and cookies with controlled token/user-info HTTP transport. No Google, database or live credentials used; readiness and the access store replaced only in this fixture.");
+    Console.WriteLine($"PASS: {assertions} secured-host checks; real Google handler and cookies with controlled token/user-info HTTP transport. Real isolated Storage readiness and Blob keys; controlled access-store outage and no live identity calls.");
 }
 finally
 {
     foreach (var pair in saved) Environment.SetEnvironmentVariable(pair.Key, pair.Value);
-    Directory.Delete(root, true);
 }
-sealed class HostFactory(ITeamAccessStore? teamAccess = null) : WebApplicationFactory<WebHostMarker>
+sealed class HostFactory(AzureWorkspace workspace, BlobClient keys, ITeamAccessStore teamAccess) : WebApplicationFactory<WebHostMarker>
 {
     public GoogleTransport Transport { get; } = new();
     protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -186,12 +195,9 @@ sealed class HostFactory(ITeamAccessStore? teamAccess = null) : WebApplicationFa
         builder.ConfigureServices(services =>
         {
             // Test binary only. Production never consults an environment flag or exposes a bypass.
-            if (teamAccess is not null)
-            {
-                var readiness = services.Single(d => d.ServiceType == typeof(IHostedService) && d.ImplementationType == typeof(StorageReadiness));
-                services.Remove(readiness);
-                services.Replace(ServiceDescriptor.Singleton(teamAccess));
-            }
+            services.Replace(ServiceDescriptor.Singleton(workspace));
+            services.Replace(ServiceDescriptor.Singleton(keys));
+            services.Replace(ServiceDescriptor.Singleton(teamAccess));
             services.PostConfigure<GoogleOptions>(GoogleDefaults.AuthenticationScheme, o => o.Backchannel = new HttpClient(Transport));
         });
     }
@@ -230,6 +236,7 @@ sealed class GoogleTransport : HttpMessageHandler
     private string TokenFor(string form)
     {
         var code = QueryHelpers.ParseQuery(form)["code"].ToString();
-        return IdentitiesByCode.ContainsKey(code) ? code : "controlled-token";
+        return IdentitiesByCode.ContainsKey(code) ? code : code == "controlled-code" ? "controlled-token"
+            : throw new InvalidOperationException("Unexpected authorization code in offline OAuth test.");
     }
 }

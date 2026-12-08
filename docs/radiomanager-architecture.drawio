@@ -1,852 +1,128 @@
-<?xml version='1.0' encoding='utf-8'?>
-<mxfile host="app.diagrams.net" agent="RadioManager architecture snapshot" version="32.6.10" compressed="false">
-  <diagram id="01-deployment-physical-locations" name="01 — Deployment &amp; physical locations">
-    <mxGraphModel dx="1700" dy="1200" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1700" pageHeight="1200" math="0" shadow="0" background="#0B1120">
+<?xml version="1.0" encoding="UTF-8"?>
+<mxfile host="app.diagrams.net" compressed="false" pages="2">
+  <diagram id="hosting" name="01 — Runtime topology">
+    <mxGraphModel grid="1" page="1" pageWidth="1200" pageHeight="780" background="#FFFFFF">
       <root>
         <mxCell id="0" />
         <mxCell id="1" parent="0" />
-        <mxCell id="canvas" value="" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#0B1120;strokeColor=#0B1120;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="0" y="0" width="1700" height="1200" as="geometry" />
+        <mxCell id="title" parent="1" vertex="1" value="Radio Manager  /  Runtime topology" style="text;html=0;align=left;whiteSpace=wrap;fontFamily=Helvetica;fontSize=30;fontColor=#213F49;strokeColor=none;fillColor=none;">
+          <mxGeometry as="geometry" x="40" y="25" width="1120" height="48" />
         </mxCell>
-        <mxCell id="title" value="&lt;b&gt;RadioManager · deployment &amp; physical locations&lt;/b&gt;" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=32;spacing=16;align=left;verticalAlign=middle;rounded=0;spacing=0;fontColor=#E5EDF8;align=left;" vertex="1" parent="1">
-          <mxGeometry x="60" y="36" width="1580" height="45" as="geometry" />
+        <mxCell id="subtitle" parent="1" vertex="1" value="Azure Container Apps and Azure Storage. Lines show logical calls or notifications, not a live resource inventory." style="text;html=0;align=left;whiteSpace=wrap;fontFamily=Helvetica;fontSize=16;fontColor=#213F49;strokeColor=none;fillColor=none;">
+          <mxGeometry as="geometry" x="40" y="80" width="1120" height="40" />
         </mxCell>
-        <mxCell id="subtitle" value="Indexed runtime topology. Relationships describe source/configuration, not live traffic; detailed locations and provenance are on page 3." style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;rounded=0;spacing=0;fontColor=#A4B5CE;align=left;" vertex="1" parent="1">
-          <mxGeometry x="50" y="88" width="1600" height="30" as="geometry" />
-        </mxCell>
-        <mxCell id="state" value="&lt;b&gt;STOPPED / NOT RUNNING · 2026-11-14 11:48 UTC+01:00 (UTC+0100)&lt;/b&gt;&lt;br&gt;No RadioManager processes or :7443 / :33306 / :6333 listeners. Docker daemon unreachable; container state unknown. Azure resource readback succeeds. Nothing started." style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#2B2419;strokeColor=#F3BF69;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=16;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="50" y="125" width="1600" height="70" as="geometry" />
-        </mxCell>
-        <mxCell id="legend" value="&lt;font color=&quot;#73A7FF&quot;&gt;■&lt;/font&gt; local/source  ·  &lt;font color=&quot;#64D5AE&quot;&gt;■&lt;/font&gt; Azure resource verified  ·  &lt;font color=&quot;#BBA2FF&quot;&gt;■&lt;/font&gt; external service  ·  &lt;font color=&quot;#F3BF69&quot;&gt;┄&lt;/font&gt; optional / historical  ·  dashed blue: launches or in-process" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;rounded=0;spacing=0;fontColor=#A4B5CE;align=left;" vertex="1" parent="1">
-          <mxGeometry x="55" y="210" width="1590" height="28" as="geometry" />
-        </mxCell>
-        <mxCell id="mac" value="" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#0E1829;strokeColor=#314662;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="50" y="260" width="1080" height="580" as="geometry" />
-        </mxCell>
-        <mxCell id="mac-title" value="&lt;b&gt;MAC · /Users/Michael/Repos/RadioManager&lt;/b&gt; · configured local deployment, not active" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=19;spacing=16;align=left;verticalAlign=middle;rounded=0;spacing=0;fontColor=#E5EDF8;align=left;" vertex="1" parent="1">
-          <mxGeometry x="75" y="277" width="1040" height="30" as="geometry" />
-        </mxCell>
-        <object id="supervisor" label="&lt;b&gt;&lt;font color=&quot;#73A7FF&quot;&gt;#29&lt;/font&gt; · Private launch supervisor&lt;/b&gt;&lt;br&gt;Mac · Python · not observed" componentNumber="29" componentName="Private local launch supervisor" kind="local Python process" physicalLocation="Mac · .AI/tools/run-local-runtime.py" observedStatus="NOT OBSERVED" sourcePaths=".AI/tools/run-local-runtime.py" evidence="launcher source + ps snapshot">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#73A7FF;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;" vertex="1" parent="1">
-            <mxGeometry x="80" y="325" width="300" height="75" as="geometry" />
+        <object id="clients" label="&lt;b&gt;Presenter or Telegram&lt;/b&gt;&lt;br/&gt;Google-authenticated console or secret-protected Telegram webhook.">
+          <mxCell parent="1" vertex="1" style="rounded=1;whiteSpace=wrap;html=1;spacing=12;fontFamily=Helvetica;fontSize=17;fontColor=#213F49;fillColor=#F4F6F8;strokeColor=#8D9AA3;strokeWidth=1.5;">
+            <mxGeometry as="geometry" x="40" y="155" width="300" height="105" />
           </mxCell>
         </object>
-        <object id="apphost" label="&lt;b&gt;&lt;font color=&quot;#73A7FF&quot;&gt;#01&lt;/font&gt; · Aspire AppHost&lt;/b&gt;&lt;br&gt;Mac · Aspire dashboard disabled" componentNumber="01" componentName="Aspire AppHost" kind="local process" physicalLocation="Mac · src/RadioManager.AppHost" observedStatus="NOT OBSERVED" sourcePaths="src/RadioManager.AppHost/Program.cs" evidence="source + ps snapshot">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#73A7FF;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;" vertex="1" parent="1">
-            <mxGeometry x="440" y="325" width="300" height="75" as="geometry" />
+        <object id="web" label="&lt;b&gt;Web application&lt;/b&gt;&lt;br/&gt;Blazor console, webhook admission and shared editorial services. Scale to zero on ACA." sourcePath="src/RadioManager.Web/CloudHosting.cs" tooltip="src/RadioManager.Web/CloudHosting.cs">
+          <mxCell parent="1" vertex="1" style="rounded=1;whiteSpace=wrap;html=1;spacing=12;fontFamily=Helvetica;fontSize=17;fontColor=#213F49;fillColor=#EDF7FC;strokeColor=#5A95AF;strokeWidth=1.5;">
+            <mxGeometry as="geometry" x="445" y="155" width="300" height="105" />
           </mxCell>
         </object>
-        <object id="web" label="&lt;b&gt;&lt;font color=&quot;#73A7FF&quot;&gt;#02&lt;/font&gt; · Blazor Web / Kestrel&lt;/b&gt;&lt;br&gt;Mac · historical localhost:7443&lt;br&gt;No current HTTPS listener" componentNumber="02" componentName="Blazor Web / Kestrel" kind="local process" physicalLocation="Mac · historical https://localhost:7443" observedStatus="NO 7443 LISTENER" sourcePaths="src/RadioManager.Web/WebHostSetup.cs&#10;src/RadioManager.Web/Components/Pages/Home.razor" evidence="source + lsof snapshot; origin from existing launcher">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#73A7FF;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;" vertex="1" parent="1">
-            <mxGeometry x="80" y="470" width="300" height="105" as="geometry" />
+        <object id="primary" label="&lt;b&gt;Committed workspace&lt;/b&gt;&lt;br/&gt;Immutable Table versions; private Blob content and originals. Readers resolve a single manifest." sourcePath="src/RadioManager.Storage/AzureWorkspace.cs" tooltip="src/RadioManager.Storage/AzureWorkspace.cs">
+          <mxCell parent="1" vertex="1" style="rounded=1;whiteSpace=wrap;html=1;spacing=12;fontFamily=Helvetica;fontSize=17;fontColor=#213F49;fillColor=#F4F0FB;strokeColor=#9781AF;strokeWidth=1.5;">
+            <mxGeometry as="geometry" x="850" y="155" width="300" height="105" />
           </mxCell>
         </object>
-        <object id="telegram" label="&lt;b&gt;&lt;font color=&quot;#73A7FF&quot;&gt;#03&lt;/font&gt; · Telegram host&lt;/b&gt;&lt;br&gt;Mac · outbound long polling&lt;br&gt;contains #17 intake / routing" componentNumber="03" componentName="Telegram host" kind="local process" physicalLocation="Mac · src/RadioManager.Telegram" observedStatus="NOT OBSERVED" sourcePaths="src/RadioManager.Telegram/Program.cs" evidence="source + ps snapshot">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#73A7FF;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;" vertex="1" parent="1">
-            <mxGeometry x="440" y="470" width="300" height="105" as="geometry" />
+        <object id="reconcile" label="&lt;b&gt;Scheduled reconcile&lt;/b&gt;&lt;br/&gt;Find unfinished work in committed state and renew missing notifications." sourcePath="src/RadioManager.Cloud/CloudReconciler.cs" tooltip="src/RadioManager.Cloud/CloudReconciler.cs">
+          <mxCell parent="1" vertex="1" style="rounded=1;whiteSpace=wrap;html=1;spacing=12;fontFamily=Helvetica;fontSize=17;fontColor=#213F49;fillColor=#EFF8F3;strokeColor=#628F7D;strokeWidth=1.5;">
+            <mxGeometry as="geometry" x="40" y="410" width="300" height="105" />
           </mxCell>
         </object>
-        <object id="worker" label="&lt;b&gt;&lt;font color=&quot;#73A7FF&quot;&gt;#04&lt;/font&gt; · Preparation Worker&lt;/b&gt;&lt;br&gt;Mac · preparation process&lt;br&gt;contains #15 / #18 / #28" componentNumber="04" componentName="Preparation Worker" kind="local process" physicalLocation="Mac · src/RadioManager.Worker" observedStatus="NOT OBSERVED" sourcePaths="src/RadioManager.Worker/Program.cs" evidence="source + ps snapshot">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#73A7FF;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;" vertex="1" parent="1">
-            <mxGeometry x="800" y="470" width="300" height="105" as="geometry" />
+        <object id="queue" label="&lt;b&gt;Azure Queue Storage&lt;/b&gt;&lt;br/&gt;Work notifications wake a bounded job. A message is not the authoritative work record." sourcePath="src/RadioManager.Storage/AzureWorkQueue.cs" tooltip="src/RadioManager.Storage/AzureWorkQueue.cs">
+          <mxCell parent="1" vertex="1" style="rounded=1;whiteSpace=wrap;html=1;spacing=12;fontFamily=Helvetica;fontSize=17;fontColor=#213F49;fillColor=#FFF5EA;strokeColor=#BA8B54;strokeWidth=1.5;">
+            <mxGeometry as="geometry" x="445" y="410" width="300" height="105" />
           </mxCell>
         </object>
-        <object id="backend" label="&lt;b&gt;&lt;font color=&quot;#40C9DB&quot;&gt;#05&lt;/font&gt; · Shared backend library · NOT another service&lt;/b&gt;&lt;br&gt;In-process in #02 / #03 / #04 · domain/storage services + #16 text/hybrid archive retrieval" componentNumber="05" componentName="Shared backend / authoritative domain services" kind="in-process library" physicalLocation="Inside Web, Telegram and Worker on Mac" observedStatus="SOURCE, NOT A SERVICE" sourcePaths="src/RadioManager.Backend/TopicService.cs&#10;src/RadioManager.Backend/EpisodeService.cs&#10;src/RadioManager.Backend/CompositionService.cs&#10;src/RadioManager.Backend/ProcessingService.cs&#10;src/RadioManager.Backend/ManagedAttachmentStore.cs" evidence="source">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#40C9DB;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;dashed=1;" vertex="1" parent="1">
-            <mxGeometry x="80" y="625" width="1020" height="65" as="geometry" />
+        <object id="worker" label="&lt;b&gt;Bounded work job&lt;/b&gt;&lt;br/&gt;Claim durable attempts, prepare Topics and deliver Telegram replies under ownership checks." sourcePath="src/RadioManager.Cloud/CloudWorker.cs" tooltip="src/RadioManager.Cloud/CloudWorker.cs">
+          <mxCell parent="1" vertex="1" style="rounded=1;whiteSpace=wrap;html=1;spacing=12;fontFamily=Helvetica;fontSize=17;fontColor=#213F49;fillColor=#EFF8F3;strokeColor=#628F7D;strokeWidth=1.5;">
+            <mxGeometry as="geometry" x="850" y="410" width="300" height="105" />
           </mxCell>
         </object>
-        <object id="mysql" label="&lt;b&gt;&lt;font color=&quot;#F3BF69&quot;&gt;#06&lt;/font&gt; · MySQL 8.4 (historical)&lt;/b&gt;&lt;br&gt;Docker radiomanager-mysql-local&lt;br&gt;127.0.0.1:33306 · state unknown&lt;br&gt;Data: .local/runtime/mysql-data" componentNumber="06" componentName="MySQL 8.4 / authoritative application database" kind="local container service" physicalLocation="Historical Docker: radiomanager-mysql-local · 127.0.0.1:33306" observedStatus="DAEMON UNREACHABLE" sourcePaths="src/RadioManager.Backend/ProcessingService.cs&#10;.AI/project-metadata/local-azure-setup.md" evidence="lsof + docker error; historical container/DB mapping; data directory stat">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#F3BF69;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;" vertex="1" parent="1">
-            <mxGeometry x="80" y="735" width="300" height="90" as="geometry" />
-          </mxCell>
-        </object>
-        <object id="files" label="&lt;b&gt;&lt;font color=&quot;#40C9DB&quot;&gt;#07&lt;/font&gt; · Original attachment files&lt;/b&gt;&lt;br&gt;Mac · .local/runtime/attachments&lt;br&gt;Directory observed · mode 0700" componentNumber="07" componentName="Managed original attachment bytes" kind="local durable filesystem" physicalLocation="Mac · .local/runtime/attachments" observedStatus="DIRECTORY EXISTS · 0700" sourcePaths="src/RadioManager.Backend/ManagedAttachmentStore.cs" evidence="directory stat + source; runtime mapping historical">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#40C9DB;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;" vertex="1" parent="1">
-            <mxGeometry x="440" y="735" width="300" height="90" as="geometry" />
-          </mxCell>
-        </object>
-        <object id="keys" label="&lt;b&gt;&lt;font color=&quot;#40C9DB&quot;&gt;#08&lt;/font&gt; · Web data-protection keys&lt;/b&gt;&lt;br&gt;Mac · .local/runtime/keys&lt;br&gt;Directory observed · mode 0700" componentNumber="08" componentName="Web data-protection keys" kind="local durable filesystem" physicalLocation="Mac · .local/runtime/keys" observedStatus="DIRECTORY EXISTS · 0700" sourcePaths="src/RadioManager.Web/WebHostSetup.cs" evidence="directory stat + source; runtime mapping historical">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#40C9DB;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;" vertex="1" parent="1">
-            <mxGeometry x="800" y="735" width="300" height="90" as="geometry" />
-          </mxCell>
-        </object>
-        <object id="browser" label="&lt;b&gt;&lt;font color=&quot;#73A7FF&quot;&gt;#27&lt;/font&gt; · Presenter browser&lt;/b&gt;&lt;br&gt;Local client; not inspected" componentNumber="27" componentName="Presenter browser" kind="interactive client" physicalLocation="Local browser → historical localhost:7443 origin" observedStatus="BROWSER NOT INSPECTED" sourcePaths="src/RadioManager.Web/Components/Pages/Home.razor" evidence="source">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#73A7FF;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;" vertex="1" parent="1">
-            <mxGeometry x="80" y="875" width="300" height="65" as="geometry" />
-          </mxCell>
-        </object>
-        <object id="ops" label="&lt;b&gt;&lt;font color=&quot;#A4B5CE&quot;&gt;#30&lt;/font&gt; · Migration / coordinated offline recovery CLIs&lt;/b&gt;&lt;br&gt;Mac · on demand only · no migration/backup/restore executed" componentNumber="30" componentName="Migration / offline recovery CLIs" kind="operator-invoked tools, not resident" physicalLocation="Mac · Worker --migrate; tools/offline-recovery.py" observedStatus="NOT RUN FOR THIS DIAGRAM" sourcePaths="src/RadioManager.Backend/SchemaMigrator.cs&#10;tools/offline-recovery.py" evidence="source">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#A4B5CE;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;dashed=1;" vertex="1" parent="1">
-            <mxGeometry x="440" y="875" width="660" height="65" as="geometry" />
-          </mxCell>
-        </object>
-        <mxCell id="e1" edge="1" parent="1" source="supervisor" target="apphost" value="launches" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#73A7FF;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=1;">
-          <mxGeometry relative="1" as="geometry" />
+        <mxCell id="clients-web" source="clients" target="web" parent="1" edge="1" value="HTTPS" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;strokeColor=#526D78;strokeWidth=2;fontColor=#284652;fontSize=13;labelBackgroundColor=#FFFFFF;">
+          <mxGeometry as="geometry" relative="1" />
         </mxCell>
-        <mxCell id="e2" edge="1" parent="1" source="apphost" target="web" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#73A7FF;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=1;exitX=0.5;exitY=1;entryX=0.5;entryY=0;">
-          <mxGeometry relative="1" as="geometry">
-            <Array as="points">
-              <mxPoint x="590" y="435" />
-              <mxPoint x="230" y="435" />
-            </Array>
-          </mxGeometry>
+        <mxCell id="web-primary" source="web" target="primary" parent="1" edge="1" value="read / commit" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;strokeColor=#526D78;strokeWidth=2;fontColor=#284652;fontSize=13;labelBackgroundColor=#FFFFFF;">
+          <mxGeometry as="geometry" relative="1" />
         </mxCell>
-        <mxCell id="e3" edge="1" parent="1" source="web" target="backend" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#73A7FF;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=1;exitX=0.5;exitY=1;entryX=0.14705882352941177;entryY=0;">
-          <mxGeometry relative="1" as="geometry" />
+        <mxCell id="reconcile-queue" source="reconcile" target="queue" parent="1" edge="1" value="notify" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;strokeColor=#526D78;strokeWidth=2;fontColor=#284652;fontSize=13;labelBackgroundColor=#FFFFFF;">
+          <mxGeometry as="geometry" relative="1" />
         </mxCell>
-        <mxCell id="e4" edge="1" parent="1" source="apphost" target="telegram" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#73A7FF;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=1;exitX=0.5;exitY=1;entryX=0.5;entryY=0;">
-          <mxGeometry relative="1" as="geometry">
-            <Array as="points">
-              <mxPoint x="590" y="435" />
-              <mxPoint x="590" y="435" />
-            </Array>
-          </mxGeometry>
+        <mxCell id="queue-worker" source="queue" target="worker" parent="1" edge="1" value="wake" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;strokeColor=#526D78;strokeWidth=2;fontColor=#284652;fontSize=13;labelBackgroundColor=#FFFFFF;">
+          <mxGeometry as="geometry" relative="1" />
         </mxCell>
-        <mxCell id="e5" edge="1" parent="1" source="telegram" target="backend" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#73A7FF;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=1;exitX=0.5;exitY=1;entryX=0.5;entryY=0;">
-          <mxGeometry relative="1" as="geometry" />
+        <mxCell id="worker-primary" source="worker" target="primary" parent="1" edge="1" value="claim / commit" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;strokeColor=#526D78;strokeWidth=2;fontColor=#284652;fontSize=13;labelBackgroundColor=#FFFFFF;">
+          <mxGeometry as="geometry" relative="1" />
         </mxCell>
-        <mxCell id="e6" edge="1" parent="1" source="apphost" target="worker" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#73A7FF;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=1;exitX=0.5;exitY=1;entryX=0.5;entryY=0;">
-          <mxGeometry relative="1" as="geometry">
-            <Array as="points">
-              <mxPoint x="590" y="435" />
-              <mxPoint x="950" y="435" />
-            </Array>
-          </mxGeometry>
+        <mxCell id="local" parent="1" vertex="1" value="Local: Aspire launches the Web host with direct TLS against an initialized Azure workspace. It does not start consumers or provision Storage." style="text;html=0;align=left;whiteSpace=wrap;fontFamily=Helvetica;fontSize=17;fontColor=#213F49;strokeColor=none;fillColor=none;">
+          <mxGeometry as="geometry" x="40" y="575" width="1100" height="45" />
         </mxCell>
-        <mxCell id="e7" edge="1" parent="1" source="worker" target="backend" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#73A7FF;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=1;exitX=0.5;exitY=1;entryX=0.8529411764705882;entryY=0;">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="e8" edge="1" parent="1" source="backend" target="mysql" value="SQL" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#40C9DB;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=0;exitX=0.15;exitY=1;entryX=0.5;entryY=0;">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="e9" edge="1" parent="1" source="backend" target="files" value="original bytes" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#40C9DB;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=0;exitX=0.5;exitY=1;entryX=0.5;entryY=0;">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="e10" edge="1" parent="1" source="backend" target="keys" value="Web only" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#40C9DB;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=0;exitX=0.85;exitY=1;entryX=0.5;entryY=0;">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="e11" edge="1" parent="1" source="browser" target="web" value="HTTPS" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#40C9DB;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=0;exitX=0;exitY=0.5;entryX=0;entryY=0.5;">
-          <mxGeometry relative="1" as="geometry">
-            <Array as="points">
-              <mxPoint x="65" y="907" />
-              <mxPoint x="65" y="522" />
-            </Array>
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="e12" edge="1" parent="1" source="ops" target="mysql" value="explicit / offline" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#A4B5CE;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=1;exitX=0.5;exitY=0;entryX=0.5;entryY=1;">
-          <mxGeometry relative="1" as="geometry">
-            <Array as="points">
-              <mxPoint x="770" y="855" />
-              <mxPoint x="230" y="855" />
-            </Array>
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="ext-title" value="&lt;b&gt;EXTERNAL / MANAGED SERVICES&lt;/b&gt;" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=19;spacing=16;align=left;verticalAlign=middle;rounded=0;spacing=0;fontColor=#E5EDF8;align=left;" vertex="1" parent="1">
-          <mxGeometry x="1190" y="277" width="450" height="30" as="geometry" />
-        </mxCell>
-        <object id="google" label="&lt;b&gt;&lt;font color=&quot;#BBA2FF&quot;&gt;#10&lt;/font&gt; · Google OAuth (historical client)&lt;/b&gt;&lt;br&gt;Project radio-manager-514315&lt;br&gt;Radio Manager Local · no current readback" componentNumber="10" componentName="Google OAuth" kind="external identity service" physicalLocation="Google Cloud project radio-manager-514315" observedStatus="CLIENT HISTORICAL" sourcePaths="src/RadioManager.Web/WebHostSetup.cs&#10;.AI/project-metadata/local-azure-setup.md" evidence="source + historical metadata only">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#BBA2FF;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;" vertex="1" parent="1">
-            <mxGeometry x="1200" y="325" width="440" height="90" as="geometry" />
-          </mxCell>
-        </object>
-        <object id="botapi" label="&lt;b&gt;&lt;font color=&quot;#BBA2FF&quot;&gt;#09&lt;/font&gt; · Telegram Bot API&lt;/b&gt;&lt;br&gt;api.telegram.org · outbound HTTPS&lt;br&gt;@radiomanager_zemskovmm_bot (historical)&lt;br&gt;No Bot API request for this snapshot" componentNumber="09" componentName="Telegram Bot API + dedicated bot" kind="external SaaS" physicalLocation="Telegram · https://api.telegram.org" observedStatus="IDENTITY HISTORICAL" sourcePaths="src/RadioManager.Telegram/TelegramApi.cs&#10;.AI/project-metadata/local-azure-setup.md" evidence="source + historical metadata only">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#BBA2FF;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;" vertex="1" parent="1">
-            <mxGeometry x="1200" y="470" width="440" height="105" as="geometry" />
-          </mxCell>
-        </object>
-        <object id="foundry" label="" componentNumber="11" componentName="Azure Foundry account / project" kind="managed cloud resource" physicalLocation="Azure West Europe · rg-radiomanager-dev-weu" observedStatus="ARM READBACK VERIFIED" sourcePaths="src/RadioManager.Backend/AzureNewsResearch.cs" evidence="az resource list + account show">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#64D5AE;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-            <mxGeometry x="1180" y="625" width="480" height="215" as="geometry" />
-          </mxCell>
-        </object>
-        <mxCell id="foundry-label" value="&lt;b&gt;#11 · West Europe · rg-radiomanager-dev-weu&lt;/b&gt;&lt;br&gt;radiomanager-foundry-dev-weu / radiomanager-local" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;spacing=16;align=left;verticalAlign=middle;rounded=0;spacing=0;fontColor=#E5EDF8;align=left;" vertex="1" parent="1">
-          <mxGeometry x="1200" y="636" width="440" height="52" as="geometry" />
-        </mxCell>
-        <object id="model" label="&lt;b&gt;&lt;font color=&quot;#64D5AE&quot;&gt;#12&lt;/font&gt; · GPT-5-mini · ARM Succeeded&lt;/b&gt;&lt;br&gt;Model 2025-08-07 · GlobalStandard&lt;br&gt;Capacity 50 · NoAutoUpgrade&lt;br&gt;West Europe resource ≠ EU-bound inference" componentNumber="12" componentName="GPT-5-mini deployment" kind="managed model deployment" physicalLocation="Foundry radiomanager-foundry-dev-weu · GlobalStandard" observedStatus="ARM: SUCCEEDED" sourcePaths="src/RadioManager.Backend/PreparationAgents.cs&#10;src/RadioManager.Telegram/TelegramClassifier.cs&#10;src/RadioManager.Telegram/TelegramQueryInterpreter.cs" evidence="az deployment list; historical pilot target; source client wiring">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#64D5AE;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;" vertex="1" parent="1">
-            <mxGeometry x="1200" y="705" width="440" height="110" as="geometry" />
-          </mxCell>
-        </object>
-        <object id="bing" label="&lt;b&gt;&lt;font color=&quot;#BBA2FF&quot;&gt;#13&lt;/font&gt; · Hosted web_search / Bing&lt;/b&gt;&lt;br&gt;Microsoft-managed via Azure Responses&lt;br&gt;Not EU-only; source integration, no live call" componentNumber="13" componentName="Hosted web_search / Bing grounding" kind="external hosted tool" physicalLocation="Microsoft-managed via Azure Responses; geography not EU-bound" observedStatus="INTEGRATION IN SOURCE" sourcePaths="src/RadioManager.Backend/AzureNewsResearch.cs" evidence="source + historical documented data boundary + current resource list">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#BBA2FF;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;" vertex="1" parent="1">
-            <mxGeometry x="1200" y="885" width="440" height="85" as="geometry" />
-          </mxCell>
-        </object>
-        <object id="www" label="&lt;b&gt;&lt;font color=&quot;#BBA2FF&quot;&gt;#14&lt;/font&gt; · Public source websites&lt;/b&gt;&lt;br&gt;Internet · original submitted public URLs&lt;br&gt;Untrusted sources fetched by #28&lt;br&gt;Bing citation URLs are not crawled" componentNumber="14" componentName="Public source websites" kind="external public HTTP(S)" physicalLocation="Internet · original submitted public URLs" observedStatus="REACHED ONLY WHEN USED" sourcePaths="src/RadioManager.Backend/WebSourceService.cs" evidence="source">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#BBA2FF;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;" vertex="1" parent="1">
-            <mxGeometry x="1200" y="1035" width="440" height="95" as="geometry" />
-          </mxCell>
-        </object>
-        <mxCell id="e13" edge="1" parent="1" source="web" target="google" value="Google OAuth" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#BBA2FF;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=0;exitX=0.5;exitY=0;entryX=0;entryY=0.5;">
-          <mxGeometry relative="1" as="geometry">
-            <Array as="points">
-              <mxPoint x="230" y="450" />
-              <mxPoint x="1160" y="450" />
-              <mxPoint x="1160" y="370" />
-            </Array>
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="e14" edge="1" parent="1" source="telegram" target="botapi" value="poll / send" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#BBA2FF;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=0;exitX=0.5;exitY=1;entryX=0;entryY=0.5;">
-          <mxGeometry relative="1" as="geometry">
-            <Array as="points">
-              <mxPoint x="590" y="600" />
-              <mxPoint x="1165" y="600" />
-              <mxPoint x="1165" y="522" />
-            </Array>
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="e15" edge="1" parent="1" source="backend" target="model" value="HTTPS" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#40C9DB;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=0;exitX=1;exitY=0.5;entryX=0;entryY=0.5;">
-          <mxGeometry relative="1" as="geometry">
-            <Array as="points">
-              <mxPoint x="1150" y="657" />
-              <mxPoint x="1150" y="760" />
-            </Array>
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="e16" edge="1" parent="1" source="model" target="bing" value="Responses tool" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#BBA2FF;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=0;">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="cloud-note" value="Checked Azure group: Foundry only; no app compute/tunnel." style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=13;spacing=16;align=left;verticalAlign=middle;rounded=0;spacing=0;fontColor=#A4B5CE;align=left;" vertex="1" parent="1">
-          <mxGeometry x="1190" y="1145" width="460" height="28" as="geometry" />
-        </mxCell>
-        <mxCell id="options" value="" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#1C1B21;strokeColor=#F3BF69;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;dashed=1;" vertex="1" parent="1">
-          <mxGeometry x="50" y="975" width="1080" height="185" as="geometry" />
-        </mxCell>
-        <mxCell id="options-title" value="&lt;b&gt;OPTIONAL CAPABILITIES&lt;/b&gt; · historically disabled; private endpoint/model configuration not reopened" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;rounded=0;spacing=0;fontColor=#F3BF69;align=left;" vertex="1" parent="1">
-          <mxGeometry x="70" y="984" width="1040" height="26" as="geometry" />
-        </mxCell>
-        <object id="vector" label="&lt;b&gt;&lt;font color=&quot;#F3BF69&quot;&gt;#19&lt;/font&gt; · Vector Worker mode&lt;/b&gt;&lt;br&gt;Mac · separate process; not observed" componentNumber="19" componentName="Vector-maintenance Worker mode" kind="optional separate local process" physicalLocation="Mac · RadioManager.Worker --vector-maintain" observedStatus="NOT OBSERVED" sourcePaths="src/RadioManager.Worker/VectorWorker.cs&#10;src/RadioManager.Worker/DurableVectorRunner.cs&#10;src/RadioManager.Backend/VectorIndexMaintenance.cs&#10;src/RadioManager.Backend/VectorMaterial.cs" evidence="source + ps snapshot; disabled in historical pilot">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#F3BF69;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;dashed=1;" vertex="1" parent="1">
-            <mxGeometry x="70" y="1025" width="310" height="60" as="geometry" />
-          </mxCell>
-        </object>
-        <object id="qdrant" label="&lt;b&gt;&lt;font color=&quot;#F3BF69&quot;&gt;#20&lt;/font&gt; · Qdrant&lt;/b&gt;&lt;br&gt;Configured location unknown; no :6333" componentNumber="20" componentName="Qdrant derived vector store" kind="optional external service" physicalLocation="Configured URI not read; no Mac :6333 listener" observedStatus="NO APP ENDPOINT VERIFIED" sourcePaths="src/RadioManager.Backend/VectorAdapters.cs&#10;src/RadioManager.Backend/VectorServices.cs" evidence="source + lsof snapshot; no private configuration read">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#F3BF69;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;dashed=1;" vertex="1" parent="1">
-            <mxGeometry x="420" y="1025" width="310" height="60" as="geometry" />
-          </mxCell>
-        </object>
-        <object id="ollama" label="&lt;b&gt;&lt;font color=&quot;#F3BF69&quot;&gt;#21&lt;/font&gt; · Ollama embeddings&lt;/b&gt;&lt;br&gt;Mac :11434 listeners; app wiring unknown" componentNumber="21" componentName="Ollama embedding service" kind="optional service / shared host runtime" physicalLocation="Mac listeners: 127.0.0.1:11434 and *:11434" observedStatus="LISTENERS ≠ APP WIRING" sourcePaths="src/RadioManager.Backend/VectorAdapters.cs&#10;src/RadioManager.Backend/VectorServices.cs" evidence="lsof snapshot; source adapter only">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#F3BF69;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;dashed=1;" vertex="1" parent="1">
-            <mxGeometry x="770" y="1025" width="340" height="60" as="geometry" />
-          </mxCell>
-        </object>
-        <mxCell id="e17" edge="1" parent="1" source="vector" target="qdrant" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#F3BF69;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=1;">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="e18" edge="1" parent="1" source="vector" target="ollama" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#F3BF69;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=1;exitX=0.5;exitY=1;entryX=0.5;entryY=1;">
-          <mxGeometry relative="1" as="geometry">
-            <Array as="points">
-              <mxPoint x="225" y="1095" />
-              <mxPoint x="940" y="1095" />
-            </Array>
-          </mxGeometry>
-        </mxCell>
-        <object id="imgadapter" label="&lt;b&gt;&lt;font color=&quot;#F3BF69&quot;&gt;#22&lt;/font&gt; · Image adapter&lt;/b&gt;&lt;br&gt;Mac · in #03 / #04" componentNumber="22" componentName="Image understanding / validation adapter" kind="optional in-process module" physicalLocation="Backend inside Telegram and/or preparation Worker" observedStatus="HISTORICALLY DISABLED" sourcePaths="src/RadioManager.Backend/ImagePreparation.cs&#10;src/RadioManager.Backend/SubmissionMedia.cs" evidence="source">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#F3BF69;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;dashed=1;" vertex="1" parent="1">
-            <mxGeometry x="70" y="1105" width="192" height="45" as="geometry" />
-          </mxCell>
-        </object>
-        <object id="imgprovider" label="&lt;b&gt;&lt;font color=&quot;#F3BF69&quot;&gt;#23&lt;/font&gt; · Image model&lt;/b&gt;&lt;br&gt;External · unknown" componentNumber="23" componentName="Image-capable model endpoint" kind="optional external provider" physicalLocation="Provider / deployment / physical region unverified" observedStatus="NO ENDPOINT VERIFIED" sourcePaths="src/RadioManager.Backend/ImagePreparation.cs" evidence="source">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#F3BF69;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;dashed=1;" vertex="1" parent="1">
-            <mxGeometry x="282" y="1105" width="192" height="45" as="geometry" />
-          </mxCell>
-        </object>
-        <object id="voiceadapter" label="&lt;b&gt;&lt;font color=&quot;#F3BF69&quot;&gt;#24&lt;/font&gt; · Voice adapter&lt;/b&gt;&lt;br&gt;Mac · in #03 / #04" componentNumber="24" componentName="Voice validation / transcription adapter" kind="optional in-process module" physicalLocation="Backend inside Telegram and/or preparation Worker" observedStatus="HISTORICALLY DISABLED" sourcePaths="src/RadioManager.Backend/VoicePreparation.cs&#10;src/RadioManager.Backend/SubmissionMedia.cs" evidence="source">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#F3BF69;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;dashed=1;" vertex="1" parent="1">
-            <mxGeometry x="494" y="1105" width="192" height="45" as="geometry" />
-          </mxCell>
-        </object>
-        <object id="ffmpeg" label="&lt;b&gt;&lt;font color=&quot;#F3BF69&quot;&gt;#26&lt;/font&gt; · FFmpeg&lt;/b&gt;&lt;br&gt;Mac · path unknown" componentNumber="26" componentName="FFmpeg audio decoder" kind="optional local subprocess" physicalLocation="Mac · operator-configured absolute executable path" observedStatus="RUNTIME PATH NOT READ" sourcePaths="src/RadioManager.Backend/VoicePreparation.cs" evidence="source">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#F3BF69;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;dashed=1;" vertex="1" parent="1">
-            <mxGeometry x="706" y="1105" width="192" height="45" as="geometry" />
-          </mxCell>
-        </object>
-        <object id="transcriber" label="&lt;b&gt;&lt;font color=&quot;#F3BF69&quot;&gt;#25&lt;/font&gt; · Transcription&lt;/b&gt;&lt;br&gt;External · unknown" componentNumber="25" componentName="Transcription model endpoint" kind="optional external provider" physicalLocation="Provider / model / physical region unverified" observedStatus="NO ENDPOINT VERIFIED" sourcePaths="src/RadioManager.Backend/VoicePreparation.cs" evidence="source">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#F3BF69;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;dashed=1;" vertex="1" parent="1">
-            <mxGeometry x="918" y="1105" width="192" height="45" as="geometry" />
-          </mxCell>
-        </object>
-        <mxCell id="e19" edge="1" parent="1" source="imgadapter" target="imgprovider" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#F3BF69;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=1;">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="e20" edge="1" parent="1" source="voiceadapter" target="ffmpeg" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#F3BF69;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=1;">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="e21" edge="1" parent="1" source="ffmpeg" target="transcriber" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#F3BF69;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=1;">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="footer" value="RADIO MANAGER · descriptive working-tree snapshot · 2026-11-14 11:48 UTC+01:00 (UTC+0100) · page 1/3 · native shapes + connectors, all editable" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=11;spacing=16;align=left;verticalAlign=middle;rounded=0;spacing=0;fontColor=#A4B5CE;align=left;" vertex="1" parent="1">
-          <mxGeometry x="60" y="1175" width="1580" height="20" as="geometry" />
+        <mxCell id="keys" parent="1" vertex="1" value="Web persists authentication keys in a separate private Blob container. Only the worker needs the bot token and preparation model credentials." style="text;html=0;align=left;whiteSpace=wrap;fontFamily=Helvetica;fontSize=17;fontColor=#213F49;strokeColor=none;fillColor=none;">
+          <mxGeometry as="geometry" x="40" y="645" width="1100" height="55" />
         </mxCell>
       </root>
     </mxGraphModel>
   </diagram>
-  <diagram id="02-telegram-processing-flow" name="02 — Telegram &amp; processing flow">
-    <mxGraphModel dx="1700" dy="1200" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1700" pageHeight="1200" math="0" shadow="0" background="#0B1120">
+  <diagram id="durability" name="02 — Publication and recovery">
+    <mxGraphModel grid="1" page="1" pageWidth="1200" pageHeight="780" background="#FFFFFF">
       <root>
         <mxCell id="0" />
         <mxCell id="1" parent="0" />
-        <mxCell id="canvas" value="" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#0B1120;strokeColor=#0B1120;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="0" y="0" width="1700" height="1200" as="geometry" />
+        <mxCell id="title" parent="1" vertex="1" value="Radio Manager  /  Publication and recovery" style="text;html=0;align=left;whiteSpace=wrap;fontFamily=Helvetica;fontSize=30;fontColor=#213F49;strokeColor=none;fillColor=none;">
+          <mxGeometry as="geometry" x="40" y="25" width="1120" height="48" />
         </mxCell>
-        <mxCell id="title" value="&lt;b&gt;RadioManager · Telegram &amp; durable preparation flow&lt;/b&gt;" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=32;spacing=16;align=left;verticalAlign=middle;rounded=0;spacing=0;fontColor=#E5EDF8;align=left;" vertex="1" parent="1">
-          <mxGeometry x="60" y="36" width="1580" height="45" as="geometry" />
+        <mxCell id="subtitle" parent="1" vertex="1" value="Storage services do not share one transaction. AzureWorkspace publishes a consistent snapshot with a conditional Blob commit." style="text;html=0;align=left;whiteSpace=wrap;fontFamily=Helvetica;fontSize=16;fontColor=#213F49;strokeColor=none;fillColor=none;">
+          <mxGeometry as="geometry" x="40" y="80" width="1120" height="40" />
         </mxCell>
-        <mxCell id="subtitle" value="Current working-tree behavior. No live bot/inference run; hosts are stopped. Numbers refer to deployment page and indexed inventory." style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;rounded=0;spacing=0;fontColor=#A4B5CE;align=left;" vertex="1" parent="1">
-          <mxGeometry x="50" y="88" width="1600" height="30" as="geometry" />
-        </mxCell>
-        <mxCell id="gate-note" value="&lt;b&gt;GROUP MENTION GATE: CODE IMPLEMENTED · NOT RUNNING / ROLLOUT NOT VERIFIED.&lt;/b&gt;&lt;br&gt;Before classification, media, query/clarification persistence or Topic creation. Raw durable Telegram inbox/checkpoint storage still precedes the gate. Callback buttons use existing explicit authority." style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#2B2419;strokeColor=#F3BF69;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=16;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="50" y="125" width="1600" height="70" as="geometry" />
-        </mxCell>
-        <mxCell id="in-heading" value="&lt;b&gt;1 · OUTBOUND POLLING → AUTHORITY → DETERMINISTIC GROUP GATE → CLOSED ROUTING&lt;/b&gt;" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=18;spacing=16;align=left;verticalAlign=middle;rounded=0;spacing=0;fontColor=#E5EDF8;align=left;" vertex="1" parent="1">
-          <mxGeometry x="55" y="210" width="1590" height="30" as="geometry" />
-        </mxCell>
-        <object id="input" label="&lt;b&gt;&lt;font color=&quot;#BBA2FF&quot;&gt;#09&lt;/font&gt; · Telegram Bot API&lt;/b&gt;&lt;br&gt;External · message / callback&lt;br&gt;No inbound webhook" componentNumber="09" componentName="Telegram Bot API + dedicated bot" kind="external SaaS" physicalLocation="Telegram · https://api.telegram.org" observedStatus="IDENTITY HISTORICAL" sourcePaths="src/RadioManager.Telegram/TelegramApi.cs&#10;.AI/project-metadata/local-azure-setup.md" evidence="source + historical metadata only">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#BBA2FF;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;" vertex="1" parent="1">
-            <mxGeometry x="50" y="275" width="210" height="115" as="geometry" />
+        <object id="stage" label="&lt;b&gt;1  ·  Stage immutable material&lt;/b&gt;&lt;br/&gt;Write record versions and original bytes. Verify content and attachment identity before publication." sourcePath="src/RadioManager.Storage/AzureWorkspace.cs" tooltip="src/RadioManager.Storage/AzureWorkspace.cs">
+          <mxCell parent="1" vertex="1" style="rounded=1;whiteSpace=wrap;html=1;spacing=12;fontFamily=Helvetica;fontSize=17;fontColor=#213F49;fillColor=#F4F0FB;strokeColor=#9781AF;strokeWidth=1.5;">
+            <mxGeometry as="geometry" x="40" y="160" width="300" height="105" />
           </mxCell>
         </object>
-        <object id="poll" label="&lt;b&gt;&lt;font color=&quot;#73A7FF&quot;&gt;#03&lt;/font&gt; · Private long poller&lt;/b&gt;&lt;br&gt;#17 intake; identity validation&lt;br&gt;#06 durable inbox + offset&lt;br&gt;one owner / MySQL lock" componentNumber="03" componentName="Telegram host" kind="local process" physicalLocation="Mac · src/RadioManager.Telegram" observedStatus="NOT OBSERVED" sourcePaths="src/RadioManager.Telegram/Program.cs" evidence="source + ps snapshot">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#73A7FF;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;" vertex="1" parent="1">
-            <mxGeometry x="300" y="275" width="230" height="115" as="geometry" />
+        <object id="commit" label="&lt;b&gt;2  ·  Publish the manifest&lt;/b&gt;&lt;br/&gt;A server-enforced lease fences the conditional commit. Prior snapshots remain consistent." sourcePath="src/RadioManager.Storage/AzureWorkspace.cs" tooltip="src/RadioManager.Storage/AzureWorkspace.cs">
+          <mxCell parent="1" vertex="1" style="rounded=1;whiteSpace=wrap;html=1;spacing=12;fontFamily=Helvetica;fontSize=17;fontColor=#213F49;fillColor=#F4F0FB;strokeColor=#9781AF;strokeWidth=1.5;">
+            <mxGeometry as="geometry" x="445" y="160" width="300" height="105" />
           </mxCell>
         </object>
-        <object id="auth" label="&lt;b&gt;&lt;font color=&quot;#73A7FF&quot;&gt;#17&lt;/font&gt; · Sender authority&lt;/b&gt;&lt;br&gt;numeric sender allowlist&lt;br&gt;non-bot, not sender_chat&lt;br&gt;not Google OAuth" componentNumber="17" componentName="Telegram intake / routing / delivery modules" kind="in-process module" physicalLocation="Inside Telegram host on Mac" observedStatus="MENTION GATE: CODE ONLY" sourcePaths="src/RadioManager.Telegram/TelegramIntake.cs&#10;src/RadioManager.Telegram/TelegramInbox.cs&#10;src/RadioManager.Telegram/TelegramRouting.cs&#10;src/RadioManager.Telegram/TelegramClassifier.cs&#10;src/RadioManager.Telegram/TelegramQueryInterpreter.cs&#10;src/RadioManager.Telegram/TelegramMedia.cs&#10;src/RadioManager.Telegram/TelegramNotifications.cs&#10;src/RadioManager.Telegram/TelegramReviewCallbacks.cs&#10;src/RadioManager.Backend/TelegramReviewService.cs" evidence="current working source; no running host">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#73A7FF;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;" vertex="1" parent="1">
-            <mxGeometry x="570" y="275" width="240" height="115" as="geometry" />
+        <object id="read" label="&lt;b&gt;3  ·  Read committed material&lt;/b&gt;&lt;br/&gt;Resolve Topics, locations, ordered episodes and work records against the same snapshot." sourcePath="src/RadioManager.Backend/CloudTopicService.cs" tooltip="src/RadioManager.Backend/CloudTopicService.cs">
+          <mxCell parent="1" vertex="1" style="rounded=1;whiteSpace=wrap;html=1;spacing=12;fontFamily=Helvetica;fontSize=17;fontColor=#213F49;fillColor=#EDF7FC;strokeColor=#5A95AF;strokeWidth=1.5;">
+            <mxGeometry as="geometry" x="850" y="160" width="300" height="105" />
           </mxCell>
         </object>
-        <object id="gate" label="&lt;b&gt;&lt;font color=&quot;#F3BF69&quot;&gt;#17&lt;/font&gt; · Group / supergroup gate&lt;/b&gt;&lt;br&gt;own @username mention entity,&lt;br&gt;text_mention of own bot ID, or&lt;br&gt;/add_news@own_bot&lt;br&gt;private chats unchanged" componentNumber="17" componentName="Telegram intake / routing / delivery modules" kind="in-process module" physicalLocation="Inside Telegram host on Mac" observedStatus="MENTION GATE: CODE ONLY" sourcePaths="src/RadioManager.Telegram/TelegramIntake.cs&#10;src/RadioManager.Telegram/TelegramInbox.cs&#10;src/RadioManager.Telegram/TelegramRouting.cs&#10;src/RadioManager.Telegram/TelegramClassifier.cs&#10;src/RadioManager.Telegram/TelegramQueryInterpreter.cs&#10;src/RadioManager.Telegram/TelegramMedia.cs&#10;src/RadioManager.Telegram/TelegramNotifications.cs&#10;src/RadioManager.Telegram/TelegramReviewCallbacks.cs&#10;src/RadioManager.Backend/TelegramReviewService.cs" evidence="current working source; no running host">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#F3BF69;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;" vertex="1" parent="1">
-            <mxGeometry x="850" y="255" width="350" height="155" as="geometry" />
+        <mxCell id="stage-commit" source="stage" target="commit" parent="1" edge="1" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;strokeColor=#526D78;strokeWidth=2;fontColor=#284652;fontSize=13;labelBackgroundColor=#FFFFFF;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="commit-read" source="commit" target="read" parent="1" edge="1" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;strokeColor=#526D78;strokeWidth=2;fontColor=#284652;fontSize=13;labelBackgroundColor=#FFFFFF;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <object id="backup" label="&lt;b&gt;Scheduled backup (opt-in)&lt;/b&gt;&lt;br/&gt;Export authoritative records and referenced originals. Copy the private key ring separately." sourcePath="src/RadioManager.Backend/CloudBackup.cs" tooltip="src/RadioManager.Backend/CloudBackup.cs">
+          <mxCell parent="1" vertex="1" style="rounded=1;whiteSpace=wrap;html=1;spacing=12;fontFamily=Helvetica;fontSize=17;fontColor=#213F49;fillColor=#EFF8F3;strokeColor=#628F7D;strokeWidth=1.5;">
+            <mxGeometry as="geometry" x="40" y="435" width="300" height="105" />
           </mxCell>
         </object>
-        <mxCell id="ignore" value="&lt;b&gt;NOT TAGGED&lt;/b&gt;&lt;br&gt;ignore · no inference&lt;br&gt;no Topic" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#F29799;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=16;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="1250" y="285" width="150" height="95" as="geometry" />
-        </mxCell>
-        <object id="callbacks" label="&lt;b&gt;&lt;font color=&quot;#BBA2FF&quot;&gt;#17&lt;/font&gt; · Callback path&lt;/b&gt;&lt;br&gt;existing explicit auth&lt;br&gt;bot/sender/chat/report&lt;br&gt;review → #05 backend&lt;br&gt;clarify → original input" componentNumber="17" componentName="Telegram intake / routing / delivery modules" kind="in-process module" physicalLocation="Inside Telegram host on Mac" observedStatus="MENTION GATE: CODE ONLY" sourcePaths="src/RadioManager.Telegram/TelegramIntake.cs&#10;src/RadioManager.Telegram/TelegramInbox.cs&#10;src/RadioManager.Telegram/TelegramRouting.cs&#10;src/RadioManager.Telegram/TelegramClassifier.cs&#10;src/RadioManager.Telegram/TelegramQueryInterpreter.cs&#10;src/RadioManager.Telegram/TelegramMedia.cs&#10;src/RadioManager.Telegram/TelegramNotifications.cs&#10;src/RadioManager.Telegram/TelegramReviewCallbacks.cs&#10;src/RadioManager.Backend/TelegramReviewService.cs" evidence="current working source; no running host">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#BBA2FF;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;" vertex="1" parent="1">
-            <mxGeometry x="1450" y="265" width="200" height="140" as="geometry" />
+        <object id="verify" label="&lt;b&gt;Separate backup account&lt;/b&gt;&lt;br/&gt;Verify archive and key bytes before publishing the immutable receipt. No automatic retention is implied." sourcePath="src/RadioManager.Cloud/CloudMaintenanceConsole.cs" tooltip="src/RadioManager.Cloud/CloudMaintenanceConsole.cs">
+          <mxCell parent="1" vertex="1" style="rounded=1;whiteSpace=wrap;html=1;spacing=12;fontFamily=Helvetica;fontSize=17;fontColor=#213F49;fillColor=#F4F0FB;strokeColor=#9781AF;strokeWidth=1.5;">
+            <mxGeometry as="geometry" x="445" y="435" width="300" height="105" />
           </mxCell>
         </object>
-        <mxCell id="e1" edge="1" parent="1" source="input" target="poll" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#40C9DB;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=0;">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="e2" edge="1" parent="1" source="poll" target="auth" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#40C9DB;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=0;">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="e3" edge="1" parent="1" source="auth" target="gate" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#40C9DB;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=0;">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="e4" edge="1" parent="1" source="gate" target="ignore" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#F29799;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=0;">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="e5" edge="1" parent="1" source="poll" target="callbacks" value="callback_query" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#BBA2FF;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=0;exitX=0.5;exitY=0;entryX=0.5;entryY=0;">
-          <mxGeometry relative="1" as="geometry">
-            <Array as="points">
-              <mxPoint x="415" y="245" />
-              <mxPoint x="1550" y="245" />
-            </Array>
-          </mxGeometry>
-        </mxCell>
-        <object id="command" label="&lt;b&gt;&lt;font color=&quot;#73A7FF&quot;&gt;#17&lt;/font&gt; · Explicit /add_news&lt;/b&gt;&lt;br&gt;after group gate passes&lt;br&gt;bypasses classifier only" componentNumber="17" componentName="Telegram intake / routing / delivery modules" kind="in-process module" physicalLocation="Inside Telegram host on Mac" observedStatus="MENTION GATE: CODE ONLY" sourcePaths="src/RadioManager.Telegram/TelegramIntake.cs&#10;src/RadioManager.Telegram/TelegramInbox.cs&#10;src/RadioManager.Telegram/TelegramRouting.cs&#10;src/RadioManager.Telegram/TelegramClassifier.cs&#10;src/RadioManager.Telegram/TelegramQueryInterpreter.cs&#10;src/RadioManager.Telegram/TelegramMedia.cs&#10;src/RadioManager.Telegram/TelegramNotifications.cs&#10;src/RadioManager.Telegram/TelegramReviewCallbacks.cs&#10;src/RadioManager.Backend/TelegramReviewService.cs" evidence="current working source; no running host">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#73A7FF;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;" vertex="1" parent="1">
-            <mxGeometry x="300" y="490" width="230" height="105" as="geometry" />
+        <object id="restore" label="&lt;b&gt;Guarded restore&lt;/b&gt;&lt;br/&gt;Validate archive and restore into a quiesced, initialized, empty workspace. Restore keys separately." sourcePath="src/RadioManager.Cloud/CloudMaintenanceConsole.cs" tooltip="src/RadioManager.Cloud/CloudMaintenanceConsole.cs">
+          <mxCell parent="1" vertex="1" style="rounded=1;whiteSpace=wrap;html=1;spacing=12;fontFamily=Helvetica;fontSize=17;fontColor=#213F49;fillColor=#EFF8F3;strokeColor=#628F7D;strokeWidth=1.5;">
+            <mxGeometry as="geometry" x="850" y="435" width="300" height="105" />
           </mxCell>
         </object>
-        <object id="classifier" label="&lt;b&gt;&lt;font color=&quot;#73A7FF&quot;&gt;#17&lt;/font&gt; · Ordinary input router&lt;/b&gt;&lt;br&gt;optional media #22 / #24 / #26&lt;br&gt;then tool-free classifier #12&lt;br&gt;news / query / ambiguous" componentNumber="17" componentName="Telegram intake / routing / delivery modules" kind="in-process module" physicalLocation="Inside Telegram host on Mac" observedStatus="MENTION GATE: CODE ONLY" sourcePaths="src/RadioManager.Telegram/TelegramIntake.cs&#10;src/RadioManager.Telegram/TelegramInbox.cs&#10;src/RadioManager.Telegram/TelegramRouting.cs&#10;src/RadioManager.Telegram/TelegramClassifier.cs&#10;src/RadioManager.Telegram/TelegramQueryInterpreter.cs&#10;src/RadioManager.Telegram/TelegramMedia.cs&#10;src/RadioManager.Telegram/TelegramNotifications.cs&#10;src/RadioManager.Telegram/TelegramReviewCallbacks.cs&#10;src/RadioManager.Backend/TelegramReviewService.cs" evidence="current working source; no running host">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#73A7FF;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;" vertex="1" parent="1">
-            <mxGeometry x="650" y="490" width="300" height="105" as="geometry" />
-          </mxCell>
-        </object>
-        <object id="interpret" label="&lt;b&gt;&lt;font color=&quot;#73A7FF&quot;&gt;#17&lt;/font&gt; · Query interpreter&lt;/b&gt;&lt;br&gt;tool-free #12 → closed schema&lt;br&gt;no arbitrary SQL / mutations" componentNumber="17" componentName="Telegram intake / routing / delivery modules" kind="in-process module" physicalLocation="Inside Telegram host on Mac" observedStatus="MENTION GATE: CODE ONLY" sourcePaths="src/RadioManager.Telegram/TelegramIntake.cs&#10;src/RadioManager.Telegram/TelegramInbox.cs&#10;src/RadioManager.Telegram/TelegramRouting.cs&#10;src/RadioManager.Telegram/TelegramClassifier.cs&#10;src/RadioManager.Telegram/TelegramQueryInterpreter.cs&#10;src/RadioManager.Telegram/TelegramMedia.cs&#10;src/RadioManager.Telegram/TelegramNotifications.cs&#10;src/RadioManager.Telegram/TelegramReviewCallbacks.cs&#10;src/RadioManager.Backend/TelegramReviewService.cs" evidence="current working source; no running host">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#73A7FF;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;" vertex="1" parent="1">
-            <mxGeometry x="1080" y="490" width="260" height="105" as="geometry" />
-          </mxCell>
-        </object>
-        <object id="answer" label="&lt;b&gt;&lt;font color=&quot;#40C9DB&quot;&gt;#16&lt;/font&gt; · Factual query&lt;/b&gt;&lt;br&gt;MySQL snapshot + retrieval&lt;br&gt;no new Topic" componentNumber="16" componentName="Archive search / closed factual queries" kind="in-process module" physicalLocation="Shared backend inside Web, Telegram and Worker" observedStatus="TEXT FALLBACK IN SOURCE" sourcePaths="src/RadioManager.Backend/TextSearchService.cs&#10;src/RadioManager.Backend/HybridSearchService.cs&#10;src/RadioManager.Backend/RadioQueryService.cs" evidence="source">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#40C9DB;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;" vertex="1" parent="1">
-            <mxGeometry x="1430" y="490" width="220" height="105" as="geometry" />
-          </mxCell>
-        </object>
-        <mxCell id="e6" edge="1" parent="1" source="gate" target="command" value="explicit command" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#40C9DB;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=0;exitX=0.5;exitY=1;entryX=0.5;entryY=0;">
-          <mxGeometry relative="1" as="geometry">
-            <Array as="points">
-              <mxPoint x="1025" y="445" />
-              <mxPoint x="415" y="445" />
-            </Array>
-          </mxGeometry>
+        <mxCell id="backup-verify" source="backup" target="verify" parent="1" edge="1" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;strokeColor=#526D78;strokeWidth=2;fontColor=#284652;fontSize=13;labelBackgroundColor=#FFFFFF;">
+          <mxGeometry as="geometry" relative="1" />
         </mxCell>
-        <mxCell id="e7" edge="1" parent="1" source="gate" target="classifier" value="ordinary input" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#40C9DB;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=0;exitX=0.7;exitY=1;entryX=0.5;entryY=0;">
-          <mxGeometry relative="1" as="geometry">
-            <Array as="points">
-              <mxPoint x="1090" y="465" />
-              <mxPoint x="800" y="465" />
-            </Array>
-          </mxGeometry>
+        <mxCell id="verify-restore" source="verify" target="restore" parent="1" edge="1" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;strokeColor=#526D78;strokeWidth=2;fontColor=#284652;fontSize=13;labelBackgroundColor=#FFFFFF;">
+          <mxGeometry as="geometry" relative="1" />
         </mxCell>
-        <mxCell id="e8" edge="1" parent="1" source="classifier" target="interpret" value="query" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#40C9DB;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=0;">
-          <mxGeometry relative="1" as="geometry" />
+        <mxCell id="vectors" parent="1" vertex="1" value="Search: text retrieval reads committed material; derived vectors are stored in Storage and can be rebuilt without refetching originals." style="text;html=0;align=left;whiteSpace=wrap;fontFamily=Helvetica;fontSize=17;fontColor=#213F49;strokeColor=none;fillColor=none;">
+          <mxGeometry as="geometry" x="40" y="330" width="1120" height="45" />
         </mxCell>
-        <mxCell id="e9" edge="1" parent="1" source="interpret" target="answer" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#40C9DB;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=0;">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <object id="webedit" label="&lt;b&gt;&lt;font color=&quot;#73A7FF&quot;&gt;#02&lt;/font&gt; · Presenter Web&lt;/b&gt;&lt;br&gt;#27 browser → #02 Web&lt;br&gt;#05 shared backend&lt;br&gt;manual topics / episodes" componentNumber="02" componentName="Blazor Web / Kestrel" kind="local process" physicalLocation="Mac · historical https://localhost:7443" observedStatus="NO 7443 LISTENER" sourcePaths="src/RadioManager.Web/WebHostSetup.cs&#10;src/RadioManager.Web/Components/Pages/Home.razor" evidence="source + lsof snapshot; origin from existing launcher">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#73A7FF;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;" vertex="1" parent="1">
-            <mxGeometry x="50" y="720" width="210" height="115" as="geometry" />
-          </mxCell>
-        </object>
-        <object id="create" label="&lt;b&gt;&lt;font color=&quot;#40C9DB&quot;&gt;#05&lt;/font&gt; · Create Raw Input&lt;/b&gt;&lt;br&gt;retain original text/bytes&lt;br&gt;telegram:{chat}:{message}&lt;br&gt;atomic delivery uniqueness" componentNumber="05" componentName="Shared backend / authoritative domain services" kind="in-process library" physicalLocation="Inside Web, Telegram and Worker on Mac" observedStatus="SOURCE, NOT A SERVICE" sourcePaths="src/RadioManager.Backend/TopicService.cs&#10;src/RadioManager.Backend/EpisodeService.cs&#10;src/RadioManager.Backend/CompositionService.cs&#10;src/RadioManager.Backend/ProcessingService.cs&#10;src/RadioManager.Backend/ManagedAttachmentStore.cs" evidence="source">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#40C9DB;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;" vertex="1" parent="1">
-            <mxGeometry x="300" y="720" width="230" height="115" as="geometry" />
-          </mxCell>
-        </object>
-        <object id="clarify" label="&lt;b&gt;&lt;font color=&quot;#73A7FF&quot;&gt;#17&lt;/font&gt; · Clarification controls&lt;/b&gt;&lt;br&gt;ambiguous → authorised yes/no&lt;br&gt;24-hour source-bound decision&lt;br&gt;no Topic before confirmation" componentNumber="17" componentName="Telegram intake / routing / delivery modules" kind="in-process module" physicalLocation="Inside Telegram host on Mac" observedStatus="MENTION GATE: CODE ONLY" sourcePaths="src/RadioManager.Telegram/TelegramIntake.cs&#10;src/RadioManager.Telegram/TelegramInbox.cs&#10;src/RadioManager.Telegram/TelegramRouting.cs&#10;src/RadioManager.Telegram/TelegramClassifier.cs&#10;src/RadioManager.Telegram/TelegramQueryInterpreter.cs&#10;src/RadioManager.Telegram/TelegramMedia.cs&#10;src/RadioManager.Telegram/TelegramNotifications.cs&#10;src/RadioManager.Telegram/TelegramReviewCallbacks.cs&#10;src/RadioManager.Backend/TelegramReviewService.cs" evidence="current working source; no running host">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#73A7FF;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;" vertex="1" parent="1">
-            <mxGeometry x="650" y="720" width="300" height="115" as="geometry" />
-          </mxCell>
-        </object>
-        <object id="outbound" label="&lt;b&gt;&lt;font color=&quot;#BBA2FF&quot;&gt;#17&lt;/font&gt; · Independent Telegram reporting / sends&lt;/b&gt;&lt;br&gt;Query answers, clarification and completion reports → #09 Bot API&lt;br&gt;current numeric authority rechecked before side effects&lt;br&gt;Sent / Rejected / delayed Pending / Uncertain; no blind resend" componentNumber="17" componentName="Telegram intake / routing / delivery modules" kind="in-process module" physicalLocation="Inside Telegram host on Mac" observedStatus="MENTION GATE: CODE ONLY" sourcePaths="src/RadioManager.Telegram/TelegramIntake.cs&#10;src/RadioManager.Telegram/TelegramInbox.cs&#10;src/RadioManager.Telegram/TelegramRouting.cs&#10;src/RadioManager.Telegram/TelegramClassifier.cs&#10;src/RadioManager.Telegram/TelegramQueryInterpreter.cs&#10;src/RadioManager.Telegram/TelegramMedia.cs&#10;src/RadioManager.Telegram/TelegramNotifications.cs&#10;src/RadioManager.Telegram/TelegramReviewCallbacks.cs&#10;src/RadioManager.Backend/TelegramReviewService.cs" evidence="current working source; no running host">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#BBA2FF;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;" vertex="1" parent="1">
-            <mxGeometry x="1080" y="720" width="570" height="115" as="geometry" />
-          </mxCell>
-        </object>
-        <mxCell id="e10" edge="1" parent="1" source="command" target="create" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#40C9DB;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=0;">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="e11" edge="1" parent="1" source="classifier" target="create" value="news" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#40C9DB;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=0;exitX=0.2;exitY=1;entryX=0.5;entryY=0;">
-          <mxGeometry relative="1" as="geometry">
-            <Array as="points">
-              <mxPoint x="605" y="655" />
-              <mxPoint x="415" y="655" />
-            </Array>
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="e12" edge="1" parent="1" source="classifier" target="clarify" value="ambiguous" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#40C9DB;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=0;">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="e13" edge="1" parent="1" source="clarify" target="create" value="confirmed" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#40C9DB;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=0;exitX=0;exitY=0.5;entryX=1;entryY=0.5;">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="e14" edge="1" parent="1" source="clarify" target="outbound" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#BBA2FF;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=0;">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="e15" edge="1" parent="1" source="answer" target="outbound" value="query answer" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#40C9DB;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=0;exitX=0.5;exitY=1;entryX=0.8;entryY=0;">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="processing-heading" value="&lt;b&gt;2 · AUTHORITATIVE STORE → PRIVATE QUARTZ WORKER → GUARDED PUBLICATION → DURABLE NOTIFICATION&lt;/b&gt;" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=18;spacing=16;align=left;verticalAlign=middle;rounded=0;spacing=0;fontColor=#E5EDF8;align=left;" vertex="1" parent="1">
-          <mxGeometry x="55" y="900" width="1590" height="30" as="geometry" />
-        </mxCell>
-        <object id="raw" label="&lt;b&gt;&lt;font color=&quot;#40C9DB&quot;&gt;#06&lt;/font&gt; · MySQL + #07 originals&lt;/b&gt;&lt;br&gt;authoritative Topic/revision/location&lt;br&gt;RawInput durable discovery&lt;br&gt;Quartz + Telegram technical state" componentNumber="06" componentName="MySQL 8.4 / authoritative application database" kind="local container service" physicalLocation="Historical Docker: radiomanager-mysql-local · 127.0.0.1:33306" observedStatus="DAEMON UNREACHABLE" sourcePaths="src/RadioManager.Backend/ProcessingService.cs&#10;.AI/project-metadata/local-azure-setup.md" evidence="lsof + docker error; historical container/DB mapping; data directory stat">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#40C9DB;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;" vertex="1" parent="1">
-            <mxGeometry x="50" y="960" width="250" height="130" as="geometry" />
-          </mxCell>
-        </object>
-        <object id="dispatch" label="&lt;b&gt;&lt;font color=&quot;#73A7FF&quot;&gt;#04&lt;/font&gt; · Worker + #18 Quartz&lt;/b&gt;&lt;br&gt;persisted schedule, not Aspire queue&lt;br&gt;discover / claim / retry / leases&lt;br&gt;attempt identity fences stale work" componentNumber="04" componentName="Preparation Worker" kind="local process" physicalLocation="Mac · src/RadioManager.Worker" observedStatus="NOT OBSERVED" sourcePaths="src/RadioManager.Worker/Program.cs" evidence="source + ps snapshot">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#73A7FF;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;" vertex="1" parent="1">
-            <mxGeometry x="350" y="960" width="290" height="130" as="geometry" />
-          </mxCell>
-        </object>
-        <object id="workflow" label="&lt;b&gt;&lt;font color=&quot;#73A7FF&quot;&gt;#15&lt;/font&gt; · In-process preparation workflow&lt;/b&gt;&lt;br&gt;Microsoft Agent Framework · bounded specialists&lt;br&gt;#28 sources · optional media · #13 research&lt;br&gt;extract → headline → editorial → fidelity → similarity&lt;br&gt;tool-free agents use #12; deterministic guards publish" componentNumber="15" componentName="Preparation workflow + specialised agents" kind="in-process module" physicalLocation="Worker → RadioManager.Backend on Mac" observedStatus="SOURCE, NOT DEPLOYED HERE" sourcePaths="src/RadioManager.Backend/TextPreparationService.cs&#10;src/RadioManager.Backend/PreparationAgents.cs&#10;src/RadioManager.Backend/SourceFidelity.cs&#10;src/RadioManager.Backend/SourcePassages.cs&#10;src/RadioManager.Backend/HeadlineClaims.cs&#10;src/RadioManager.Backend/PreparationStorage.cs&#10;src/RadioManager.Backend/AzureNewsResearch.cs" evidence="source">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#73A7FF;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;" vertex="1" parent="1">
-            <mxGeometry x="690" y="945" width="460" height="160" as="geometry" />
-          </mxCell>
-        </object>
-        <object id="published" label="&lt;b&gt;&lt;font color=&quot;#40C9DB&quot;&gt;#06&lt;/font&gt; · Persisted outcome / completion event&lt;/b&gt;&lt;br&gt;Inbox / Review / Duplicates or ParsingErrors&lt;br&gt;current Topic + durable completion snapshot&lt;br&gt;user/editor authority is never delegated to a model" componentNumber="06" componentName="MySQL 8.4 / authoritative application database" kind="local container service" physicalLocation="Historical Docker: radiomanager-mysql-local · 127.0.0.1:33306" observedStatus="DAEMON UNREACHABLE" sourcePaths="src/RadioManager.Backend/ProcessingService.cs&#10;.AI/project-metadata/local-azure-setup.md" evidence="lsof + docker error; historical container/DB mapping; data directory stat">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#40C9DB;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;spacing=9;" vertex="1" parent="1">
-            <mxGeometry x="1230" y="960" width="420" height="130" as="geometry" />
-          </mxCell>
-        </object>
-        <mxCell id="e16" edge="1" parent="1" source="create" target="raw" value="persist" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#40C9DB;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=0;exitX=0.5;exitY=1;entryX=0.5;entryY=0;">
-          <mxGeometry relative="1" as="geometry">
-            <Array as="points">
-              <mxPoint x="415" y="870" />
-              <mxPoint x="175" y="870" />
-            </Array>
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="e17" edge="1" parent="1" source="webedit" target="raw" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#40C9DB;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=0;exitX=0.5;exitY=1;entryX=0.2;entryY=0;">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="e18" edge="1" parent="1" source="raw" target="dispatch" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#40C9DB;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=0;">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="e19" edge="1" parent="1" source="dispatch" target="workflow" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#40C9DB;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=0;">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="e20" edge="1" parent="1" source="workflow" target="published" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#40C9DB;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=0;">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="e21" edge="1" parent="1" source="published" target="outbound" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#BBA2FF;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;labelBackgroundColor=#0B1120;spacing=5;dashed=0;exitX=1;exitY=0.5;entryX=1;entryY=0.5;">
-          <mxGeometry relative="1" as="geometry">
-            <Array as="points">
-              <mxPoint x="1675" y="1025" />
-              <mxPoint x="1675" y="777" />
-            </Array>
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="boundary" value="&lt;b&gt;External bindings:&lt;/b&gt; #28 bounded public URL acquisition → #14 Internet · #12 GPT-5-mini (GlobalStandard, not EU-only) · #13 hosted Bing citations retained, not crawled · #16 text fallback independent of optional vectors." style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#A4B5CE;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="50" y="1120" width="1600" height="45" as="geometry" />
-        </mxCell>
-        <mxCell id="footer" value="RADIO MANAGER · descriptive working-tree snapshot · 2026-11-14 11:48 UTC+01:00 (UTC+0100) · page 2/3 · native shapes + connectors, all editable" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=11;spacing=16;align=left;verticalAlign=middle;rounded=0;spacing=0;fontColor=#A4B5CE;align=left;" vertex="1" parent="1">
-          <mxGeometry x="60" y="1175" width="1580" height="20" as="geometry" />
-        </mxCell>
-      </root>
-    </mxGraphModel>
-  </diagram>
-  <diagram id="03-numbered-component-inventory" name="03 — Numbered component inventory">
-    <mxGraphModel dx="1700" dy="1200" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1700" pageHeight="1200" math="0" shadow="0" background="#0B1120">
-      <root>
-        <mxCell id="0" />
-        <mxCell id="1" parent="0" />
-        <mxCell id="canvas" value="" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#0B1120;strokeColor=#0B1120;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="0" y="0" width="1700" height="1200" as="geometry" />
-        </mxCell>
-        <mxCell id="title" value="&lt;b&gt;RadioManager · indexed runtime locations&lt;/b&gt;" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=32;spacing=16;align=left;verticalAlign=middle;rounded=0;spacing=0;fontColor=#E5EDF8;align=left;" vertex="1" parent="1">
-          <mxGeometry x="60" y="36" width="1580" height="45" as="geometry" />
-        </mxCell>
-        <mxCell id="subtitle" value="30 entries: deployable processes, meaningful in-process modules, stores, external services, optional capabilities and on-demand CLIs. Not every class is a process." style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;rounded=0;spacing=0;fontColor=#A4B5CE;align=left;" vertex="1" parent="1">
-          <mxGeometry x="50" y="88" width="1600" height="30" as="geometry" />
-        </mxCell>
-        <mxCell id="inventory-note" value="&lt;b&gt;Snapshot 2026-11-14 11:48 UTC+01:00 (UTC+0100)&lt;/b&gt; · Local hosts stopped/not observed; Azure metadata verified, not inference health.&lt;br&gt;Historical and unverified locations are explicit. Full source paths, evidence and details are attached to shapes (Edit Data) and inventory.json. No private configuration read." style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#172238;strokeColor=#A4B5CE;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=15;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="50" y="125" width="1600" height="65" as="geometry" />
-        </mxCell>
-        <mxCell id="inv-1" value="" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#2B405D;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="50" y="210" width="800" height="57" as="geometry" />
-        </mxCell>
-        <mxCell id="badge-1" value="&lt;b&gt;01&lt;/b&gt;" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#1D304A;strokeColor=#73A7FF;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;align=center;spacing=0;" vertex="1" parent="1">
-          <mxGeometry x="59" y="219" width="43" height="39" as="geometry" />
-        </mxCell>
-        <object id="entry-1" label="&lt;b&gt;Aspire AppHost&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#A4B5CE&quot;&gt;Mac · src/RadioManager.AppHost · not observed&lt;/font&gt;" componentNumber="01" componentName="Aspire AppHost" kind="local process" physicalLocation="Mac · src/RadioManager.AppHost" observedStatus="NOT OBSERVED" sourcePaths="src/RadioManager.AppHost/Program.cs" evidence="source + ps snapshot">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;spacing=16;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1">
-            <mxGeometry x="115" y="215" width="720" height="47" as="geometry" />
-          </mxCell>
-        </object>
-        <mxCell id="inv-2" value="" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#2B405D;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="50" y="272" width="800" height="57" as="geometry" />
-        </mxCell>
-        <mxCell id="badge-2" value="&lt;b&gt;02&lt;/b&gt;" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#1D304A;strokeColor=#73A7FF;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;align=center;spacing=0;" vertex="1" parent="1">
-          <mxGeometry x="59" y="281" width="43" height="39" as="geometry" />
-        </mxCell>
-        <object id="entry-2" label="&lt;b&gt;Blazor Web / Kestrel&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#A4B5CE&quot;&gt;Mac · historical https://localhost:7443 · no listener&lt;/font&gt;" componentNumber="02" componentName="Blazor Web / Kestrel" kind="local process" physicalLocation="Mac · historical https://localhost:7443" observedStatus="NO 7443 LISTENER" sourcePaths="src/RadioManager.Web/WebHostSetup.cs&#10;src/RadioManager.Web/Components/Pages/Home.razor" evidence="source + lsof snapshot; origin from existing launcher">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;spacing=16;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1">
-            <mxGeometry x="115" y="277" width="720" height="47" as="geometry" />
-          </mxCell>
-        </object>
-        <mxCell id="inv-3" value="" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#2B405D;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="50" y="334" width="800" height="57" as="geometry" />
-        </mxCell>
-        <mxCell id="badge-3" value="&lt;b&gt;03&lt;/b&gt;" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#1D304A;strokeColor=#73A7FF;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;align=center;spacing=0;" vertex="1" parent="1">
-          <mxGeometry x="59" y="343" width="43" height="39" as="geometry" />
-        </mxCell>
-        <object id="entry-3" label="&lt;b&gt;Telegram host&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#A4B5CE&quot;&gt;Mac · src/RadioManager.Telegram · not observed&lt;/font&gt;" componentNumber="03" componentName="Telegram host" kind="local process" physicalLocation="Mac · src/RadioManager.Telegram" observedStatus="NOT OBSERVED" sourcePaths="src/RadioManager.Telegram/Program.cs" evidence="source + ps snapshot">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;spacing=16;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1">
-            <mxGeometry x="115" y="339" width="720" height="47" as="geometry" />
-          </mxCell>
-        </object>
-        <mxCell id="inv-4" value="" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#2B405D;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="50" y="396" width="800" height="57" as="geometry" />
-        </mxCell>
-        <mxCell id="badge-4" value="&lt;b&gt;04&lt;/b&gt;" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#1D304A;strokeColor=#73A7FF;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;align=center;spacing=0;" vertex="1" parent="1">
-          <mxGeometry x="59" y="405" width="43" height="39" as="geometry" />
-        </mxCell>
-        <object id="entry-4" label="&lt;b&gt;Preparation Worker&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#A4B5CE&quot;&gt;Mac · src/RadioManager.Worker · not observed&lt;/font&gt;" componentNumber="04" componentName="Preparation Worker" kind="local process" physicalLocation="Mac · src/RadioManager.Worker" observedStatus="NOT OBSERVED" sourcePaths="src/RadioManager.Worker/Program.cs" evidence="source + ps snapshot">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;spacing=16;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1">
-            <mxGeometry x="115" y="401" width="720" height="47" as="geometry" />
-          </mxCell>
-        </object>
-        <mxCell id="inv-5" value="" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#2B405D;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="50" y="458" width="800" height="57" as="geometry" />
-        </mxCell>
-        <mxCell id="badge-5" value="&lt;b&gt;05&lt;/b&gt;" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#1D304A;strokeColor=#40C9DB;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;align=center;spacing=0;" vertex="1" parent="1">
-          <mxGeometry x="59" y="467" width="43" height="39" as="geometry" />
-        </mxCell>
-        <object id="entry-5" label="&lt;b&gt;Shared backend / authoritative domain services&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#A4B5CE&quot;&gt;Mac · inside Web / Telegram / Worker · not a service&lt;/font&gt;" componentNumber="05" componentName="Shared backend / authoritative domain services" kind="in-process library" physicalLocation="Inside Web, Telegram and Worker on Mac" observedStatus="SOURCE, NOT A SERVICE" sourcePaths="src/RadioManager.Backend/TopicService.cs&#10;src/RadioManager.Backend/EpisodeService.cs&#10;src/RadioManager.Backend/CompositionService.cs&#10;src/RadioManager.Backend/ProcessingService.cs&#10;src/RadioManager.Backend/ManagedAttachmentStore.cs" evidence="source">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;spacing=16;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1">
-            <mxGeometry x="115" y="463" width="720" height="47" as="geometry" />
-          </mxCell>
-        </object>
-        <mxCell id="inv-6" value="" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#2B405D;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="50" y="520" width="800" height="57" as="geometry" />
-        </mxCell>
-        <mxCell id="badge-6" value="&lt;b&gt;06&lt;/b&gt;" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#1D304A;strokeColor=#F3BF69;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;align=center;spacing=0;" vertex="1" parent="1">
-          <mxGeometry x="59" y="529" width="43" height="39" as="geometry" />
-        </mxCell>
-        <object id="entry-6" label="&lt;b&gt;MySQL 8.4 / authoritative application database&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#A4B5CE&quot;&gt;Historical Mac Docker · 127.0.0.1:33306 · daemon unreachable&lt;/font&gt;" componentNumber="06" componentName="MySQL 8.4 / authoritative application database" kind="local container service" physicalLocation="Historical Docker: radiomanager-mysql-local · 127.0.0.1:33306" observedStatus="DAEMON UNREACHABLE" sourcePaths="src/RadioManager.Backend/ProcessingService.cs&#10;.AI/project-metadata/local-azure-setup.md" evidence="lsof + docker error; historical container/DB mapping; data directory stat">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;spacing=16;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1">
-            <mxGeometry x="115" y="525" width="720" height="47" as="geometry" />
-          </mxCell>
-        </object>
-        <mxCell id="inv-7" value="" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#2B405D;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="50" y="582" width="800" height="57" as="geometry" />
-        </mxCell>
-        <mxCell id="badge-7" value="&lt;b&gt;07&lt;/b&gt;" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#1D304A;strokeColor=#40C9DB;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;align=center;spacing=0;" vertex="1" parent="1">
-          <mxGeometry x="59" y="591" width="43" height="39" as="geometry" />
-        </mxCell>
-        <object id="entry-7" label="&lt;b&gt;Managed original attachment bytes&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#A4B5CE&quot;&gt;Mac · .local/runtime/attachments · exists, 0700&lt;/font&gt;" componentNumber="07" componentName="Managed original attachment bytes" kind="local durable filesystem" physicalLocation="Mac · .local/runtime/attachments" observedStatus="DIRECTORY EXISTS · 0700" sourcePaths="src/RadioManager.Backend/ManagedAttachmentStore.cs" evidence="directory stat + source; runtime mapping historical">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;spacing=16;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1">
-            <mxGeometry x="115" y="587" width="720" height="47" as="geometry" />
-          </mxCell>
-        </object>
-        <mxCell id="inv-8" value="" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#2B405D;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="50" y="644" width="800" height="57" as="geometry" />
-        </mxCell>
-        <mxCell id="badge-8" value="&lt;b&gt;08&lt;/b&gt;" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#1D304A;strokeColor=#40C9DB;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;align=center;spacing=0;" vertex="1" parent="1">
-          <mxGeometry x="59" y="653" width="43" height="39" as="geometry" />
-        </mxCell>
-        <object id="entry-8" label="&lt;b&gt;Web data-protection keys&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#A4B5CE&quot;&gt;Mac · .local/runtime/keys · exists, 0700&lt;/font&gt;" componentNumber="08" componentName="Web data-protection keys" kind="local durable filesystem" physicalLocation="Mac · .local/runtime/keys" observedStatus="DIRECTORY EXISTS · 0700" sourcePaths="src/RadioManager.Web/WebHostSetup.cs" evidence="directory stat + source; runtime mapping historical">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;spacing=16;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1">
-            <mxGeometry x="115" y="649" width="720" height="47" as="geometry" />
-          </mxCell>
-        </object>
-        <mxCell id="inv-9" value="" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#2B405D;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="50" y="706" width="800" height="57" as="geometry" />
-        </mxCell>
-        <mxCell id="badge-9" value="&lt;b&gt;09&lt;/b&gt;" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#1D304A;strokeColor=#BBA2FF;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;align=center;spacing=0;" vertex="1" parent="1">
-          <mxGeometry x="59" y="715" width="43" height="39" as="geometry" />
-        </mxCell>
-        <object id="entry-9" label="&lt;b&gt;Telegram Bot API + dedicated bot&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#A4B5CE&quot;&gt;Telegram · api.telegram.org · bot identity historical&lt;/font&gt;" componentNumber="09" componentName="Telegram Bot API + dedicated bot" kind="external SaaS" physicalLocation="Telegram · https://api.telegram.org" observedStatus="IDENTITY HISTORICAL" sourcePaths="src/RadioManager.Telegram/TelegramApi.cs&#10;.AI/project-metadata/local-azure-setup.md" evidence="source + historical metadata only">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;spacing=16;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1">
-            <mxGeometry x="115" y="711" width="720" height="47" as="geometry" />
-          </mxCell>
-        </object>
-        <mxCell id="inv-10" value="" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#2B405D;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="50" y="768" width="800" height="57" as="geometry" />
-        </mxCell>
-        <mxCell id="badge-10" value="&lt;b&gt;10&lt;/b&gt;" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#1D304A;strokeColor=#BBA2FF;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;align=center;spacing=0;" vertex="1" parent="1">
-          <mxGeometry x="59" y="777" width="43" height="39" as="geometry" />
-        </mxCell>
-        <object id="entry-10" label="&lt;b&gt;Google OAuth&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#A4B5CE&quot;&gt;Google · project radio-manager-514315 · client historical&lt;/font&gt;" componentNumber="10" componentName="Google OAuth" kind="external identity service" physicalLocation="Google Cloud project radio-manager-514315" observedStatus="CLIENT HISTORICAL" sourcePaths="src/RadioManager.Web/WebHostSetup.cs&#10;.AI/project-metadata/local-azure-setup.md" evidence="source + historical metadata only">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;spacing=16;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1">
-            <mxGeometry x="115" y="773" width="720" height="47" as="geometry" />
-          </mxCell>
-        </object>
-        <mxCell id="inv-11" value="" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#2B405D;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="50" y="830" width="800" height="57" as="geometry" />
-        </mxCell>
-        <mxCell id="badge-11" value="&lt;b&gt;11&lt;/b&gt;" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#1D304A;strokeColor=#64D5AE;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;align=center;spacing=0;" vertex="1" parent="1">
-          <mxGeometry x="59" y="839" width="43" height="39" as="geometry" />
-        </mxCell>
-        <object id="entry-11" label="&lt;b&gt;Azure Foundry account / project&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#A4B5CE&quot;&gt;Azure West Europe · rg-radiomanager-dev-weu · ARM verified&lt;/font&gt;" componentNumber="11" componentName="Azure Foundry account / project" kind="managed cloud resource" physicalLocation="Azure West Europe · rg-radiomanager-dev-weu" observedStatus="ARM READBACK VERIFIED" sourcePaths="src/RadioManager.Backend/AzureNewsResearch.cs" evidence="az resource list + account show">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;spacing=16;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1">
-            <mxGeometry x="115" y="835" width="720" height="47" as="geometry" />
-          </mxCell>
-        </object>
-        <mxCell id="inv-12" value="" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#2B405D;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="50" y="892" width="800" height="57" as="geometry" />
-        </mxCell>
-        <mxCell id="badge-12" value="&lt;b&gt;12&lt;/b&gt;" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#1D304A;strokeColor=#64D5AE;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;align=center;spacing=0;" vertex="1" parent="1">
-          <mxGeometry x="59" y="901" width="43" height="39" as="geometry" />
-        </mxCell>
-        <object id="entry-12" label="&lt;b&gt;GPT-5-mini deployment&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#A4B5CE&quot;&gt;Azure Foundry · GlobalStandard gpt-5-mini · ARM Succeeded&lt;/font&gt;" componentNumber="12" componentName="GPT-5-mini deployment" kind="managed model deployment" physicalLocation="Foundry radiomanager-foundry-dev-weu · GlobalStandard" observedStatus="ARM: SUCCEEDED" sourcePaths="src/RadioManager.Backend/PreparationAgents.cs&#10;src/RadioManager.Telegram/TelegramClassifier.cs&#10;src/RadioManager.Telegram/TelegramQueryInterpreter.cs" evidence="az deployment list; historical pilot target; source client wiring">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;spacing=16;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1">
-            <mxGeometry x="115" y="897" width="720" height="47" as="geometry" />
-          </mxCell>
-        </object>
-        <mxCell id="inv-13" value="" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#2B405D;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="50" y="954" width="800" height="57" as="geometry" />
-        </mxCell>
-        <mxCell id="badge-13" value="&lt;b&gt;13&lt;/b&gt;" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#1D304A;strokeColor=#BBA2FF;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;align=center;spacing=0;" vertex="1" parent="1">
-          <mxGeometry x="59" y="963" width="43" height="39" as="geometry" />
-        </mxCell>
-        <object id="entry-13" label="&lt;b&gt;Hosted web_search / Bing grounding&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#A4B5CE&quot;&gt;Microsoft hosted tool via Azure Responses · not EU-only&lt;/font&gt;" componentNumber="13" componentName="Hosted web_search / Bing grounding" kind="external hosted tool" physicalLocation="Microsoft-managed via Azure Responses; geography not EU-bound" observedStatus="INTEGRATION IN SOURCE" sourcePaths="src/RadioManager.Backend/AzureNewsResearch.cs" evidence="source + historical documented data boundary + current resource list">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;spacing=16;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1">
-            <mxGeometry x="115" y="959" width="720" height="47" as="geometry" />
-          </mxCell>
-        </object>
-        <mxCell id="inv-14" value="" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#2B405D;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="50" y="1016" width="800" height="57" as="geometry" />
-        </mxCell>
-        <mxCell id="badge-14" value="&lt;b&gt;14&lt;/b&gt;" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#1D304A;strokeColor=#BBA2FF;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;align=center;spacing=0;" vertex="1" parent="1">
-          <mxGeometry x="59" y="1025" width="43" height="39" as="geometry" />
-        </mxCell>
-        <object id="entry-14" label="&lt;b&gt;Public source websites&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#A4B5CE&quot;&gt;Public Internet · original submitted public URLs&lt;/font&gt;" componentNumber="14" componentName="Public source websites" kind="external public HTTP(S)" physicalLocation="Internet · original submitted public URLs" observedStatus="REACHED ONLY WHEN USED" sourcePaths="src/RadioManager.Backend/WebSourceService.cs" evidence="source">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;spacing=16;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1">
-            <mxGeometry x="115" y="1021" width="720" height="47" as="geometry" />
-          </mxCell>
-        </object>
-        <mxCell id="inv-15" value="" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#2B405D;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="50" y="1078" width="800" height="57" as="geometry" />
-        </mxCell>
-        <mxCell id="badge-15" value="&lt;b&gt;15&lt;/b&gt;" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#1D304A;strokeColor=#40C9DB;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;align=center;spacing=0;" vertex="1" parent="1">
-          <mxGeometry x="59" y="1087" width="43" height="39" as="geometry" />
-        </mxCell>
-        <object id="entry-15" label="&lt;b&gt;Preparation workflow + specialised agents&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#A4B5CE&quot;&gt;Mac · inside Worker / shared backend · source implemented&lt;/font&gt;" componentNumber="15" componentName="Preparation workflow + specialised agents" kind="in-process module" physicalLocation="Worker → RadioManager.Backend on Mac" observedStatus="SOURCE, NOT DEPLOYED HERE" sourcePaths="src/RadioManager.Backend/TextPreparationService.cs&#10;src/RadioManager.Backend/PreparationAgents.cs&#10;src/RadioManager.Backend/SourceFidelity.cs&#10;src/RadioManager.Backend/SourcePassages.cs&#10;src/RadioManager.Backend/HeadlineClaims.cs&#10;src/RadioManager.Backend/PreparationStorage.cs&#10;src/RadioManager.Backend/AzureNewsResearch.cs" evidence="source">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;spacing=16;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1">
-            <mxGeometry x="115" y="1083" width="720" height="47" as="geometry" />
-          </mxCell>
-        </object>
-        <mxCell id="inv-16" value="" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#2B405D;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="875" y="210" width="800" height="57" as="geometry" />
-        </mxCell>
-        <mxCell id="badge-16" value="&lt;b&gt;16&lt;/b&gt;" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#1D304A;strokeColor=#40C9DB;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;align=center;spacing=0;" vertex="1" parent="1">
-          <mxGeometry x="884" y="219" width="43" height="39" as="geometry" />
-        </mxCell>
-        <object id="entry-16" label="&lt;b&gt;Archive search / closed factual queries&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#A4B5CE&quot;&gt;Mac · shared backend in Web / Telegram / Worker&lt;/font&gt;" componentNumber="16" componentName="Archive search / closed factual queries" kind="in-process module" physicalLocation="Shared backend inside Web, Telegram and Worker" observedStatus="TEXT FALLBACK IN SOURCE" sourcePaths="src/RadioManager.Backend/TextSearchService.cs&#10;src/RadioManager.Backend/HybridSearchService.cs&#10;src/RadioManager.Backend/RadioQueryService.cs" evidence="source">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;spacing=16;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1">
-            <mxGeometry x="940" y="215" width="720" height="47" as="geometry" />
-          </mxCell>
-        </object>
-        <mxCell id="inv-17" value="" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#2B405D;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="875" y="272" width="800" height="57" as="geometry" />
-        </mxCell>
-        <mxCell id="badge-17" value="&lt;b&gt;17&lt;/b&gt;" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#1D304A;strokeColor=#40C9DB;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;align=center;spacing=0;" vertex="1" parent="1">
-          <mxGeometry x="884" y="281" width="43" height="39" as="geometry" />
-        </mxCell>
-        <object id="entry-17" label="&lt;b&gt;Telegram intake / routing / delivery modules&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#A4B5CE&quot;&gt;Mac · inside Telegram host · mention gate code only, stopped&lt;/font&gt;" componentNumber="17" componentName="Telegram intake / routing / delivery modules" kind="in-process module" physicalLocation="Inside Telegram host on Mac" observedStatus="MENTION GATE: CODE ONLY" sourcePaths="src/RadioManager.Telegram/TelegramIntake.cs&#10;src/RadioManager.Telegram/TelegramInbox.cs&#10;src/RadioManager.Telegram/TelegramRouting.cs&#10;src/RadioManager.Telegram/TelegramClassifier.cs&#10;src/RadioManager.Telegram/TelegramQueryInterpreter.cs&#10;src/RadioManager.Telegram/TelegramMedia.cs&#10;src/RadioManager.Telegram/TelegramNotifications.cs&#10;src/RadioManager.Telegram/TelegramReviewCallbacks.cs&#10;src/RadioManager.Backend/TelegramReviewService.cs" evidence="current working source; no running host">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;spacing=16;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1">
-            <mxGeometry x="940" y="277" width="720" height="47" as="geometry" />
-          </mxCell>
-        </object>
-        <mxCell id="inv-18" value="" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#2B405D;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="875" y="334" width="800" height="57" as="geometry" />
-        </mxCell>
-        <mxCell id="badge-18" value="&lt;b&gt;18&lt;/b&gt;" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#1D304A;strokeColor=#40C9DB;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;align=center;spacing=0;" vertex="1" parent="1">
-          <mxGeometry x="884" y="343" width="43" height="39" as="geometry" />
-        </mxCell>
-        <object id="entry-18" label="&lt;b&gt;Quartz preparation scheduler / dispatcher&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#A4B5CE&quot;&gt;Mac · inside Worker; persistent MySQL tables · stopped&lt;/font&gt;" componentNumber="18" componentName="Quartz preparation scheduler / dispatcher" kind="in-process scheduler" physicalLocation="Inside preparation Worker; persistent tables in MySQL" observedStatus="NOT OBSERVED RUNNING" sourcePaths="src/RadioManager.Worker/DurablePreparationRunner.cs&#10;src/RadioManager.Worker/PreparationDispatcher.cs" evidence="source">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;spacing=16;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1">
-            <mxGeometry x="940" y="339" width="720" height="47" as="geometry" />
-          </mxCell>
-        </object>
-        <mxCell id="inv-19" value="" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#2B405D;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="875" y="396" width="800" height="57" as="geometry" />
-        </mxCell>
-        <mxCell id="badge-19" value="&lt;b&gt;19&lt;/b&gt;" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#1D304A;strokeColor=#F3BF69;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;align=center;spacing=0;" vertex="1" parent="1">
-          <mxGeometry x="884" y="405" width="43" height="39" as="geometry" />
-        </mxCell>
-        <object id="entry-19" label="&lt;b&gt;Vector-maintenance Worker mode&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#A4B5CE&quot;&gt;Mac · Worker --vector-maintain · optional, not observed&lt;/font&gt;" componentNumber="19" componentName="Vector-maintenance Worker mode" kind="optional separate local process" physicalLocation="Mac · RadioManager.Worker --vector-maintain" observedStatus="NOT OBSERVED" sourcePaths="src/RadioManager.Worker/VectorWorker.cs&#10;src/RadioManager.Worker/DurableVectorRunner.cs&#10;src/RadioManager.Backend/VectorIndexMaintenance.cs&#10;src/RadioManager.Backend/VectorMaterial.cs" evidence="source + ps snapshot; disabled in historical pilot">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;spacing=16;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1">
-            <mxGeometry x="940" y="401" width="720" height="47" as="geometry" />
-          </mxCell>
-        </object>
-        <mxCell id="inv-20" value="" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#2B405D;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="875" y="458" width="800" height="57" as="geometry" />
-        </mxCell>
-        <mxCell id="badge-20" value="&lt;b&gt;20&lt;/b&gt;" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#1D304A;strokeColor=#F3BF69;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;align=center;spacing=0;" vertex="1" parent="1">
-          <mxGeometry x="884" y="467" width="43" height="39" as="geometry" />
-        </mxCell>
-        <object id="entry-20" label="&lt;b&gt;Qdrant derived vector store&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#A4B5CE&quot;&gt;Optional configured service URI unknown · no Mac :6333&lt;/font&gt;" componentNumber="20" componentName="Qdrant derived vector store" kind="optional external service" physicalLocation="Configured URI not read; no Mac :6333 listener" observedStatus="NO APP ENDPOINT VERIFIED" sourcePaths="src/RadioManager.Backend/VectorAdapters.cs&#10;src/RadioManager.Backend/VectorServices.cs" evidence="source + lsof snapshot; no private configuration read">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;spacing=16;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1">
-            <mxGeometry x="940" y="463" width="720" height="47" as="geometry" />
-          </mxCell>
-        </object>
-        <mxCell id="inv-21" value="" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#2B405D;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="875" y="520" width="800" height="57" as="geometry" />
-        </mxCell>
-        <mxCell id="badge-21" value="&lt;b&gt;21&lt;/b&gt;" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#1D304A;strokeColor=#F3BF69;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;align=center;spacing=0;" vertex="1" parent="1">
-          <mxGeometry x="884" y="529" width="43" height="39" as="geometry" />
-        </mxCell>
-        <object id="entry-21" label="&lt;b&gt;Ollama embedding service&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#A4B5CE&quot;&gt;Mac :11434 listeners (shared); app URI/model/use unknown&lt;/font&gt;" componentNumber="21" componentName="Ollama embedding service" kind="optional service / shared host runtime" physicalLocation="Mac listeners: 127.0.0.1:11434 and *:11434" observedStatus="LISTENERS ≠ APP WIRING" sourcePaths="src/RadioManager.Backend/VectorAdapters.cs&#10;src/RadioManager.Backend/VectorServices.cs" evidence="lsof snapshot; source adapter only">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;spacing=16;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1">
-            <mxGeometry x="940" y="525" width="720" height="47" as="geometry" />
-          </mxCell>
-        </object>
-        <mxCell id="inv-22" value="" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#2B405D;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="875" y="582" width="800" height="57" as="geometry" />
-        </mxCell>
-        <mxCell id="badge-22" value="&lt;b&gt;22&lt;/b&gt;" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#1D304A;strokeColor=#F3BF69;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;align=center;spacing=0;" vertex="1" parent="1">
-          <mxGeometry x="884" y="591" width="43" height="39" as="geometry" />
-        </mxCell>
-        <object id="entry-22" label="&lt;b&gt;Image understanding / validation adapter&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#A4B5CE&quot;&gt;Mac · inside Telegram and/or Worker · historically disabled&lt;/font&gt;" componentNumber="22" componentName="Image understanding / validation adapter" kind="optional in-process module" physicalLocation="Backend inside Telegram and/or preparation Worker" observedStatus="HISTORICALLY DISABLED" sourcePaths="src/RadioManager.Backend/ImagePreparation.cs&#10;src/RadioManager.Backend/SubmissionMedia.cs" evidence="source">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;spacing=16;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1">
-            <mxGeometry x="940" y="587" width="720" height="47" as="geometry" />
-          </mxCell>
-        </object>
-        <mxCell id="inv-23" value="" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#2B405D;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="875" y="644" width="800" height="57" as="geometry" />
-        </mxCell>
-        <mxCell id="badge-23" value="&lt;b&gt;23&lt;/b&gt;" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#1D304A;strokeColor=#F3BF69;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;align=center;spacing=0;" vertex="1" parent="1">
-          <mxGeometry x="884" y="653" width="43" height="39" as="geometry" />
-        </mxCell>
-        <object id="entry-23" label="&lt;b&gt;Image-capable model endpoint&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#A4B5CE&quot;&gt;Optional external provider / model / region UNVERIFIED&lt;/font&gt;" componentNumber="23" componentName="Image-capable model endpoint" kind="optional external provider" physicalLocation="Provider / deployment / physical region unverified" observedStatus="NO ENDPOINT VERIFIED" sourcePaths="src/RadioManager.Backend/ImagePreparation.cs" evidence="source">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;spacing=16;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1">
-            <mxGeometry x="940" y="649" width="720" height="47" as="geometry" />
-          </mxCell>
-        </object>
-        <mxCell id="inv-24" value="" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#2B405D;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="875" y="706" width="800" height="57" as="geometry" />
-        </mxCell>
-        <mxCell id="badge-24" value="&lt;b&gt;24&lt;/b&gt;" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#1D304A;strokeColor=#F3BF69;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;align=center;spacing=0;" vertex="1" parent="1">
-          <mxGeometry x="884" y="715" width="43" height="39" as="geometry" />
-        </mxCell>
-        <object id="entry-24" label="&lt;b&gt;Voice validation / transcription adapter&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#A4B5CE&quot;&gt;Mac · inside Telegram and/or Worker · historically disabled&lt;/font&gt;" componentNumber="24" componentName="Voice validation / transcription adapter" kind="optional in-process module" physicalLocation="Backend inside Telegram and/or preparation Worker" observedStatus="HISTORICALLY DISABLED" sourcePaths="src/RadioManager.Backend/VoicePreparation.cs&#10;src/RadioManager.Backend/SubmissionMedia.cs" evidence="source">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;spacing=16;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1">
-            <mxGeometry x="940" y="711" width="720" height="47" as="geometry" />
-          </mxCell>
-        </object>
-        <mxCell id="inv-25" value="" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#2B405D;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="875" y="768" width="800" height="57" as="geometry" />
-        </mxCell>
-        <mxCell id="badge-25" value="&lt;b&gt;25&lt;/b&gt;" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#1D304A;strokeColor=#F3BF69;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;align=center;spacing=0;" vertex="1" parent="1">
-          <mxGeometry x="884" y="777" width="43" height="39" as="geometry" />
-        </mxCell>
-        <object id="entry-25" label="&lt;b&gt;Transcription model endpoint&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#A4B5CE&quot;&gt;Optional external provider / model / region UNVERIFIED&lt;/font&gt;" componentNumber="25" componentName="Transcription model endpoint" kind="optional external provider" physicalLocation="Provider / model / physical region unverified" observedStatus="NO ENDPOINT VERIFIED" sourcePaths="src/RadioManager.Backend/VoicePreparation.cs" evidence="source">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;spacing=16;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1">
-            <mxGeometry x="940" y="773" width="720" height="47" as="geometry" />
-          </mxCell>
-        </object>
-        <mxCell id="inv-26" value="" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#2B405D;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="875" y="830" width="800" height="57" as="geometry" />
-        </mxCell>
-        <mxCell id="badge-26" value="&lt;b&gt;26&lt;/b&gt;" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#1D304A;strokeColor=#F3BF69;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;align=center;spacing=0;" vertex="1" parent="1">
-          <mxGeometry x="884" y="839" width="43" height="39" as="geometry" />
-        </mxCell>
-        <object id="entry-26" label="&lt;b&gt;FFmpeg audio decoder&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#A4B5CE&quot;&gt;Mac · configured executable path not read · optional&lt;/font&gt;" componentNumber="26" componentName="FFmpeg audio decoder" kind="optional local subprocess" physicalLocation="Mac · operator-configured absolute executable path" observedStatus="RUNTIME PATH NOT READ" sourcePaths="src/RadioManager.Backend/VoicePreparation.cs" evidence="source">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;spacing=16;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1">
-            <mxGeometry x="940" y="835" width="720" height="47" as="geometry" />
-          </mxCell>
-        </object>
-        <mxCell id="inv-27" value="" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#2B405D;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="875" y="892" width="800" height="57" as="geometry" />
-        </mxCell>
-        <mxCell id="badge-27" value="&lt;b&gt;27&lt;/b&gt;" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#1D304A;strokeColor=#73A7FF;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;align=center;spacing=0;" vertex="1" parent="1">
-          <mxGeometry x="884" y="901" width="43" height="39" as="geometry" />
-        </mxCell>
-        <object id="entry-27" label="&lt;b&gt;Presenter browser&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#A4B5CE&quot;&gt;Local browser → historical localhost:7443 · not inspected&lt;/font&gt;" componentNumber="27" componentName="Presenter browser" kind="interactive client" physicalLocation="Local browser → historical localhost:7443 origin" observedStatus="BROWSER NOT INSPECTED" sourcePaths="src/RadioManager.Web/Components/Pages/Home.razor" evidence="source">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;spacing=16;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1">
-            <mxGeometry x="940" y="897" width="720" height="47" as="geometry" />
-          </mxCell>
-        </object>
-        <mxCell id="inv-28" value="" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#2B405D;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="875" y="954" width="800" height="57" as="geometry" />
-        </mxCell>
-        <mxCell id="badge-28" value="&lt;b&gt;28&lt;/b&gt;" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#1D304A;strokeColor=#40C9DB;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;align=center;spacing=0;" vertex="1" parent="1">
-          <mxGeometry x="884" y="963" width="43" height="39" as="geometry" />
-        </mxCell>
-        <object id="entry-28" label="&lt;b&gt;Public URL acquisition boundary&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#A4B5CE&quot;&gt;Mac · inside Worker / shared backend · not a service&lt;/font&gt;" componentNumber="28" componentName="Public URL acquisition boundary" kind="in-process module" physicalLocation="Worker → shared backend on Mac" observedStatus="SOURCE, NOT A SERVICE" sourcePaths="src/RadioManager.Backend/WebSourceService.cs" evidence="source">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;spacing=16;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1">
-            <mxGeometry x="940" y="959" width="720" height="47" as="geometry" />
-          </mxCell>
-        </object>
-        <mxCell id="inv-29" value="" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#2B405D;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="875" y="1016" width="800" height="57" as="geometry" />
-        </mxCell>
-        <mxCell id="badge-29" value="&lt;b&gt;29&lt;/b&gt;" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#1D304A;strokeColor=#73A7FF;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;align=center;spacing=0;" vertex="1" parent="1">
-          <mxGeometry x="884" y="1025" width="43" height="39" as="geometry" />
-        </mxCell>
-        <object id="entry-29" label="&lt;b&gt;Private local launch supervisor&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#A4B5CE&quot;&gt;Mac · .AI/tools/run-local-runtime.py · not observed&lt;/font&gt;" componentNumber="29" componentName="Private local launch supervisor" kind="local Python process" physicalLocation="Mac · .AI/tools/run-local-runtime.py" observedStatus="NOT OBSERVED" sourcePaths=".AI/tools/run-local-runtime.py" evidence="launcher source + ps snapshot">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;spacing=16;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1">
-            <mxGeometry x="940" y="1021" width="720" height="47" as="geometry" />
-          </mxCell>
-        </object>
-        <mxCell id="inv-30" value="" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#111D30;strokeColor=#2B405D;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="875" y="1078" width="800" height="57" as="geometry" />
-        </mxCell>
-        <mxCell id="badge-30" value="&lt;b&gt;30&lt;/b&gt;" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=#1D304A;strokeColor=#73A7FF;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=20;spacing=16;align=left;verticalAlign=middle;align=center;spacing=0;" vertex="1" parent="1">
-          <mxGeometry x="884" y="1087" width="43" height="39" as="geometry" />
-        </mxCell>
-        <object id="entry-30" label="&lt;b&gt;Migration / offline recovery CLIs&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#A4B5CE&quot;&gt;Mac · Worker --migrate / tools/offline-recovery.py · on demand&lt;/font&gt;" componentNumber="30" componentName="Migration / offline recovery CLIs" kind="operator-invoked tools, not resident" physicalLocation="Mac · Worker --migrate; tools/offline-recovery.py" observedStatus="NOT RUN FOR THIS DIAGRAM" sourcePaths="src/RadioManager.Backend/SchemaMigrator.cs&#10;tools/offline-recovery.py" evidence="source">
-          <mxCell style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;spacing=16;align=left;verticalAlign=middle;spacing=0;" vertex="1" parent="1">
-            <mxGeometry x="940" y="1083" width="720" height="47" as="geometry" />
-          </mxCell>
-        </object>
-        <mxCell id="inventory-bottom" value="MySQL is authoritative; Qdrant is derived. Originals + DB require coordinated backup. No cloud app hosting or tunnel identified in the checked resource group." style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=14;spacing=16;align=left;verticalAlign=middle;rounded=0;spacing=0;fontColor=#A4B5CE;align=left;" vertex="1" parent="1">
-          <mxGeometry x="55" y="1145" width="1590" height="28" as="geometry" />
-        </mxCell>
-        <mxCell id="footer" value="RADIO MANAGER · descriptive working-tree snapshot · 2026-11-14 11:48 UTC+01:00 (UTC+0100) · page 3/3 · native shapes + connectors, all editable" style="rounded=1;arcSize=9;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=1.5;fontColor=#E5EDF8;fontFamily=Helvetica;fontSize=11;spacing=16;align=left;verticalAlign=middle;rounded=0;spacing=0;fontColor=#A4B5CE;align=left;" vertex="1" parent="1">
-          <mxGeometry x="60" y="1175" width="1580" height="20" as="geometry" />
+        <mxCell id="uncertain" parent="1" vertex="1" value="An uncertain commit is not permission to delete staged originals. A data restore does not by itself recover authentication or switch Telegram delivery." style="text;html=0;align=left;whiteSpace=wrap;fontFamily=Helvetica;fontSize=17;fontColor=#213F49;strokeColor=none;fillColor=none;">
+          <mxGeometry as="geometry" x="40" y="625" width="1120" height="60" />
         </mxCell>
       </root>
     </mxGraphModel>

@@ -3,7 +3,6 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using RadioManager.Backend;
 using RadioManager.Telegram;
-using RadioManager.Worker;
 
 namespace RadioManager.Cloud;
 

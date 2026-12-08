@@ -29,7 +29,7 @@ RUN dotnet restore src/RadioManager.Cloud/RadioManager.Cloud.csproj --locked-mod
 # Tests run only on an explicitly owned disposable fixture, never during build.
 # This SDK target is not a production image and is not copied into either final.
 FROM source AS qualification-web
-COPY tests/ ./tests/
+COPY tests/RadioManager.Web.Tests/ ./tests/RadioManager.Web.Tests/
 RUN dotnet restore tests/RadioManager.Web.Tests/RadioManager.Web.Tests.csproj --locked-mode \
     && dotnet build tests/RadioManager.Web.Tests/RadioManager.Web.Tests.csproj --configuration Release --no-restore
 ENV HOME=/tmp \
@@ -40,6 +40,8 @@ ENTRYPOINT ["dotnet"]
 
 FROM qualification-web AS qualification
 USER root
+# Also includes shared test sources linked by the Storage test project.
+COPY tests/ ./tests/
 RUN dotnet restore tests/RadioManager.Storage.Tests/RadioManager.Storage.Tests.csproj --locked-mode \
     && dotnet build tests/RadioManager.Storage.Tests/RadioManager.Storage.Tests.csproj --configuration Release --no-restore
 USER $APP_UID

@@ -1,7 +1,0 @@
-CREATE TABLE IF NOT EXISTS NewsReportWording (
- Id TINYINT NOT NULL PRIMARY KEY,
- Opening TEXT NOT NULL,
- Closing TEXT NOT NULL,
- Revision BIGINT NOT NULL,
- CONSTRAINT CK_NewsReportWording_Singleton CHECK (Id = 1 AND Revision > 0)
-) ENGINE=InnoDB;

@@ -2,15 +2,12 @@ using System.Globalization;
 using System.Net.Mail;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using MySqlConnector;
 using RadioManager.Backend;
 
 namespace RadioManager.Web;
 
-internal sealed record LocalStorageSettings(string Connection, string Attachments, string Keys);
-
 internal sealed record PrivateSettings(string ClientId, string ClientSecret, string[] Emails,
-    LocalStorageSettings? LocalStorage, Uri Origin, bool AzureStorage, bool AzureContainerApps)
+    Uri Origin, bool AzureContainerApps)
 {
     internal static PrivateSettings Read(IConfiguration configuration)
     {
@@ -20,25 +17,12 @@ internal sealed record PrivateSettings(string ClientId, string ClientSecret, str
         var secret = Required("Google:ClientSecret");
         var emails = configuration.GetSection("Google:ApprovedEmails").Get<string[]>() ?? [];
         if (emails.Length == 0 || emails.Any(e => !ValidEmail(e))) throw new InvalidOperationException("Configure Google:ApprovedEmails as explicit email addresses.");
-        var azureStorage = Mode("RadioManager:StorageMode", "MySql", "Azure");
+        if (configuration["RadioManager:StorageMode"] is { } storage && storage != "Azure")
+            throw new InvalidOperationException("Azure Storage is the only supported storage mode.");
         var azureContainerApps = Mode("RadioManager:HostingMode", "DirectTls", "AzureContainerApps");
-        if (azureContainerApps && !azureStorage)
-            throw new InvalidOperationException("AzureContainerApps hosting requires explicit Azure storage mode.");
-        LocalStorageSettings? local = null;
-        if (!azureStorage)
-        {
-            var connection = Required("RadioManager:MySql");
-            _ = new MySqlConnectionStringBuilder(connection);
-            var attachments = Required("RadioManager:Attachments");
-            var keys = Required("RadioManager:DataProtectionKeys");
-            if (!Path.IsPathFullyQualified(attachments) || !Path.IsPathFullyQualified(keys) || !Directory.Exists(keys)
-                || (File.GetAttributes(keys) & FileAttributes.ReparsePoint) != 0)
-                throw new InvalidOperationException("Provision absolute private attachment and key directories.");
-            local = new(connection, attachments, keys);
-        }
         var origin = PresenterLinks.ReadOrigin(Required("RadioManager:PublicOrigin"))
             ?? throw new InvalidOperationException("PublicOrigin must be an HTTPS origin without path, query or credentials.");
-        return new(id, secret, emails, local, origin, azureStorage, azureContainerApps);
+        return new(id, secret, emails, origin, azureContainerApps);
 
         bool Mode(string name, string localValue, string cloudValue) => configuration[name] switch
         {

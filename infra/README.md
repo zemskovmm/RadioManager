@@ -1,4 +1,9 @@
-# Azure deployment
+# Azure Storage deployment guide
+
+This descriptive guide reflects the checked-in templates and runtime. Product and
+engineering authority remain in [`.idd/`](../.idd/intent/INDEX.md). It is not
+evidence that resources, images or an application have been deployed. Local
+launch settings belong to the [AppHost contract](../src/RadioManager.AppHost/Program.cs).
 
 These resource-group-scoped templates separate low-change infrastructure from
 application releases. They do not deploy or alter Azure AI Foundry resources.
@@ -34,8 +39,9 @@ resource group already contains resources outside these templates.
 Local compilation/lint does not contact the target resource group:
 
 ```sh
-az bicep build --file infra/foundation.bicep --stdout > "$TMPDIR/radiomanager-foundation.json"
-az bicep build --file infra/application.bicep --stdout > "$TMPDIR/radiomanager-application.json"
+mkdir -p .AI/infra-checks
+az bicep build --file infra/foundation.bicep --stdout > .AI/infra-checks/foundation.json
+az bicep build --file infra/application.bicep --stdout > .AI/infra-checks/application.json
 az bicep lint --file infra/foundation.bicep
 az bicep lint --file infra/application.bicep
 ```
@@ -136,7 +142,7 @@ workspace objects or weakening the web readiness check.
 | Scheduled backup | `dotnet RadioManager.Cloud.dll backup` | Opt-in daily export, separate recovery identity, one replica, retry limit 0, bounded timeout |
 
 Each container requests 0.25 vCPU / 0.5 GiB. The cloud executable is distinct
-from the existing long-running Worker. Both commands must finish; reconciliation
+from the local Web-only AppHost; they use the same Azure Storage work state. Each job must finish; reconciliation
 only uses Storage and receives no model or Telegram credentials. Event evaluation
 polls every 60 seconds; it uses managed identity, not a Storage connection string.
 The execution cap is **not** a global distributed lock: durable leases, attempt
@@ -195,21 +201,11 @@ Application outputs: `webAppName`, `webAppId`, `platformUrl`, `publicUrl`,
 (`/telegram/webhook`), `workJobName`, `workJobId`, `reconcileJobName`,
 `reconcileJobId`, `backupJob` (empty when disabled), `deployedImages`. Register the emitted callback on the existing
 Google Web OAuth client and register the emitted Telegram webhook with its
-matching secret only after verified readiness and the owned polling-to-webhook cutover. Default
+matching secret only after verifying readiness and confirming no competing receiver is active. Default
 `publicUrl` is `https://<prefix>-web.<environmentDefaultDomain>`. A public-origin
 override does not provision a custom domain or certificate.
 
-## Offline migration and recovery commands
-
-`dotnet RadioManager.Cloud.dll migrate-mysql --quiesced` reads a consistent,
-read-only MySQL snapshot and prepares a private staging archive plus a sibling
-`.report.json`. Supply `RADIOMANAGER_MIGRATION_MYSQL`,
-`RADIOMANAGER_MIGRATION_ATTACHMENTS` and `RADIOMANAGER_MIGRATION_ARCHIVE` through
-protected environment configuration, never command-line credentials. The original
-attachment directory must exist and the output archive must be a new file in a
-private directory. Telegram conversion is registered automatically. Exit 3 and
-`CloudMigrationBlocked` mean unresolved mappings; opaque archived rows do not
-make those operational states safe to activate.
+## Storage backup and recovery
 
 `dotnet RadioManager.Cloud.dll restore --quiesced --activate` reads
 `RADIOMANAGER_RESTORE_ARCHIVE` and the normal managed-identity workspace settings.
@@ -230,7 +226,7 @@ Private originals and authentication keys must never enter image layers or Git.
 ## Operational boundaries
 
 - Only the Consumption profile exists. There is no Log Analytics workspace,
-  retained platform log destination, database, Qdrant, Key Vault, Azure Files,
+  retained platform log destination, separate database or vector server, Key Vault, Azure Files,
   private endpoint, load balancer or always-running worker. Cold starts and lost
   in-memory Blazor circuits after idle shutdown are expected; saved state and
   cookie keys must be durable. No retained logs means investigations need safe

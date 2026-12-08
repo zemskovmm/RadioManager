@@ -5,7 +5,6 @@ using System.Text.Json;
 using Azure.Core.Pipeline;
 using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
-using MySqlConnector;
 using RadioManager.Backend;
 using RadioManager.Cloud;
 using RadioManager.Storage;
@@ -21,9 +20,6 @@ public static class CloudMaintenanceTests
         if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(root, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         var values = new Dictionary<string, string?>
         {
-            ["RADIOMANAGER_MIGRATION_MYSQL"] = "Server=127.0.0.1;Port=1;Database=synthetic;User ID=synthetic;Password=never-print-this-marker;Connection Timeout=1;Pooling=false",
-            ["RADIOMANAGER_MIGRATION_ATTACHMENTS"] = root,
-            ["RADIOMANAGER_MIGRATION_ARCHIVE"] = Path.Combine(root, "staging.zip"),
             ["AZURE_CLIENT_ID"] = "50000000-0000-0000-0000-000000000001",
             ["RADIOMANAGER_RECOVERY_CLIENT_ID"] = "50000000-0000-0000-0000-000000000001",
             ["RADIOMANAGER_RUNTIME_CLIENT_IDS"] = "50000000-0000-0000-0000-000000000002,50000000-0000-0000-0000-000000000003",
@@ -41,15 +37,14 @@ public static class CloudMaintenanceTests
         AzureWorkspace Target() { calls++; return workspace; }
         try
         {
-            foreach (var args in new[] { new[] { "migrate-mysql" }, ["migrate-mysql", "--activate"], ["restore"], ["restore", "--activate"],
+            // Even a fully specified retired invocation must not open a client.
+            foreach (var args in new[] { new[] { "migrate-mysql", "--quiesced" }, ["restore"], ["restore", "--activate"],
                 ["restore", "--quiesced"], ["restore", "--activate", "--quiesced"], ["backup", "--quiesced"], ["restore", "--quiesced", "--activate", "secret-input"] })
             {
                 var reads = 0;
                 var denied = await Invoke(args, Target, new() { ReadEnvironment = _ => { reads++; throw new Exception("never-print-this-marker"); } });
                 check(denied.Code == 2 && reads == 0 && calls == 0 && !denied.Output.Contains("secret-input"), "maintenance: closed command/quiescence/activation syntax before configuration or clients: " + string.Join(' ', args.Take(3)));
             }
-            var unavailable = await Invoke(["migrate-mysql", "--quiesced"], Target, clients);
-            check(unavailable.Code == 1 && calls == 0 && unavailable.Output == "CloudMaintenanceUnavailable\n", "maintenance: explicit quiesced migration reaches only supplied source; failure redacts connection/password");
             foreach (var (key, value) in new (string, string?)[]
             {
                 ("AZURE_CLIENT_ID", "50000000-0000-0000-0000-000000000002"),
@@ -133,52 +128,8 @@ public static class CloudMaintenanceTests
                 var cancelled = await Invoke(["backup"], Target, clients, stopped.Token);
                 check(cancelled.Code == 1 && calls == 0 && cancelled.Output == "CloudCancelled\n", "maintenance: cancellation before work does not construct storage clients");
             }
-            var mysql = Environment.GetEnvironmentVariable("RADIOMANAGER_TEST_MYSQL");
-            if (mysql is not null) await MySqlCommands(mysql, storage, root, values, clients, check);
-            else Console.WriteLine("SKIP maintenance MySQL command checks: isolated RADIOMANAGER_TEST_MYSQL not supplied.");
         }
         finally { Directory.Delete(root, recursive: true); }
-    }
-
-    private static async Task MySqlCommands(string mysql, string storage, string root, Dictionary<string, string?> values,
-        CloudMaintenanceClients clients, Action<bool, string> check)
-    {
-        // The supplied database is NEVER read. Create and operate only on this exact owned random database.
-        var settings = new MySqlConnectionStringBuilder(mysql) { Database = "" };
-        if (settings.Server is not ("localhost" or "127.0.0.1" or "::1")) throw new InvalidOperationException("Only an explicit loopback fixture is permitted.");
-        var name = "rm_maintenance_test_" + Guid.NewGuid().ToString("N");
-        await using var admin = new MySqlConnection(settings.ConnectionString); await admin.OpenAsync();
-        await using (var create = new MySqlCommand("CREATE DATABASE `" + name + "` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin", admin)) await create.ExecuteNonQueryAsync();
-        try
-        {
-            settings.Database = name; await SchemaMigrator.ApplyAsync(settings.ConnectionString);
-            await using var source = new MySqlConnection(settings.ConnectionString); await source.OpenAsync();
-            await using (var seed = new MySqlCommand("INSERT INTO TelegramPollState VALUES (900,17)", source)) await seed.ExecuteNonQueryAsync();
-            values["RADIOMANAGER_MIGRATION_MYSQL"] = settings.ConnectionString;
-            var path = Path.Combine(root, "mysql.zip"); values["RADIOMANAGER_MIGRATION_ARCHIVE"] = path;
-            var prepared = await Invoke(["migrate-mysql", "--quiesced"], () => throw new Exception("must not construct"), clients);
-            var report = JsonSerializer.Deserialize<CloudMigrationReport>(await File.ReadAllTextAsync(path + ".report.json"))!;
-            check(prepared.Code == 0 && report.CutoverAllowed && report.SourceRows["TelegramPollState"] == 1, "maintenance: actual MySQL CLI stages snapshot plus schema-specific Telegram conversion and private source-count report");
-            values["RADIOMANAGER_RESTORE_ARCHIVE"] = path;
-            var target = AzureWorkspace.FromConnectionString(storage, "mm" + Guid.NewGuid().ToString("N")[..24], "radiomanagertests"); await target.InitializeAsync();
-            var imported = await Invoke(["restore", "--quiesced", "--activate"], () => target, clients);
-            check(imported.Code == 0 && (await target.ReadAsync()).Keys("telegram-poll-cursor:").Count() == 1, "maintenance: prepared MySQL CLI archive activates real typed Telegram record through explicit restore");
-            var reused = await Invoke(["migrate-mysql", "--quiesced"], () => target, clients);
-            check(reused.Code == 2, "maintenance: migration never overwrites prior archive/report");
-            await using (var seed = new MySqlCommand("INSERT INTO TelegramUpdates (BotId,UpdateId,Payload,Attempts,Outcome) VALUES (900,1,'{\"update_id\":1}',2,'unsupported-legacy-outcome')", source)) await seed.ExecuteNonQueryAsync();
-            var blockedPath = Path.Combine(root, "mysql-blocked.zip"); values["RADIOMANAGER_MIGRATION_ARCHIVE"] = blockedPath;
-            var blocked = await Invoke(["migrate-mysql", "--quiesced"], () => target, clients);
-            var blockedReport = JsonSerializer.Deserialize<CloudMigrationReport>(await File.ReadAllTextAsync(blockedPath + ".report.json"))!;
-            check(blocked.Code == 3 && !blockedReport.CutoverAllowed && blockedReport.Gaps.Any(g => g.Table == "TelegramUpdates"), "maintenance: unmappable Telegram state retains staging evidence but refuses cutover");
-            values["RADIOMANAGER_RESTORE_ARCHIVE"] = blockedPath; var calls = 0;
-            var denied = await Invoke(["restore", "--quiesced", "--activate"], () => { calls++; return target; }, clients);
-            await using var verify = new MySqlCommand("SELECT Attempts FROM TelegramUpdates WHERE BotId=900 AND UpdateId=1", source);
-            check(denied.Code == 3 && calls == 0 && Convert.ToInt32(await verify.ExecuteScalarAsync()) == 2, "maintenance: blocked migration cannot bypass gate; supplied source pending work unchanged");
-        }
-        finally
-        {
-            await using var drop = new MySqlCommand("DROP DATABASE `" + name + "`", admin); await drop.ExecuteNonQueryAsync();
-        }
     }
 
     private static async Task PrivateFile(string path, byte[] bytes)

@@ -616,7 +616,7 @@ public static class CloudTelegramTests
         var reviewToken = Guid.NewGuid().ToString("N");
         var histories = new[]
         {
-            // MySQL keeps microseconds but gives Inbox the Topic's import-time revision, not the completion revision.
+            // The archived format keeps microseconds but gives Inbox the Topic's import-time revision, not the completion revision.
             (Message: 610L, Imported: true, FirstAt: stamp.AddMilliseconds(100), LaterAt: stamp.AddMilliseconds(200), FirstRevision: 9L, FirstPending: true),
             (Message: 611L, Imported: true, FirstAt: stamp, LaterAt: stamp, FirstRevision: 9L, FirstPending: true),
             // A native cloud server time is only precise to the second; its saved revisions are authoritative within that second.

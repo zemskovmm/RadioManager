@@ -3,11 +3,11 @@ using System.ClientModel.Primitives;
 using System.Text.Json;
 using Microsoft.Agents.AI;
 using Microsoft.Agents.AI.Workflows;
-using MySqlConnector;
+using Azure.Data.Tables;
+using Azure.Storage.Blobs;
+using Azure.Storage.Queues;
 using OpenAI;
 using OpenAI.Chat;
-using Quartz;
-using Qdrant.Client;
 using Compatibility;
 
 if (args.Contains("--serve"))
@@ -45,18 +45,12 @@ if (syntheticResponse.Text.Trim() != "compatibility-ok" || syntheticHandler.Requ
     throw new InvalidOperationException("Synthetic agent/provider contract failed.");
 Console.WriteLine("PASS Agent Framework OpenAI adapter over synthetic transport (one chat-completion POST; no network)");
 
-// Construct persistence and client APIs without contacting absent local services.
-const string connectionString = "Server=localhost;Database=compatibility_probe;User ID=probe";
-// A builder validates the current supported configuration surface; do not initialize a DB.
-var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
-services.AddQuartz(q => q.UsePersistentStore(store =>
-{
-    store.UseMySqlConnector(db => db.ConnectionString = connectionString);
-    store.UseSystemTextJsonSerializer();
-}));
-using var mysql = new MySqlConnection(connectionString);
-using var qdrant = new QdrantClient("localhost");
-Console.WriteLine("PASS Quartz MySQL persistent-store configuration and MySQL/Qdrant client construction (no server I/O)");
+// Validate SDK construction without provisioning or contacting Storage.
+const string storage = "UseDevelopmentStorage=true";
+_ = new TableClient(storage, "probe");
+_ = new BlobContainerClient(storage, "probe");
+_ = new QueueClient(storage, "probe");
+Console.WriteLine("PASS Azure Table, Blob and Queue client construction (no service I/O)");
 
 if (!args.Contains("--live")) return;
 var index = Array.IndexOf(args, "--config");

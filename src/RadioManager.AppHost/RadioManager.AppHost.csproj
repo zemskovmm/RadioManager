@@ -10,7 +10,5 @@
   <ItemGroup>
     <PackageReference Include="Aspire.Hosting.AppHost" Version="13.6.4" />
     <ProjectReference Include="../RadioManager.Web/RadioManager.Web.csproj" />
-    <ProjectReference Include="../RadioManager.Worker/RadioManager.Worker.csproj" />
-    <ProjectReference Include="../RadioManager.Telegram/RadioManager.Telegram.csproj" />
   </ItemGroup>
 </Project>

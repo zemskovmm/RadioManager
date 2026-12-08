@@ -10,11 +10,16 @@
 !src/**/packages.lock.json
 !src/**/*.razor
 !src/**/*.css
-!src/**/*.sql
+
 !src/**/wwwroot/**
-!tests/**/*.cs
-!tests/**/*.csproj
-!tests/**/packages.lock.json
+!tests/RadioManager.Web.Tests/*.cs
+!tests/RadioManager.Web.Tests/*.csproj
+!tests/RadioManager.Web.Tests/packages.lock.json
+!tests/RadioManager.Storage.Tests/*.cs
+!tests/RadioManager.Storage.Tests/*.csproj
+!tests/RadioManager.Storage.Tests/packages.lock.json
+!tests/RadioManager.Backend.IntegrationTests/TeamAccessStoreTests.cs
+!tests/RadioManager.Backend.IntegrationTests/PictureRetryTests.cs
 
 # These exclusions win even inside an otherwise included source directory.
 **/.AI

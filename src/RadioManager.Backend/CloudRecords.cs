@@ -13,7 +13,7 @@ public sealed record CloudCompletionRecord(Guid AttemptId, Guid TopicId, string?
     SystemFolder FinalFolder, DateTime CreatedAtUtc, string? ReviewToken, long TopicRevision);
 public sealed record CloudWorkSignal(string Kind, string Id, DateTime DueAtUtc);
 
-// Shared persisted schemas and snapshot readers; no MySQL objects escape through these contracts.
+// Shared persisted schemas and snapshot readers for the Azure workspace.
 public static class CloudRecords
 {
     public static string TopicKey(Guid id) => "topic:" + id.ToString("D");

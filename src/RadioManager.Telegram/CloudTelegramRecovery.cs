@@ -158,7 +158,7 @@ public static class CloudTelegramRecovery
                 var first = group.Where(c => Second(c) == second).ToArray();
                 if (first.Length > 1)
                 {
-                    // MySQL preserves microsecond chronology. Its Inbox revisions were filled from the
+                    // Imported records preserve microsecond chronology. Their Inbox revisions were filled from the
                     // Topic at import, not captured at completion. The archive identifies those attempts.
                     imported ??= (await snapshot.ListAsync<CloudLegacyRow>("legacy-sql:ProcessingCompletions:", ct))
                         .Select(row => row.Id("AttemptId")).ToHashSet();

@@ -577,15 +577,6 @@
           "Google.Protobuf": "3.30.2"
         }
       },
-      "MySqlConnector": {
-        "type": "Transitive",
-        "resolved": "2.6.2",
-        "contentHash": "dlTc/tsBa42szdvpj4nrHvQVUb0gsMwR9HT6J0Zz2OSqfP0CdYlGw+qQPqCpbnO97idfvclSjKYtM6y5QaBQaQ==",
-        "dependencies": {
-          "Microsoft.Extensions.DependencyInjection.Abstractions": "8.0.2",
-          "Microsoft.Extensions.Logging.Abstractions": "8.0.2"
-        }
-      },
       "OpenAI": {
         "type": "Transitive",
         "resolved": "2.14.0",
@@ -678,7 +669,6 @@
           "AngleSharp": "[1.10.0, )",
           "Microsoft.Agents.AI.OpenAI": "[1.28.0, )",
           "Microsoft.Agents.AI.Workflows": "[1.28.0, )",
-          "MySqlConnector": "[2.6.2, )",
           "RadioManager.Storage": "[1.0.0, )",
           "SkiaSharp": "[3.119.1, )",
           "SkiaSharp.NativeAssets.Linux.NoDependencies": "[3.119.1, )"

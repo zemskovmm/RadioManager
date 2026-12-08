@@ -41,7 +41,6 @@ internal static class CloudHostTests
             ["RadioManager__StorageMode"] = "Azure", ["RadioManager__HostingMode"] = "AzureContainerApps",
             ["ASPNETCORE_FORWARDEDHEADERS_ENABLED"] = "true", // An external default cannot bypass explicit ingress policy.
             ["RadioManager__PublicOrigin"] = origin,
-            ["RadioManager__MySql"] = "", ["RadioManager__Attachments"] = "", ["RadioManager__DataProtectionKeys"] = "",
             ["Google__ClientId"] = "controlled-cloud-client", ["Google__ClientSecret"] = "controlled-cloud-secret",
             ["Google__ApprovedEmails__0"] = "team@example.test",
             ["RADIOMANAGER_TELEGRAM_BOT_ID"] = "12345", ["RADIOMANAGER_TELEGRAM_USERNAME"] = "radio_test_bot",
@@ -59,7 +58,7 @@ internal static class CloudHostTests
         {
             foreach (var pair in config) Environment.SetEnvironmentVariable(pair.Key, pair.Value);
             var settings = new ConfigurationBuilder().AddInMemoryCollection(config.ToDictionary(p => p.Key.Replace("__", ":"), p => p.Value)).Build();
-            Check(PrivateSettings.Read(settings).LocalStorage is null, "Azure configuration requires no MySQL or filesystem paths");
+            Check(PrivateSettings.Read(settings).AzureContainerApps, "explicit managed ingress selected");
             foreach (var key in new[] { "RadioManager:StorageMode", "RadioManager:HostingMode" })
             {
                 var previous = settings[key]; settings[key] = "unknown";
@@ -135,7 +134,7 @@ internal static class CloudHostTests
                 var options = factory.Services.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>().Get(CookieAuthenticationDefaults.AuthenticationScheme);
                 Check(options.ExpireTimeSpan == TimeSpan.FromHours(8) && !options.SlidingExpiration, "bounded eight-hour session preserved");
                 using var page = await Send("/"); var html = await page.Content.ReadAsStringAsync();
-                Check(page.StatusCode == HttpStatusCode.OK && html.Contains("team@example.test") && html.Contains("Cloud Presenter"), "actual approved cookie renders cloud services without MySQL");
+                Check(page.StatusCode == HttpStatusCode.OK && html.Contains("team@example.test") && html.Contains("Cloud Presenter"), "approved cookie renders the Azure-backed console");
                 Check(!html.Contains("controlled-cloud-secret") && !html.Contains("access_token"), "no provider credentials in presenter page");
                 foreach (var path in new[] { "/console.css", "/_framework/blazor.web.js" })
                     Check((await Send(path)).StatusCode == HttpStatusCode.OK, "private Production asset served after login");

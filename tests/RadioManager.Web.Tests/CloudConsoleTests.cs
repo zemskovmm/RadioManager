@@ -10,7 +10,6 @@ using Azure.Storage.Blobs.Models;
 using Microsoft.AspNetCore.Authentication.Google;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
-using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
@@ -45,11 +44,10 @@ public static class CloudConsoleTests
             ["RadioManager__StorageMode"] = "Azure", ["RadioManager__HostingMode"] = "DirectTls",
             ["ASPNETCORE_FORWARDEDHEADERS_ENABLED"] = "false", // Real TLS; no synthetic forwarded identity/scheme headers.
             ["RadioManager__PublicOrigin"] = origin,
-            ["RadioManager__MySql"] = "", ["RadioManager__Attachments"] = "", ["RadioManager__DataProtectionKeys"] = "",
             ["Google__ClientId"] = "controlled-console-client", ["Google__ClientSecret"] = "controlled-console-secret",
             ["Google__ApprovedEmails__0"] = "team@example.test",
             ["RADIOMANAGER_TELEGRAM_BOT_ID"] = "12345", ["RADIOMANAGER_TELEGRAM_USERNAME"] = "radio_test_bot",
-            ["RADIOMANAGER_TELEGRAM_USERS"] = "{\"42\":\"presenter\"}", ["RADIOMANAGER_TELEGRAM_WEBHOOK_SECRET"] = "controlled_webhook_secret",
+            ["RADIOMANAGER_TELEGRAM_USERS"] = "{\"42\":\"seed-presenter\"}", ["RADIOMANAGER_TELEGRAM_WEBHOOK_SECRET"] = "controlled_webhook_secret",
             ["RADIOMANAGER_STORAGE_ACCOUNT"] = "", ["RADIOMANAGER_WORKSPACE"] = name, ["RADIOMANAGER_TELEGRAM_TOKEN"] = "",
             ["RADIOMANAGER_EMBEDDING_ENABLED"] = "false" // No ambient provider; the test DI supplies an explicit HTTP transport below.
         };
@@ -266,7 +264,18 @@ public static class CloudConsoleTests
             Require((await keys.ExistsAsync()).Value && (await keys.DownloadContentAsync()).Value.Content.ToString().Contains("<key"), "Blob Data Protection key ring persisted");
             Require(factory.Transport.Calls == 4 && embeddingTransport.DocumentCalls > 0 && embeddingTransport.SemanticQueryCalls > 0 && embeddingTransport.RejectedCalls > 0,
                 "actual Google and deterministic embedding HTTP backchannels exercised");
-            Console.WriteLine("PASS cloud console: real Chromium hydration, Storage editorial conflict/durability, semantic/text independence, episode order/air/moves and private attachment hashes; Production host, actual OAuth cookie and Blob keys. No MySQL, live identity or inference.");
+            using var teamBrowser = Process.Start(new ProcessStartInfo("node")
+            {
+                ArgumentList = { "tests/RadioManager.Web.Tests/team-access-browser.cjs", origin }, UseShellExecute = false
+            }) ?? throw new InvalidOperationException("Team access browser did not start.");
+            using var teamDeadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+            try { await teamBrowser.WaitForExitAsync(teamDeadline.Token); }
+            finally { if (!teamBrowser.HasExited) { teamBrowser.Kill(entireProcessTree: true); await teamBrowser.WaitForExitAsync(); } }
+            Require(teamBrowser.ExitCode == 0, "team access browser");
+            var access = await new CloudTeamAccessStore(workspace, new(["team@example.test"], new() { [42] = "seed-presenter" })).ReadAsync();
+            Require(access.Emails.SequenceEqual(["new@example.test"]) && access.TelegramUsers.Count == 1
+                && access.TelegramUsers.GetValueOrDefault(43) == "new-presenter", "fresh store sees the browser grants and revocations");
+            Console.WriteLine("PASS cloud console: real Chromium hydration, Storage editorial conflict/durability, semantic/text independence, episode order/air/moves and private attachment hashes; Production host, actual OAuth cookie and Blob keys. No live identity or inference.");
             Console.WriteLine("Evidence: " + root);
         }
         finally
@@ -288,7 +297,16 @@ public static class CloudConsoleTests
 
     private sealed class CloudConsoleFactory(AzureWorkspace workspace, BlobClient keys, CloudVectorServices vectors) : WebApplicationFactory<WebHostMarker>
     {
-        public ControlledGoogleTransport Transport { get; } = new();
+        public GoogleTransport Transport { get; } = new()
+        {
+            Identity = """{"sub":"cloud-console-user","email":"team@example.test","email_verified":true,"name":"Cloud Presenter"}""",
+            IdentitiesByCode =
+            {
+                ["outsider"] = """{"sub":"outsider","email":"outsider@example.test","email_verified":true}""",
+                ["new-member"] = """{"sub":"new","email":"new@example.test","email_verified":true}""",
+                ["unverified-member"] = """{"sub":"new","email":"new@example.test","email_verified":false}"""
+            }
+        };
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
             builder.UseEnvironment(Environments.Production);
@@ -302,27 +320,6 @@ public static class CloudConsoleTests
                 services.PostConfigure<GoogleOptions>(GoogleDefaults.AuthenticationScheme, o => o.Backchannel = new HttpClient(Transport));
                 // StorageReadiness, all cloud application services, middleware and policies are unchanged.
             });
-        }
-    }
-
-    private sealed class ControlledGoogleTransport : HttpMessageHandler
-    {
-        public int Calls { get; private set; }
-        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-        {
-            Calls++;
-            var code = request.Content is null ? null : QueryHelpers.ParseQuery(await request.Content.ReadAsStringAsync(cancellationToken))["code"].ToString();
-            var body = request.RequestUri!.AbsoluteUri switch
-            {
-                "https://oauth2.googleapis.com/token" when code == "outsider" => "{\"access_token\":\"outsider-token\",\"token_type\":\"Bearer\",\"expires_in\":3600}",
-                "https://oauth2.googleapis.com/token" when code == "controlled-code" => "{\"access_token\":\"controlled-token\",\"token_type\":\"Bearer\",\"expires_in\":3600}",
-                "https://www.googleapis.com/oauth2/v3/userinfo" when request.Headers.Authorization?.Parameter == "controlled-token"
-                    => "{\"sub\":\"cloud-console-user\",\"email\":\"team@example.test\",\"email_verified\":true,\"name\":\"Cloud Presenter\"}",
-                "https://www.googleapis.com/oauth2/v3/userinfo" when request.Headers.Authorization?.Parameter == "outsider-token"
-                    => "{\"sub\":\"cloud-console-outsider\",\"email\":\"outsider@example.test\",\"email_verified\":true}",
-                _ => throw new InvalidOperationException("Unexpected provider request in offline OAuth test.")
-            };
-            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
         }
     }
 

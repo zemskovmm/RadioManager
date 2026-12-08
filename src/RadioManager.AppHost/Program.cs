@@ -8,29 +8,15 @@ try
 {
     string Need(string name) => Environment.GetEnvironmentVariable("RM_HOST_" + name) is { } value && !string.IsNullOrWhiteSpace(value)
         ? value : throw new InvalidOperationException("Missing required AppHost setting: RM_HOST_" + name);
-    bool Enabled(string name) => Environment.GetEnvironmentVariable("RM_HOST_" + name) switch
-    {
-        null or "false" => false,
-        "true" => true,
-        _ => throw new InvalidOperationException("RM_HOST_" + name + " must be true or false.")
-    };
-    var workerEnabled = Enabled("WORKER_ENABLED");
-    var telegramEnabled = Enabled("TELEGRAM_ENABLED");
-    var vectorEnabled = Enabled("VECTOR_ENABLED");
-    var voiceEnabled = workerEnabled && Enabled("VOICE_ENABLED");
-    var voiceSettings = new[] { "ENDPOINT", "KEY", "MODEL", "FFMPEG" }.ToDictionary(key => key, key => voiceEnabled ? Need("VOICE_" + key) : null);
-    // Capture optional settings before removing private inputs from inherited environment.
-    var workerSettings = new[] { "BATCH_SIZE", "CONCURRENCY", "DISPATCH_SECONDS" }
-        .ToDictionary(key => key, key => Environment.GetEnvironmentVariable("RM_HOST_" + key));
-    var vectorSettings = new[] { "INDEX", "QDRANT", "OLLAMA", "MODEL", "DIGEST", "DIMENSIONS", "CHUNK_CHARACTERS", "OVERLAP_CHARACTERS", "MAXIMUM_MATERIAL_CHARACTERS", "BATCH_SIZE" }
-        .ToDictionary(key => key, key => Environment.GetEnvironmentVariable("RM_HOST_VECTOR_" + key));
-    var mysql = Need("MYSQL");
-    var attachments = Need("ATTACHMENTS");
-    var keys = Need("DATA_PROTECTION_KEYS");
-    if (!Path.IsPathFullyQualified(attachments) || !Directory.Exists(attachments))
-        throw new InvalidOperationException("RM_HOST_ATTACHMENTS must be an existing absolute directory.");
-    if (!Path.IsPathFullyQualified(keys) || !Directory.Exists(keys))
-        throw new InvalidOperationException("RM_HOST_DATA_PROTECTION_KEYS must be an existing absolute directory.");
+    var account = Need("STORAGE_ACCOUNT");
+    var workspace = Need("WORKSPACE");
+    var botId = Need("TELEGRAM_BOT_ID");
+    var username = Need("TELEGRAM_USERNAME");
+    var webhookSecret = Need("TELEGRAM_WEBHOOK_SECRET");
+    var users = Need("TELEGRAM_USERS");
+    // These are retrieval settings only; AppHost never starts queue consumers or inference jobs.
+    var embeddingSettings = new[] { "ENABLED", "ENDPOINT", "KEY", "MODEL", "VERSION", "REVISION", "AUTH", "DIMENSIONS", "DOCUMENT_PREFIX", "QUERY_PREFIX" }
+        .ToDictionary(key => key, key => Environment.GetEnvironmentVariable("RM_HOST_EMBEDDING_" + key));
     var clientId = Need("GOOGLE_CLIENT_ID");
     var clientSecret = Need("GOOGLE_CLIENT_SECRET");
     var emails = Need("GOOGLE_APPROVED_EMAILS").Split(',', StringSplitOptions.TrimEntries);
@@ -39,12 +25,6 @@ try
     var webUrl = Need("WEB_URL");
     var certificate = Need("TLS_CERTIFICATE_PATH");
     var certificatePassword = Environment.GetEnvironmentVariable("RM_HOST_TLS_CERTIFICATE_PASSWORD");
-    var endpoint = workerEnabled ? Need("MODEL_ENDPOINT") : null;
-    var modelKey = workerEnabled ? Need("MODEL_KEY") : null;
-    var deployment = workerEnabled ? Need("MODEL_DEPLOYMENT") : null;
-    var token = telegramEnabled ? Need("TELEGRAM_TOKEN") : null;
-    var users = telegramEnabled ? Need("TELEGRAM_USERS") : Environment.GetEnvironmentVariable("RM_HOST_TELEGRAM_USERS");
-
     // Project processes inherit the AppHost environment. Remove private input and
     // direct component settings before Aspire starts, then map only what each needs.
     foreach (System.Collections.DictionaryEntry entry in Environment.GetEnvironmentVariables())
@@ -60,45 +40,21 @@ try
     var builder = DistributedApplication.CreateBuilder(new DistributedApplicationOptions { Args = args, DisableDashboard = true });
     var web = builder.AddProject<Projects.RadioManager_Web>("web", launchProfileName: null)
         .WithEnvironment("Google__ClientId", clientId).WithEnvironment("Google__ClientSecret", clientSecret)
-        .WithEnvironment("RadioManager__MySql", mysql).WithEnvironment("RadioManager__Attachments", attachments)
-        .WithEnvironment("RadioManager__DataProtectionKeys", keys).WithEnvironment("RadioManager__PublicOrigin", origin)
+        .WithEnvironment("RadioManager__StorageMode", "Azure").WithEnvironment("RadioManager__HostingMode", "DirectTls")
+        .WithEnvironment("RADIOMANAGER_STORAGE_ACCOUNT", account).WithEnvironment("RADIOMANAGER_WORKSPACE", workspace)
+        .WithEnvironment("RADIOMANAGER_TELEGRAM_BOT_ID", botId).WithEnvironment("RADIOMANAGER_TELEGRAM_USERNAME", username)
+        .WithEnvironment("RADIOMANAGER_TELEGRAM_WEBHOOK_SECRET", webhookSecret)
+        .WithEnvironment("RadioManager__PublicOrigin", origin)
         .WithEnvironment("ASPNETCORE_URLS", webUrl).WithEnvironment("ASPNETCORE_Kestrel__Certificates__Default__Path", certificate);
-    foreach (var setting in vectorSettings.Where(pair => !string.IsNullOrEmpty(pair.Value)))
-        web.WithEnvironment("RADIOMANAGER_VECTOR_" + setting.Key, setting.Value!);
+    foreach (var setting in embeddingSettings.Where(pair => !string.IsNullOrEmpty(pair.Value)))
+        web.WithEnvironment("RADIOMANAGER_EMBEDDING_" + setting.Key, setting.Value!);
     if (!string.IsNullOrEmpty(certificatePassword)) web.WithEnvironment("ASPNETCORE_Kestrel__Certificates__Default__Password", certificatePassword);
     if (!string.IsNullOrWhiteSpace(users)) web.WithEnvironment("RADIOMANAGER_TELEGRAM_USERS", users);
     for (var i = 0; i < emails.Length; i++) web.WithEnvironment("Google__ApprovedEmails__" + i, emails[i]);
-    if (workerEnabled)
-    {
-        var worker = builder.AddProject<Projects.RadioManager_Worker>("worker", launchProfileName: null)
-            .WithEnvironment("RADIOMANAGER_MYSQL", mysql).WithEnvironment("RADIOMANAGER_ATTACHMENTS", attachments)
-            .WithEnvironment("RADIOMANAGER_MODEL_ENDPOINT", endpoint!).WithEnvironment("RADIOMANAGER_MODEL_KEY", modelKey!)
-            .WithEnvironment("RADIOMANAGER_MODEL_DEPLOYMENT", deployment!);
-        if (voiceEnabled)
-        {
-            worker.WithEnvironment("RADIOMANAGER_VOICE_ENABLED", "true");
-            foreach (var setting in voiceSettings) worker.WithEnvironment("RADIOMANAGER_VOICE_" + setting.Key, setting.Value!);
-        }
-        foreach (var setting in vectorSettings.Where(pair => !string.IsNullOrEmpty(pair.Value)))
-            worker.WithEnvironment("RADIOMANAGER_VECTOR_" + setting.Key, setting.Value!);
-        foreach (var setting in workerSettings.Where(pair => !string.IsNullOrEmpty(pair.Value)))
-            worker.WithEnvironment("RADIOMANAGER_" + setting.Key, setting.Value!);
-    }
-    if (vectorEnabled)
-    {
-        var vector = builder.AddProject<Projects.RadioManager_Worker>("vectors", launchProfileName: null)
-            .WithArgs("--vector-maintain").WithEnvironment("RADIOMANAGER_MYSQL", mysql);
-        foreach (var setting in vectorSettings.Where(pair => !string.IsNullOrEmpty(pair.Value)))
-            vector.WithEnvironment("RADIOMANAGER_VECTOR_" + setting.Key, setting.Value!);
-    }
-    if (telegramEnabled)
-    {
-        builder.AddProject<Projects.RadioManager_Telegram>("telegram", launchProfileName: null)
-            .WithEnvironment("RADIOMANAGER_MYSQL", mysql).WithEnvironment("RADIOMANAGER_ATTACHMENTS", attachments)
-            .WithEnvironment("RadioManager__PublicOrigin", origin)
-            .WithEnvironment("RADIOMANAGER_TELEGRAM_TOKEN", token!).WithEnvironment("RADIOMANAGER_TELEGRAM_USERS", users!);
-    }
-    Console.WriteLine($"AppHost: web enabled; worker {(workerEnabled ? "enabled" : "disabled")}; telegram {(telegramEnabled ? "enabled" : "disabled")}; dashboard disabled.");
+    // Cloud work/reconciliation require managed identity and explicit operator execution.
+    // Local Aspire launches only the Azure-backed presenter/webhook host; no provisioning,
+    // scheduler, poller, queue consumption or webhook registration occurs here.
+    Console.WriteLine("AppHost: Azure-backed web enabled; direct TLS; no background jobs; dashboard disabled.");
     var app = builder.Build();
     var lifetime = app.Services.GetRequiredService<IHostApplicationLifetime>();
     var notifications = app.Services.GetRequiredService<ResourceNotificationService>();
@@ -110,7 +66,7 @@ try
             await foreach (var change in notifications.WatchAsync(lifetime.ApplicationStopping))
             {
                 var name = change.Resource.Name;
-                if (name is not ("web" or "worker" or "telegram" or "vectors")) continue;
+                if (name != "web") continue;
                 var state = change.Snapshot.State?.Text;
                 if (string.IsNullOrEmpty(state) || previous.GetValueOrDefault(change.ResourceId) == state) continue;
                 previous[change.ResourceId] = state;

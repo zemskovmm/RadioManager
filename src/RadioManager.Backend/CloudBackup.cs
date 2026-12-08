@@ -54,7 +54,7 @@ public static class CloudBackup
         return await destination.ImportArchiveAsync(package, ct);
     }
 
-    // Shared by MySQL conversion: opaque legacy rows preserve evidence, NOT runtime behavior.
+    // Previously archived legacy rows preserve evidence, NOT runtime behavior.
     // All current domain rows must form a complete, consistent identity graph before activation.
     public static async Task ValidateAsync(WorkspaceArchive package, CancellationToken ct = default)
     {

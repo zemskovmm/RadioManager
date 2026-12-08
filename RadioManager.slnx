@@ -6,7 +6,7 @@
     <Project Path="src/RadioManager.Cloud/RadioManager.Cloud.csproj" />
     <Project Path="src/RadioManager.Telegram/RadioManager.Telegram.csproj" />
     <Project Path="src/RadioManager.Web/RadioManager.Web.csproj" />
-    <Project Path="src/RadioManager.Worker/RadioManager.Worker.csproj" />
+
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/RadioManager.Backend.IntegrationTests/RadioManager.Backend.IntegrationTests.csproj" />

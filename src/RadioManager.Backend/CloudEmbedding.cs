@@ -80,7 +80,7 @@ public sealed class CloudEmbedding : IVectorEmbedding, ICloudEmbeddingIdentity
         var values = new float[options.Dimensions];
         for (var i = 0; i < values.Length; i++)
             if (!vector[i].TryGetSingle(out values[i])) throw new InvalidDataException("Embedding contains an invalid numeric value.");
-        VectorHttp.ValidateVector(values, options.Dimensions);
+        VectorValidation.ValidateVector(values, options.Dimensions);
         return values;
     }
 }

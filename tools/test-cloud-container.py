@@ -21,6 +21,12 @@ AZURITE = "mcr.microsoft.com/azure-storage/azurite@sha256:647c63a91102a9d8e8000a
 LABEL = "radiomanager.container-test"
 
 
+def require_suite_completion(result, summary):
+    output = result.stdout + "\n" + result.stderr
+    if re.search(r"^\s*SKIP(?:PED)?\b", output, re.I | re.M) or not re.search(summary, result.stdout, re.M):
+        raise RuntimeError("Qualification suite skipped checks or did not report a positive completion count.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--suite", choices=("all", "storage", "web"), default="all")
@@ -153,12 +159,14 @@ def main():
         command("docker", "exec", runner, "dotnet", "--version", show=True)
         if args.suite in ("all", "storage"):
             print("Running actual Linux Storage.Tests (all suites).", flush=True)
-            command("docker", "exec", runner, "dotnet", "tests/RadioManager.Storage.Tests/bin/Release/net10.0/RadioManager.Storage.Tests.dll",
+            result = command("docker", "exec", runner, "dotnet", "tests/RadioManager.Storage.Tests/bin/Release/net10.0/RadioManager.Storage.Tests.dll",
                     timeout=1800, show=True)
+            require_suite_completion(result, r"^[1-9]\d* real Azure Storage checks passed \(all\)\.$")
         if args.suite in ("all", "web"):
             print("Running actual Linux Web.Tests --cloud.", flush=True)
-            command("docker", "exec", runner, "dotnet", "tests/RadioManager.Web.Tests/bin/Release/net10.0/RadioManager.Web.Tests.dll", "--cloud",
+            result = command("docker", "exec", runner, "dotnet", "tests/RadioManager.Web.Tests/bin/Release/net10.0/RadioManager.Web.Tests.dll", "--cloud",
                     timeout=600, show=True)
+            require_suite_completion(result, r"^PASS: [1-9]\d* cloud-host checks;")
         print("Linux qualification suites passed: " + args.suite, flush=True)
     finally:
         # Finish exact-owner cleanup even if a second interrupt arrives.

@@ -1,6 +1,6 @@
 namespace RadioManager.Backend;
 
-// Shared domain contracts keep local MySQL and cloud Storage behind the same consumers.
+// Shared domain contracts for Azure Storage consumers in local and cloud deployments.
 public interface ITopicService
 {
     Task<IntakeResult> CreateAsync(CreateTopic request, CancellationToken cancellationToken = default);

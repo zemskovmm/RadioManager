@@ -77,7 +77,7 @@ public sealed class CloudSearchService : IHybridSearchService
                         if (trustedCount > 0)
                         {
                             await embedding.ValidateIdentityAsync(token).WaitAsync(token);
-                            var vector = await embedding.EmbedQueryAsync(query, token).WaitAsync(token); VectorHttp.ValidateVector(vector, options.Dimensions);
+                            var vector = await embedding.EmbedQueryAsync(query, token).WaitAsync(token); VectorValidation.ValidateVector(vector, options.Dimensions);
                             await embedding.ValidateIdentityAsync(token).WaitAsync(token);
                             foreach (var (m, record) in trusted)
                             {

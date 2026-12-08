@@ -93,7 +93,7 @@ public static class CloudSearchTests
         check(counts.Contains("Current-episode topics: 0.", StringComparison.Ordinal) && counts.Contains(current.ToString(), StringComparison.Ordinal), "cloud radio query: counts use the logical current slot");
         var answer = await radio.AnswerAsync(new("search", "Submarine beacon"));
         check(answer.Contains(target.ToString(), StringComparison.Ordinal) && answer.Contains("semantic coverage is incomplete", StringComparison.Ordinal), "cloud radio query: semantic-only evidence and limitations reach the response");
-        check(await radio.AnswerAsync(new("unsupported", null)) == RadioQueryService.Guidance, "cloud radio query: unsupported operations retain the closed guidance contract");
+        check(await radio.AnswerAsync(new("unsupported", null)) == RadioQuery.Guidance, "cloud radio query: unsupported operations retain the closed guidance contract");
         await workspace.MutateAsync((tx, ct) => { tx.Delete(CloudRecords.TopicKey(target)); tx.Delete(CloudRecords.LocationKey(target)); return Task.FromResult(true); });
         check((await changedModel.SearchAsync("Submarine beacon")).Hits.All(h => h.Material.TopicId != target), "cloud search: deleted material immediately rejects orphan vectors");
         await Drain(rebuilt);

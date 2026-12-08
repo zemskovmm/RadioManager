@@ -60,7 +60,7 @@ param modelKey string
 @secure()
 param modelDeployment string
 
-@description('Emit embedding settings only when explicitly enabled; no Qdrant or Ollama service is created.')
+@description('Emit embedding settings only when explicitly enabled; use the configured provider and Storage-backed vector index.')
 param embeddingEnabled bool = false
 @secure()
 param embeddingEndpoint string = ''

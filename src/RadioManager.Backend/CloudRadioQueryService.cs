@@ -8,7 +8,7 @@ public sealed class CloudRadioQueryService(AzureWorkspace workspace, IHybridSear
     public async Task<string> AnswerAsync(RadioQuery request, CancellationToken ct = default)
     {
         request = RadioQuery.Parse(request.ToJson());
-        if (request.Operation == "unsupported") return RadioQueryService.Guidance;
+        if (request.Operation == "unsupported") return RadioQuery.Guidance;
         if (request.Operation == "search")
         {
             var result = await (retrieval ?? new CloudSearchService(workspace)).SearchAsync(request.Text!, 11, ct);
