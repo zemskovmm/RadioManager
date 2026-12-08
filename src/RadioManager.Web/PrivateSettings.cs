@@ -10,7 +10,7 @@ namespace RadioManager.Web;
 internal sealed record LocalStorageSettings(string Connection, string Attachments, string Keys);
 
 internal sealed record PrivateSettings(string ClientId, string ClientSecret, string[] Emails,
-    LocalStorageSettings? LocalStorage, Uri Origin, bool AzureStorage, IReadOnlyList<System.Net.IPNetwork> IngressNetworks)
+    LocalStorageSettings? LocalStorage, Uri Origin, bool AzureStorage, bool AzureContainerApps)
 {
     internal static PrivateSettings Read(IConfiguration configuration)
     {
@@ -38,8 +38,7 @@ internal sealed record PrivateSettings(string ClientId, string ClientSecret, str
         }
         var origin = PresenterLinks.ReadOrigin(Required("RadioManager:PublicOrigin"))
             ?? throw new InvalidOperationException("PublicOrigin must be an HTTPS origin without path, query or credentials.");
-        return new(id, secret, emails, local, origin, azureStorage, azureContainerApps
-            ? CloudHosting.ReadIngressNetworks(configuration["RadioManager:AcaIngressPeer"]) : []);
+        return new(id, secret, emails, local, origin, azureStorage, azureContainerApps);
 
         bool Mode(string name, string localValue, string cloudValue) => configuration[name] switch
         {

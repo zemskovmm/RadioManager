@@ -39,7 +39,6 @@ internal static class CloudHostTests
         var config = new Dictionary<string, string?>
         {
             ["RadioManager__StorageMode"] = "Azure", ["RadioManager__HostingMode"] = "AzureContainerApps",
-            ["RadioManager__AcaIngressPeer"] = "100.100.1.111",
             ["ASPNETCORE_FORWARDEDHEADERS_ENABLED"] = "true", // An external default cannot bypass explicit ingress policy.
             ["RadioManager__PublicOrigin"] = origin,
             ["RadioManager__MySql"] = "", ["RadioManager__Attachments"] = "", ["RadioManager__DataProtectionKeys"] = "",
@@ -76,7 +75,7 @@ internal static class CloudHostTests
             using (var client = factory.CreateClient(new() { BaseAddress = new Uri(origin), AllowAutoRedirect = false, HandleCookies = false }))
             {
                 async Task<HttpResponseMessage> Send(string path, HttpMethod? method = null, HttpContent? content = null,
-                    string? proto = "https", string peer = "10.1.2.3", bool authenticated = true, string? secret = null)
+                    string? proto = "https", string peer = "100.100.1.23", bool authenticated = true, string? secret = null)
                 {
                     using var request = Request(path, method, content, proto, peer);
                     if (authenticated) request.Headers.TryAddWithoutValidation("Cookie", cookies.GetCookieHeader(new Uri(new Uri(origin), path.StartsWith('/') ? path : new Uri(path).PathAndQuery)));
@@ -95,16 +94,16 @@ internal static class CloudHostTests
                     Check(query["redirect_uri"].ToString() == origin + "/signin-google", "OAuth callback retains exact public HTTPS origin");
                     return await Send("/signin-google?code=controlled-code&state=" + Uri.EscapeDataString(query["state"].ToString()));
                 }
+                foreach (var peer in new[] { "100.100.1.23", "::ffff:100.100.1.23", "10.1.2.3", "203.0.113.1", "2001:db8::1" })
+                {
+                    using var landing = await Send("/auth/signed-out", peer: peer, authenticated: false);
+                    Check(landing.StatusCode == HttpStatusCode.OK && (await landing.Content.ReadAsStringAsync()).Contains("Sign in with Google"),
+                        $"signed-out landing through managed ingress from {peer}: {(int)landing.StatusCode}");
+                }
                 foreach (var path in new[] { "/", "/console.css", "/_framework/blazor.web.js", attachmentPath, "/_blazor/negotiate?negotiateVersion=1" })
                     Check((await Send(path, path.Contains("negotiate") ? HttpMethod.Post : null)).StatusCode is HttpStatusCode.Redirect or HttpStatusCode.Unauthorized, "anonymous private boundary " + path);
                 foreach (var proto in new string?[] { null, "", "http", "https,http", "https,https", "HTTPS", " https" })
                     Check((await Send("/auth/sign-in", proto: proto)).StatusCode == HttpStatusCode.BadRequest, "invalid/missing forwarded protocol rejected");
-                Check((await Send("/auth/sign-in", peer: "::ffff:100.100.0.93")).Headers.Location?.Host == "accounts.google.com", "ACA overlay ingress reaches Google challenge");
-                using (var landing = await Send("/auth/signed-out", peer: "::ffff:100.100.1.111"))
-                    Check(landing.StatusCode == HttpStatusCode.OK && (await landing.Content.ReadAsStringAsync()).Contains("Sign in with Google"),
-                        "signed-out page loads through the configured second ACA ingress peer");
-                foreach (var peer in new[] { "203.0.113.1", "2001:db8::1", "100.64.1.1", "100.100.1.1", "100.100.1.112" })
-                    Check((await Send("/auth/sign-in", peer: peer)).StatusCode == HttpStatusCode.BadRequest, "unknown proxy rejected");
                 Check((await Send("https://evil.example.test/auth/sign-in")).StatusCode == HttpStatusCode.BadRequest, "untrusted Host rejected");
                 Check((await Send(origin + ":8443/auth/sign-in")).StatusCode == HttpStatusCode.BadRequest, "unconfigured authority port rejected");
                 using (var request = Request("/auth/sign-in"))
@@ -112,13 +111,18 @@ internal static class CloudHostTests
                     request.Headers.TryAddWithoutValidation("X-Forwarded-Proto", "https");
                     Check((await client.SendAsync(request)).StatusCode == HttpStatusCode.BadRequest, "multiple forwarded protocol fields rejected");
                 }
-                using (var request = Request("/auth/sign-in"))
+                var forwarded = await factory.Server.SendAsync(context =>
                 {
-                    request.Headers.TryAddWithoutValidation("X-Forwarded-Host", "evil.example.test");
-                    request.Headers.TryAddWithoutValidation("X-Forwarded-For", "203.0.113.1");
-                    var response = await client.SendAsync(request);
-                    Check(QueryHelpers.ParseQuery(response.Headers.Location!.Query)["redirect_uri"].ToString() == origin + "/signin-google", "forwarded Host and client IP are never authentication inputs");
-                }
+                    context.Request.Path = "/auth/sign-in";
+                    context.Request.Host = new("radio.example.test");
+                    context.Request.Headers["X-Test-Proxy-Peer"] = "100.100.1.23";
+                    context.Request.Headers["X-Forwarded-Proto"] = "https";
+                    context.Request.Headers["X-Forwarded-Host"] = "other.example.test";
+                    context.Request.Headers["X-Forwarded-For"] = "203.0.113.1";
+                });
+                Check(forwarded.Connection.RemoteIpAddress?.ToString() == "100.100.1.23"
+                    && QueryHelpers.ParseQuery(new Uri(forwarded.Response.Headers.Location.ToString()).Query)["redirect_uri"].ToString() == origin + "/signin-google",
+                    "forwarded host and client IP do not replace the authority or connection peer");
                 foreach (var identity in new[] { approved.Replace("team@example.test", "outsider@example.test"), approved.Replace("true", "false") })
                 {
                     using var denied = await Login(identity);
@@ -184,12 +188,9 @@ internal static class CloudHostTests
                 Check((await keyBlob.ExistsAsync()).Value && (await keyBlob.DownloadContentAsync()).Value.Content.ToString().Contains("<key"), "official DataProtection extension persisted real Blob key ring");
             }
             // First host is disposed; no shared in-memory DataProtection provider can reopen this cookie.
-            Environment.SetEnvironmentVariable("RadioManager__AcaIngressPeer", null);
             await using (var restarted = new CloudFactory(workspace, keyBlob))
             using (var client = restarted.CreateClient(new() { BaseAddress = new Uri(origin), AllowAutoRedirect = false, HandleCookies = false }))
             {
-                using var unpinned = Request("/auth/signed-out", peer: "::ffff:100.100.1.111");
-                Check((await client.SendAsync(unpinned)).StatusCode == HttpStatusCode.BadRequest, "removing the ingress pin removes its trust");
                 using var request = Request("/"); request.Headers.TryAddWithoutValidation("Cookie", cookies.GetCookieHeader(new Uri(origin)));
                 using var response = await client.SendAsync(request); var html = await response.Content.ReadAsStringAsync();
                 Check(response.StatusCode == HttpStatusCode.OK && html.Contains("Cloud Presenter"), "fresh host reopens real Google cookie using durable Blob key ring");
@@ -227,22 +228,15 @@ internal static class CloudHostTests
                 Check(rejected && !(await records.GetBlobClient(missingName + "/head.json").ExistsAsync()).Value,
                     "readiness rejects missing workspace without initializing or repairing it");
             }
-            foreach (var invalid in new[] { "100.100.0.0/17", "::ffff:100.100.1.111", "203.0.113.1" })
-            {
-                settings["RadioManager:AcaIngressPeer"] = invalid;
-                try { PrivateSettings.Read(settings); throw new Exception("FAILED invalid ingress pin accepted"); }
-                catch (InvalidOperationException e) when (e.Message.Contains("RadioManager:AcaIngressPeer")) { checks++; }
-            }
+
             Environment.SetEnvironmentVariable("RadioManager__HostingMode", "DirectTls");
-            Environment.SetEnvironmentVariable("RadioManager__AcaIngressPeer", "100.100.1.111");
             await using (var direct = new CloudFactory(workspace, keyBlob))
             using (var client = direct.CreateClient(new() { BaseAddress = new Uri(origin), AllowAutoRedirect = false }))
             {
                 using var spoofed = Request("/auth/sign-in");
                 Check((await client.SendAsync(spoofed)).StatusCode == HttpStatusCode.BadRequest,
                     "outside explicit ACA mode a forwarded HTTPS header cannot upgrade HTTP");
-                using var pinned = Request("/auth/signed-out", peer: "100.100.1.111");
-                Check((await client.SendAsync(pinned)).StatusCode == HttpStatusCode.BadRequest, "direct mode ignores the configured ACA pin");
+
                 using var tls = Request(origin + "/auth/sign-in", proto: "http", peer: "203.0.113.1");
                 using var response = await client.SendAsync(tls);
                 Check(response.StatusCode == HttpStatusCode.Redirect && QueryHelpers.ParseQuery(response.Headers.Location!.Query)["redirect_uri"].ToString() == origin + "/signin-google",
