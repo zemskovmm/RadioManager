@@ -315,6 +315,16 @@ public static class CloudBackupTests
             var duplicateAttempt = (await sourceProcessing.TryClaimAsync(rawDuplicate.Id, TimeSpan.FromMinutes(2)))!;
             var linkedDuplicate = await sourceProcessing.PublishAsync(duplicateAttempt,
                 new("Repeat summary", "Repeat headline", PreparationDisposition.Duplicates, DuplicateTargetIds: [inbox[0]]));
+            var pendingTitle = (await sourceTopics.CreateAsync(new("Held original", null, "", "Controlled source"))).Topic;
+            var heldOwner = (await sourceProcessing.TryClaimAsync(pendingTitle.Id, TimeSpan.FromMinutes(2)))!;
+            await sourceProcessing.RecordPreparationDiagnosticAsync(heldOwner, PreparationStep.Fidelity, PreparationDiagnosticCode.EvidenceMismatch);
+            await sourceProcessing.RecordPreparationDiagnosticAsync(heldOwner, PreparationStep.TitleRecovery, PreparationDiagnosticCode.NoSafeTitle);
+            pendingTitle = await sourceProcessing.PublishAsync(heldOwner, new("Unconfirmed submitted note: retained.", null, PreparationDisposition.Duplicates, DuplicateTargetIds: [inbox[1]]));
+            var pictureBytes = "exact SQL picture original"u8.ToArray();
+            var picture = (await sourceTopics.CreateAsync(new("", null, "", "Controlled picture sender", Attachments:
+                [new("migrated.png", "image/png", AttachmentKind.OriginalImage, new MemoryStream(pictureBytes))]))).Topic;
+            var pictureOwner = (await sourceProcessing.TryClaimAsync(picture.Id, TimeSpan.FromMinutes(2)))!;
+            var heldPicture = await sourceProcessing.RetainPictureAsync(pictureOwner);
             var historical = Guid.NewGuid(); var legacyAttempt = Guid.NewGuid();
             await Sql("INSERT INTO Topics VALUES (@id,'Old repeat','Old headline','Old copy','fixture',NULL,12); INSERT INTO TopicLocations VALUES (@id,'Duplicates',NULL,NULL)", ("id", historical.ToString("D")));
             await Sql("INSERT INTO ProcessingCompletions(AttemptId,TopicId,Title,FinalFolder) VALUES (@attempt,@id,'Old headline','Duplicates'); INSERT INTO PreparationDiagnostics(TopicId,AttemptId,Stage,Code,UpdatedAt) VALUES (@id,@attempt,'Similarity','Validated',UTC_TIMESTAMP(6)); INSERT INTO PreparationStages VALUES (@id,'Similarity',REPEAT('A',64),@result,@attempt,UTC_TIMESTAMP(6))",
@@ -338,7 +348,7 @@ public static class CloudBackupTests
             {
                 check(plan.Report.SourceRows["QRTZ_JOB_DETAILS"] == 2 && plan.Report.SourceRows["QRTZ_TRIGGERS"] == 2 && plan.Report.SourceRows["QRTZ_SIMPLE_TRIGGERS"] == 2 &&
                     plan.Report.SourceRows["QRTZ_FIRED_TRIGGERS"] == 0 && plan.Report.SourceRows["QRTZ_SCHEDULER_STATE"] == 0, "real Quartz definitions remain after shutdown and fixture-only ownership reconciliation");
-                check(plan.Report.CutoverAllowed && plan.Report.SourceRows["Topics"] == 6 && plan.Report.SourceRows["TopicAttachments"] == 1, "known retained Quartz definitions do not block migration");
+                check(plan.Report.CutoverAllowed && plan.Report.SourceRows["Topics"] == 8 && plan.Report.SourceRows["TopicAttachments"] == 2, "known retained Quartz definitions do not block migration");
                 var target = await empty(); await plan.ImportIntoEmptyAsync(target); var snapshot = await target.ReadAsync();
                 var importedComposition = new CloudCompositionService(target);
                 check(plan.Report.SourceRows["InboxPositions"] == 2 && (await importedComposition.GetFolderAsync(SystemFolder.Inbox)).Select(t => t.Id).SequenceEqual(savedInbox),
@@ -362,6 +372,30 @@ public static class CloudBackupTests
                     await snapshot.GetAsync<CloudWorkSignal>("signal:prepare:" + pending.ToString("D")) is { Kind: "prepare" } signal && signal.Id == pending.ToString("D"),
                     "unowned retry diagnostics and durable preparation wake survive without Quartz");
                 var processing = new CloudProcessingService(target);
+                var importedTopics = new CloudTopicService(target);
+                var importedPicture = (await importedTopics.GetAsync(picture.Id))!;
+                await using (var pictureStream = await importedTopics.OpenAttachmentAsync(picture.Id, picture.Attachments.Single().Id))
+                using (var pictureCopy = new MemoryStream())
+                {
+                    await pictureStream.CopyToAsync(pictureCopy);
+                    check(importedPicture.Location.Folder == SystemFolder.RawInput && importedPicture.Revision == heldPicture.Revision &&
+                        importedPicture.Title is null && importedPicture.FinalContent == "" && importedPicture.OriginalContent == "" &&
+                        importedPicture.Attachments.SequenceEqual(picture.Attachments) && pictureCopy.ToArray().SequenceEqual(pictureBytes) &&
+                        !snapshot.Keys($"signal:prepare:{picture.Id:D}").Any() && !snapshot.Keys(CloudRecords.CompletionKey(pictureOwner.AttemptId)).Any() &&
+                        await processing.GetDiagnosticsAsync(picture.Id) is { Stage: ProcessingStage.AwaitingText, AttemptNumber: 1, AttemptId: null, LeaseUntilUtc: null, RetryAtUtc: null, Error: null, FailureCount: 0 } &&
+                        !(await processing.DiscoverEligibleAsync(100)).Contains(picture.Id) && await processing.TryClaimAsync(picture.Id, TimeSpan.FromMinutes(2)) is null,
+                        "SQL-to-Storage migration retains the same picture and quiet Raw Input hold without synthesizing a wake");
+                }
+                var heldSteps = await processing.GetLatestPreparationDiagnosticsAsync(pendingTitle.Id);
+                check(!snapshot.Keys($"signal:prepare:{pendingTitle.Id:D}").Any() && await processing.TryClaimAsync(pendingTitle.Id, TimeSpan.FromMinutes(2)) is null &&
+                    heldSteps.Any(d => d.Step == PreparationStep.Fidelity && d.Code == PreparationDiagnosticCode.EvidenceMismatch) &&
+                    heldSteps.Any(d => d.Step == PreparationStep.TitleRecovery && d.Code == PreparationDiagnosticCode.NoSafeTitle),
+                    "an imported terminal title hold stays quiet with its original failure and recovery diagnostics");
+                var resolved = await processing.ResolveTitleAsync(pendingTitle.Id, pendingTitle.Revision, "Internal presenter title");
+                check(resolved.Location.Folder == SystemFolder.Duplicates && resolved.FinalContent == pendingTitle.FinalContent &&
+                    (await importedComposition.GetDuplicateTargetsAsync(resolved.Id)).Single().Id == inbox[1] &&
+                    (await (await target.ReadAsync()).GetAsync<CloudCompletionRecord>(CloudRecords.CompletionKey(heldOwner.AttemptId)))?.TopicRevision == resolved.Revision,
+                    "SQL-to-Storage preserves a held filing and completes the same comparison once when a presenter supplies a title");
                 var claimed = await processing.TryClaimAsync(pending, TimeSpan.FromMinutes(1));
                 check(claimed is not null && (await processing.GetDiagnosticsAsync(pending)) is { AttemptNumber: 4 } afterClaim && afterClaim.AttemptId == claimed.AttemptId,
                     "imported retry can be claimed without reviving a legacy scheduler attempt");

@@ -104,11 +104,13 @@
                     @for (var index = 0; index < feed.Count; index++)
                     {
                         var item = feed[index];
+                        var held = HasTitleHoldShape(item);
                         <div class="feed-item" @key="item.Id"><div class="card-tile">
                             <button data-topic-id="@item.Id" class="topic-card @(selected?.Id == item.Id ? "selected" : "")" disabled="@NavigationLocked" @onclick="() => Select(item.Id)">
-                                <span class="card-heading"><ConsoleIcon Name="@(selectedFolder == SystemFolder.AiProcessing ? "processing" : "file")" />
+                                <span class="card-heading"><ConsoleIcon Name="@(held ? "warning" : selectedFolder == SystemFolder.AiProcessing ? "processing" : "file")" Class="@(held ? "held-icon" : null)" />
                                     @if (selectedFolder == SystemFolder.Inbox) { <span class="inbox-position" title="Inbox position">@(index + 1)</span> }
                                     <strong title="@TitleOf(item)">@TitleOf(item)</strong></span>
+                                @if (held) { <small class="card-hold">@TitleHoldStatus</small> }
                                 <span class="excerpt">@Excerpt(item)</span>
                                 <span class="card-meta"><small class="card-source" title="@item.Source">@item.Source</small>@if (item.Attachments.Count > 0) { <small class="card-attachments"><ConsoleIcon Name="paperclip" />@item.Attachments.Count attachment@(item.Attachments.Count == 1 ? "" : "s")</small> }</span>
                             </button>
@@ -130,7 +132,19 @@
                 else
                 {
                     <div class="editor-sticky">
-                        <div class="editor-heading"><label class="sr-only" for="topic-title">Title</label><input id="topic-title" placeholder="Untitled" aria-invalid="@(MissingRequiredTitle ? "true" : null)" aria-describedby="@(MissingRequiredTitle ? "title-required" : null)" @bind="title" @bind:event="oninput" disabled="@ReadOnly" /><button class="primary" disabled="@(ReadOnly || !Dirty || MissingRequiredTitle)" @onclick="Save"><ConsoleIcon Name="save" />@(saving ? "Saving…" : "Save")</button>
+                        <div class="editor-heading @(HeldForTitle ? "title-hold-heading" : "")">
+                            @if (HeldForTitle)
+                            {
+                                <label class="sr-only" for="held-title">Missing title</label>
+                                <input id="held-title" placeholder="Enter a headline" maxlength="@MaxTitleLength" aria-invalid="@(InvalidHeldTitle ? "true" : null)"
+                                       aria-describedby="@(InvalidHeldTitle ? "title-hold-notice held-title-invalid" : "title-hold-notice")"
+                                       readonly="@(!CanEditHeldTitle)" @bind:get="heldTitle" @bind:set="ChangeHeldTitle" @bind:event="oninput" />
+                                <button type="button" class="primary" disabled="@(!CanResolveHeldTitle)" @onclick="ResolveTitle"><ConsoleIcon Name="save" />@(saving ? "Saving…" : "Save title and continue")</button>
+                            }
+                            else
+                            {
+                                <label class="sr-only" for="topic-title">Title</label><input id="topic-title" placeholder="Untitled" aria-invalid="@(MissingRequiredTitle ? "true" : null)" aria-describedby="@(MissingRequiredTitle ? "title-required" : null)" @bind="title" @bind:event="oninput" disabled="@ReadOnly" /><button class="primary" disabled="@(ReadOnly || !Dirty || MissingRequiredTitle)" @onclick="Save"><ConsoleIcon Name="save" />@(saving ? "Saving…" : "Save")</button>
+                            }
                             @if (selected.Location.Folder == SystemFolder.Inbox)
                             { <button type="button" disabled="@(ActionsLocked || MissingRequiredTitle)" @onclick="AddToCurrent">Add to current episode</button> }
                             @if (selected.Location.Folder == SystemFolder.AiProcessing)
@@ -142,7 +156,7 @@
 
                                     @if (selected.Location.Folder == SystemFolder.Review) { <button disabled="@ActionsLocked" @onclick="AcceptNews">Accept news</button><button disabled="@ActionsLocked" @onclick="RejectDuplicate">Reject as duplicate</button> }
                                     @if (selected.Location.Folder == SystemFolder.ParsingErrors) { <button disabled="@ActionsLocked" @onclick="RetryAi">Retry AI</button> }
-                                    @if (selected.Location.Folder == SystemFolder.AiProcessing) { <button disabled="@ActionsLocked" @onclick="StopAi">Stop AI</button> }
+                                    @if (selected.Location.Folder == SystemFolder.AiProcessing) { <button disabled="@ActionsLocked" @onclick="StopAi">@(HeldForTitle ? "Move to Raw Input" : "Stop AI")</button> }
                                     else { <button disabled="@ActionsLocked" @onclick="Regenerate">Regenerate: clear FinalContent and start AI</button> }
                                     <div class="move-controls">
                                         <label for="move-destination">Move to</label>
@@ -152,7 +166,7 @@
                                             <option value="current" disabled="@string.IsNullOrWhiteSpace(selected.Title)">Current episode</option>
                                             @foreach (var episode in history) { <option value="episode:@episode.Id">@EpisodeName(episode) · @episode.Id.ToString()[..8]</option> }
                                         </select>
-                                        <button disabled="@(ActionsLocked || destination == "")" @onclick="Move">Move@(selected.Location.Folder == SystemFolder.AiProcessing ? " and cancel AI" : "")</button>
+                                        <button disabled="@(ActionsLocked || destination == "")" @onclick="Move">Move@(selected.Location.Folder == SystemFolder.AiProcessing && !HeldForTitle ? " and cancel AI" : "")</button>
                                     </div>
                                 </div>
                             </details>
@@ -180,8 +194,17 @@
                                 OnChoose="target => FileDuplicate(subject.Id, folderToFile, target)" OnCancel="() => filingFolder = null" />
                         }
                         @if (MissingRequiredTitle) { <div class="notice editing-notice" id="title-required" role="status">A title is required here.</div> }
-                        @if (selected.Location.Folder == SystemFolder.AiProcessing)
-                        { <div class="notice editing-notice"><ConsoleIcon Name="info" /><span>@(diagnostics?.Stage == ProcessingStage.NeedsTitle ? "No title could be generated. This story stays in Processing until it has one. Use “Regenerate lead text and title” to try again." : "Processing · Viewing only. Manual editing is unavailable.")</span></div> }
+                        @if (HeldForTitle)
+                        {
+                            <div class="notice editing-notice title-hold-notice" id="title-hold-notice" role="status"><ConsoleIcon Name="warning" />
+                                <span><strong>@TitleHoldStatus</strong><br />Enter a title to continue with the retained text, or regenerate both fields to try preparation again.</span>
+                            </div>
+                            @if (InvalidHeldTitle) { <div class="notice editing-notice" id="held-title-invalid" role="status">Enter a single-line title of at most 500 characters.</div> }
+                        }
+                        else if (selected.Location.Folder == SystemFolder.AiProcessing)
+                        { <div class="notice editing-notice"><ConsoleIcon Name="info" /><span>Processing · Viewing only. Manual editing is unavailable.</span></div> }
+                        else if (AwaitingPictureText)
+                        { <div class="notice editing-notice" id="picture-text-notice" role="status">Picture saved. Add text in Original material, save, then regenerate to prepare a story.</div> }
                     <div class="markdown-toolbar" aria-label="Markdown controls"><button disabled="@ReadOnly" title="Heading" @onclick='() => AddMarkdown("\n## Heading\n")'>H₂</button><button disabled="@ReadOnly" title="Bold emphasis" @onclick='() => AddMarkdown("**bold text**")'><b>B</b></button><button disabled="@ReadOnly" title="Italic emphasis" @onclick='() => AddMarkdown("*emphasis*")'><i>I</i></button><button disabled="@ReadOnly" title="Bullet list" @onclick='() => AddMarkdown("\n- List item\n")'>• List</button><button disabled="@ReadOnly" title="Numbered list" @onclick='() => AddMarkdown("\n1. List item\n")'>1. List</button><button disabled="@ReadOnly" title="Quote" @onclick='() => AddMarkdown("\n> Quote\n")'>❞</button><button disabled="@ReadOnly" title="Link" @onclick='() => AddMarkdown("[link text](https://example.com)")'>↗ Link</button><button aria-pressed="@(preview ? "true" : "false")" @onclick="() => preview = !preview">@(preview ? "Edit" : "Preview")</button></div>
                     </div>
                     @if (preview) { <article class="preview" aria-label="Markdown preview">@((MarkupString)SafeMarkdown.Render(final))</article> }
@@ -199,18 +222,31 @@
                     else if (selected is not null)
                     {
                         <section class="context-panel preparation-panel @DiagnosticTone(diagnostics)">
-                            <h2><ConsoleIcon Name="@(diagnostics is null ? "info" : diagnostics.Stage == ProcessingStage.Completed ? "review" : diagnostics.Stage == ProcessingStage.Failed ? "warning" : diagnostics.Stage is ProcessingStage.Cancelled or ProcessingStage.Retrying ? "history" : "processing")" />Preparation</h2>
+                            <h2><ConsoleIcon Name="@DiagnosticIcon(diagnostics)" />Preparation</h2>
                             @if (diagnostics is null) { <p class="context-muted">No processing recorded.</p> }
                             else
                             {
                                 var activeError = diagnostics.Stage is ProcessingStage.Failed or ProcessingStage.Retrying;
-                                <p class="preparation-status">@DiagnosticHeading(diagnostics.Stage)</p>
+                                var recovery = HeldForTitle || diagnostics.Stage == ProcessingStage.Completed
+                                    ? steps.FirstOrDefault(s => s.Step == PreparationStep.TitleRecovery) : null;
+                                // Generic diagnostics from older attempts do not identify a fallback trigger.
+                                var fallback = recovery is null ? null : steps.FirstOrDefault(IsRecordedFallbackReason);
+                                <p class="preparation-status">@(HeldForTitle ? TitleHoldStatus : AwaitingPictureText ? "Waiting for text" : DiagnosticHeading(diagnostics.Stage))</p>
                                 <small>Updated @diagnostics.UpdatedAtUtc.ToString("dd MMM HH:mm") UTC</small>
-                                <div class="preparation-facts"><span>@diagnostics.Stage</span><span>Attempt @diagnostics.AttemptNumber</span></div>
+                                <div class="preparation-facts">@if (!HeldForTitle && diagnostics.Stage != ProcessingStage.AwaitingText) { <span>@diagnostics.Stage</span> }<span>Attempt @diagnostics.AttemptNumber</span></div>
                                 @if (activeError && diagnostics.Error is not null) { <p class="diagnostic-error"><ConsoleIcon Name="info" /><span>@diagnostics.Error</span></p> }
+                                @if (fallback is not null)
+                                { <p class="diagnostic-summary"><strong>Fallback at @(PreparationLabel(fallback.Step).ToLowerInvariant()):</strong> @fallback.Description</p> }
+                                else if (HeldForTitle) { <p class="diagnostic-summary">No specific fallback cause was recorded.</p> }
+                                @if (recovery is not null) { <p class="diagnostic-summary"><strong>Headline recovery:</strong> @recovery.Description</p> }
+                                else if (HeldForTitle) { <p class="diagnostic-summary">No specific headline recovery outcome was recorded.</p> }
                                 <details class="workflow-diagnostics"><summary>Workflow diagnostics</summary><p>Failures: @diagnostics.FailureCount</p>
                                     @if (!activeError && diagnostics.Error is not null) { <p>Previous error: @diagnostics.Error</p> }
-                                    @if (diagnostics.RetryAtUtc is not null) { <p>Retry: @diagnostics.RetryAtUtc UTC</p> }@foreach (var step in steps) { <p class="diagnostic-step"><span>@step.Step:</span><span>@step.Code</span></p> }@if (steps.Count == 0) { <p>No stage details recorded.</p> }</details>
+                                    @if (diagnostics.RetryAtUtc is not null) { <p>Retry: @diagnostics.RetryAtUtc UTC</p> }
+                                    @foreach (var step in steps.Where(s => s != recovery && s != fallback))
+                                    { <p class="diagnostic-step"><span>@PreparationLabel(step.Step):</span><span>@step.Description</span></p> }
+                                    @if (steps.Count == 0) { <p>No stage details recorded.</p> }
+                                </details>
                             }
                         </section>
                         <section class="context-panel sources-panel">
@@ -361,6 +397,10 @@
     private SystemFolder? filingFolder;
     private IReadOnlyDictionary<SystemFolder, int>? folderCounts;
     private string title = "", final = "", original = "", message = "", destination = "";
+    private const int MaxTitleLength = 500;
+    private const string TitleHoldStatus = "Needs your title — no retry scheduled";
+    private string heldTitle = "";
+    private bool titleResolutionNeedsRefresh;
     private ProcessingDiagnostics? diagnostics;
     private IReadOnlyList<PreparationDiagnostic> steps = [];
     private long request;
@@ -372,7 +412,18 @@
 
     private bool episodeThemeTouched, episodeAired;
     private bool EpisodeDirty => selectedFolder is null && (episodeDate != selectedEpisode?.BroadcastDate || episodeAired != (selectedEpisode?.Aired ?? false) || (episodeThemeTouched && episodeTheme != selectedEpisode?.Theme));
-    private bool Dirty => selected is not null && (title != (selected.Title ?? "") || final != selected.FinalContent || original != selected.OriginalContent);
+    private bool TopicFieldsDirty => selected is not null && (title != (selected.Title ?? "") || final != selected.FinalContent || original != selected.OriginalContent);
+    private bool Dirty => TopicFieldsDirty || HeldForTitle && heldTitle.Length != 0;
+    private static bool HasTitleHoldShape(Topic topic) => topic.Location.Folder == SystemFolder.AiProcessing &&
+        string.IsNullOrWhiteSpace(topic.Title) && !string.IsNullOrWhiteSpace(topic.FinalContent);
+    private bool HeldForTitle => selected is { } topic && HasTitleHoldShape(topic) &&
+        diagnostics is { Stage: ProcessingStage.NeedsTitle, AttemptId: null, LeaseUntilUtc: null, RetryAtUtc: null };
+    private bool AwaitingPictureText => selected?.Location.Folder == SystemFolder.RawInput &&
+        diagnostics is { Stage: ProcessingStage.AwaitingText, AttemptId: null, LeaseUntilUtc: null, RetryAtUtc: null };
+    private bool CanEditHeldTitle => HeldForTitle && interactiveReady && !loading && !saving && !EpisodeDirty && !TopicFieldsDirty && !titleResolutionNeedsRefresh;
+    private bool InvalidHeldTitle => heldTitle.Length > MaxTitleLength || heldTitle.Any(c => char.IsControl(c) || c is '\u2028' or '\u2029');
+    private bool CanResolveHeldTitle => CanEditHeldTitle && !string.IsNullOrWhiteSpace(heldTitle) && !InvalidHeldTitle;
+    private void ChangeHeldTitle(string? value) { if (CanEditHeldTitle) heldTitle = value ?? ""; }
     private bool ActionsLocked => NavigationLocked || selected is null;
     private bool MissingRequiredTitle => selected is not null && string.IsNullOrWhiteSpace(title) &&
         (selected.Location.Folder == SystemFolder.Inbox || currentSelected && selected.Location.EpisodeId is not null);
@@ -383,9 +434,20 @@
     private IReadOnlyList<string> SourceLinks => selected is null ? [] : WebSourceService.ExtractLinks(selected.OriginalContent + "\n" + selected.FinalContent).Where(SafeMarkdown.IsExternal).ToArray();
 
     private static string FolderIcon(SystemFolder f) => f switch { SystemFolder.RawInput => "raw-input", SystemFolder.AiProcessing => "processing", SystemFolder.Inbox => "inbox", SystemFolder.Review => "review", SystemFolder.Duplicates => "duplicates", _ => "warning" };
-    private static string FolderDescription(SystemFolder f) => f switch { SystemFolder.RawInput => "Waiting for preparation", SystemFolder.AiProcessing => "Active work and retries", SystemFolder.Inbox => "Ready for your programme", SystemFolder.Review => "Possible duplicates to review", SystemFolder.Duplicates => "Retained duplicate material", _ => "Processing needs attention" };
-    private static string DiagnosticTone(ProcessingDiagnostics? info) => info?.Stage switch { ProcessingStage.Failed => "status-error", ProcessingStage.Completed => "status-success", ProcessingStage.Retrying or ProcessingStage.NeedsTitle => "status-warning", ProcessingStage.Cancelled => "status-neutral", null => "status-neutral", _ => "status-active" };
-    private static string DiagnosticHeading(ProcessingStage stage) => stage switch { ProcessingStage.Waiting => "Waiting for preparation", ProcessingStage.Acquired => "Processing started", ProcessingStage.Extracting => "Extracting source material", ProcessingStage.Preparing => "Preparing material", ProcessingStage.SimilarityReview => "Checking for similar topics", ProcessingStage.Retrying => "Waiting to retry", ProcessingStage.NeedsTitle => "Waiting for a title", ProcessingStage.Completed => "Preparation completed", ProcessingStage.Failed => "Processing needs attention", ProcessingStage.Cancelled => "Processing cancelled", _ => stage.ToString() };
+    private static string FolderDescription(SystemFolder f) => f switch { SystemFolder.RawInput => "Waiting for preparation", SystemFolder.AiProcessing => "Active work and title holds", SystemFolder.Inbox => "Ready for your programme", SystemFolder.Review => "Possible duplicates to review", SystemFolder.Duplicates => "Retained duplicate material", _ => "Processing needs attention" };
+    private static string DiagnosticTone(ProcessingDiagnostics? info) => info?.Stage switch { ProcessingStage.Failed => "status-error", ProcessingStage.Completed => "status-success", ProcessingStage.Retrying or ProcessingStage.NeedsTitle => "status-warning", ProcessingStage.Cancelled or ProcessingStage.AwaitingText or null => "status-neutral", _ => "status-active" };
+    private static string DiagnosticIcon(ProcessingDiagnostics? info) => info?.Stage switch { ProcessingStage.Completed => "review", ProcessingStage.Failed or ProcessingStage.NeedsTitle => "warning", ProcessingStage.Cancelled or ProcessingStage.Retrying => "history", ProcessingStage.AwaitingText or null => "info", _ => "processing" };
+    private static string DiagnosticHeading(ProcessingStage stage) => stage switch { ProcessingStage.Waiting => "Waiting for preparation", ProcessingStage.Acquired => "Processing started", ProcessingStage.Extracting => "Extracting source material", ProcessingStage.Preparing => "Preparing material", ProcessingStage.SimilarityReview => "Checking for similar topics", ProcessingStage.Retrying => "Waiting to retry", ProcessingStage.NeedsTitle => "Previous attempt needed a title", ProcessingStage.AwaitingText => "Previous attempt retained the picture without preparing a story", ProcessingStage.Completed => "Preparation completed", ProcessingStage.Failed => "Processing needs attention", ProcessingStage.Cancelled => "Processing cancelled", _ => stage.ToString() };
+    private static string PreparationLabel(PreparationStep step) => step switch
+    {
+        PreparationStep.Sources => "Source acquisition", PreparationStep.Extraction => "Fact extraction", PreparationStep.Headline => "Headline preparation",
+        PreparationStep.Editorial => "Summary preparation", PreparationStep.Similarity => "Similar-story check", PreparationStep.Fidelity => "Source fidelity check",
+        PreparationStep.Images => "Image preparation", PreparationStep.Transcription => "Voice transcription", PreparationStep.TitleRecovery => "Headline recovery", _ => "Preparation"
+    };
+    private static bool IsRecordedFallbackReason(PreparationDiagnostic step) =>
+        step.Step is PreparationStep.Sources or PreparationStep.Extraction or PreparationStep.Headline or PreparationStep.Editorial or PreparationStep.Fidelity &&
+        step.Code is PreparationDiagnosticCode.ModelUnavailable or PreparationDiagnosticCode.MalformedModelOutput or PreparationDiagnosticCode.UnsupportedTitle
+            or PreparationDiagnosticCode.UnsupportedArticle or PreparationDiagnosticCode.EvidenceMismatch or PreparationDiagnosticCode.ModelInputTooLarge;
     private static string FormatBytes(long bytes) => bytes >= 1024 * 1024 ? $"{bytes / (1024d * 1024):0.#} MB" : bytes >= 1024 ? $"{bytes / 1024d:0.#} KB" : $"{bytes} bytes";
     private static string EpisodeName(Episode e) => e.BroadcastDate?.ToString("dd MMM yyyy") ?? "Undated episode";
     private static string TitleOf(Topic t) => string.IsNullOrWhiteSpace(t.Title) ? "Untitled" : t.Title;
@@ -428,13 +490,13 @@
             var detail = await Processing.GetLatestPreparationDiagnosticsAsync(id);
             var targets = topic.Location.Folder is SystemFolder.Review or SystemFolder.Duplicates ? await Composition.GetDuplicateTargetsAsync(id) : [];
             if (token != request || Dirty || EpisodeDirty) return;
-            selected = topic; diagnostics = info; steps = detail; duplicateTargets = targets; filingFolder = null; destination = ""; CopyFields(); preview = false;
+            selected = topic; diagnostics = info; steps = detail; duplicateTargets = targets; filingFolder = null; destination = ""; CopyFields(); titleResolutionNeedsRefresh = false; preview = false;
             reportText = null;
         }
         catch { if (token == request) message = "Could not load this topic. Please refresh and try again."; }
         finally { if (token == request) loading = false; }
     }
-    private void CopyFields() { title = selected?.Title ?? ""; final = selected?.FinalContent ?? ""; original = selected?.OriginalContent ?? ""; }
+    private void CopyFields() { title = selected?.Title ?? ""; final = selected?.FinalContent ?? ""; original = selected?.OriginalContent ?? ""; heldTitle = ""; }
     private void Discard() { if (!saving) { CopyFields(); CopyEpisode(); message = "Changes discarded. Refresh to retrieve the latest saved version."; } }
 
     private void CopyEpisode() { episodeDate = selectedEpisode?.BroadcastDate; episodeTheme = selectedEpisode?.Theme ?? ""; episodeThemeTouched = false; episodeAired = selectedEpisode?.Aired ?? false; }
@@ -576,6 +638,39 @@
     private Task Regenerate() => Act((t, source) => Processing.RegenerateAsync(t.Id, t.Revision, source));
     private Task RegenerateTextAndTitle() => selected?.Location.Folder == SystemFolder.AiProcessing
         ? Act((t, source) => Processing.RegenerateTextAndTitleAsync(t.Id, t.Revision, source), "Queued to regenerate the lead text and title.") : Task.CompletedTask;
+    private async Task ResolveTitle()
+    {
+        if (!CanResolveHeldTitle || selected is not { } observed) return;
+        var draft = heldTitle;
+        saving = true; message = "";
+        try
+        {
+            if (!await CanWrite()) return;
+            var result = await Processing.ResolveTitleAsync(observed.Id, observed.Revision, draft);
+            // The mutation committed. Do not leave an actionable copy of the old hold if rereading fails.
+            selected = null; diagnostics = null; steps = []; duplicateTargets = []; CopyFields();
+            feed = feed.Where(t => t.Id != result.Id).ToArray();
+            saving = false;
+            if (result.Location.Folder is not SystemFolder filedFolder)
+            { message = "Title saved. Refresh or search to reopen the story."; return; }
+            await Load(filedFolder, null, false);
+            if (message == "" && feed.Any(t => t.Id == result.Id)) await Select(result.Id);
+            message = message == "" && selected?.Id == result.Id
+                ? $"Title saved. Story filed in {filedFolder.DisplayName()}."
+                : $"Title saved in {filedFolder.DisplayName()}, but the story could not be reopened. Refresh or search to check it.";
+        }
+        catch (Exception ex) when (ex is EditorialConflictException or ProcessingOwnershipException or EditingProhibitedException or KeyNotFoundException)
+        {
+            titleResolutionNeedsRefresh = true;
+            message = "This story changed elsewhere. Your typed title is kept. Copy it if needed, then discard your changes and refresh.";
+        }
+        catch
+        {
+            titleResolutionNeedsRefresh = true;
+            message = "Saving the title could not be confirmed. Your typed title is kept. Copy it if needed, then discard your changes and refresh to check the result.";
+        }
+        finally { saving = false; }
+    }
     private Task Move()
     {
         var target = destination;

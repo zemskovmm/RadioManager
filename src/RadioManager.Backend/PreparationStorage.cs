@@ -2,9 +2,44 @@ using MySqlConnector;
 
 namespace RadioManager.Backend;
 
-public enum PreparationStep { Sources, Extraction, Headline, Editorial, Similarity, Fidelity, Images, Transcription }
-public enum PreparationDiagnosticCode { Validated, Reused, FetchIncomplete, SemanticCheckIncomplete, InvalidResult, ModelUnavailable, InterventionRequired }
-public sealed record PreparationDiagnostic(PreparationStep Step, PreparationDiagnosticCode Code, bool SemanticCoverageComplete, HybridSearchDiagnostics? Retrieval = null);
+public enum PreparationStep { Sources, Extraction, Headline, Editorial, Similarity, Fidelity, Images, Transcription, TitleRecovery }
+public enum PreparationDiagnosticCode
+{
+    Validated, Reused, FetchIncomplete, SemanticCheckIncomplete, InvalidResult, ModelUnavailable, InterventionRequired,
+    MalformedModelOutput, UnsupportedTitle, UnsupportedArticle, EvidenceMismatch, ModelInputTooLarge,
+    RecoveredSourceHeading, RecoveredSourceClaim, RecoveredReviewedTitle, RecoveredPublisherTitle, PreservedHumanTitle,
+    NoTitleEvidence, NoSafeTitle, UnsafeSubmissionAddress
+}
+public sealed record PreparationDiagnostic(PreparationStep Step, PreparationDiagnosticCode Code, bool SemanticCoverageComplete, HybridSearchDiagnostics? Retrieval = null)
+{
+    internal static readonly int StageLimit = Enum.GetValues<PreparationStep>().Length;
+    public string Description => Code switch
+    {
+        PreparationDiagnosticCode.Validated when Step == PreparationStep.Headline => "The title candidate passed preliminary checks, not independent review.",
+        PreparationDiagnosticCode.Reused when Step == PreparationStep.Headline => "A previously checked title candidate was reused, pending independent review.",
+        PreparationDiagnosticCode.Validated => "This stage completed its checks.",
+        PreparationDiagnosticCode.Reused => "A matching saved result was reused.",
+        PreparationDiagnosticCode.FetchIncomplete => "Some source material or research was unavailable or unusable.",
+        PreparationDiagnosticCode.SemanticCheckIncomplete => "Similarity results did not establish complete coverage.",
+        PreparationDiagnosticCode.InvalidResult => "This stage returned an unusable result; a more specific reason was not recorded.",
+        PreparationDiagnosticCode.ModelUnavailable => "The model did not return a result within this stage's allowed attempts.",
+        PreparationDiagnosticCode.InterventionRequired => "This stage could not proceed without attention.",
+        PreparationDiagnosticCode.MalformedModelOutput => "The model response did not match the required format.",
+        PreparationDiagnosticCode.UnsupportedTitle => "The evidence did not support the proposed title as written.",
+        PreparationDiagnosticCode.UnsupportedArticle => "The evidence did not support the proposed summary as written.",
+        PreparationDiagnosticCode.EvidenceMismatch => "The cited evidence did not match the source, candidate, or required coverage.",
+        PreparationDiagnosticCode.ModelInputTooLarge => "The material exceeded this stage's input limit.",
+        PreparationDiagnosticCode.RecoveredSourceHeading => "The sender's standalone heading was used without treating it as public corroboration.",
+        PreparationDiagnosticCode.RecoveredSourceClaim => "An intact source claim was used without treating it as public corroboration.",
+        PreparationDiagnosticCode.RecoveredReviewedTitle => "The independently supported title was kept even though the summary was replaced.",
+        PreparationDiagnosticCode.RecoveredPublisherTitle => "The title was recovered from the readable publisher page.",
+        PreparationDiagnosticCode.PreservedHumanTitle => "The title already saved on the story was kept.",
+        PreparationDiagnosticCode.NoTitleEvidence => "There was no usable text or readable source from which to recover a title.",
+        PreparationDiagnosticCode.NoSafeTitle => "The available material could not safely stand on its own as a title.",
+        PreparationDiagnosticCode.UnsafeSubmissionAddress => "The submission's routing address could not safely be separated from the story text.",
+        _ => "No more specific reason was recorded."
+    };
+}
 
 public sealed partial class ProcessingService
 {
@@ -23,11 +58,14 @@ public sealed partial class ProcessingService
     public Task SaveIntermediateAsync(ProcessingAttempt attempt, PreparationStep step, string dependencyHash, string validatedJson, CancellationToken ct = default)
     {
         ValidateStep(step);
+        if (step == PreparationStep.TitleRecovery) throw new ArgumentOutOfRangeException(nameof(step)); // Reserved for atomic hold publication.
         if (dependencyHash.Length != 64 || !dependencyHash.All(Uri.IsHexDigit) || validatedJson.Length is 0 or > 131072) throw new ArgumentException("Invalid intermediate envelope.");
-        return Owned(attempt, (c, tx, _) => Execute(c, tx,
-            "INSERT INTO PreparationStages (TopicId,Stage,DependencyHash,ResultJson,AttemptId,UpdatedAt) VALUES (@id,@stage,@hash,@json,@token,UTC_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE DependencyHash=@hash,ResultJson=@json,AttemptId=@token,UpdatedAt=UTC_TIMESTAMP(6)", ct,
-            ("id", attempt.TopicId.ToString()), ("stage", step.ToString()), ("hash", dependencyHash), ("json", validatedJson), ("token", attempt.AttemptId.ToString())), ct);
+        return Owned(attempt, (c, tx, _) => WriteIntermediateAsync(c, tx, attempt, step, dependencyHash, validatedJson, ct), ct);
     }
+    private static Task WriteIntermediateAsync(MySqlConnection c, MySqlTransaction tx, ProcessingAttempt attempt, PreparationStep step, string dependencyHash, string validatedJson, CancellationToken ct)
+        => Execute(c, tx,
+            "INSERT INTO PreparationStages (TopicId,Stage,DependencyHash,ResultJson,AttemptId,UpdatedAt) VALUES (@id,@stage,@hash,@json,@token,UTC_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE DependencyHash=@hash,ResultJson=@json,AttemptId=@token,UpdatedAt=UTC_TIMESTAMP(6)", ct,
+            ("id", attempt.TopicId.ToString()), ("stage", step.ToString()), ("hash", dependencyHash), ("json", validatedJson), ("token", attempt.AttemptId.ToString()));
     public Task RecordPreparationDiagnosticAsync(ProcessingAttempt attempt, PreparationStep step, PreparationDiagnosticCode code, CancellationToken ct = default)
     {
         ValidateStep(step);
@@ -54,18 +92,21 @@ public sealed partial class ProcessingService
     public async Task<IReadOnlyList<PreparationDiagnostic>> GetPreparationDiagnosticsAsync(ProcessingAttempt attempt, CancellationToken ct = default)
     {
         await using var c = await Connect(ct);
-        await using var cmd = Command(c, null, "SELECT d.Stage,d.Code,d.SemanticCoverageComplete,r.Availability,r.CandidatesBounded,r.QueryTruncated,r.RejectedPoints FROM PreparationDiagnostics d LEFT JOIN PreparationRetrievalDiagnostics r ON r.TopicId=d.TopicId AND r.AttemptId=d.AttemptId AND d.Stage='Similarity' WHERE d.TopicId=@id AND d.AttemptId=@token ORDER BY d.Stage",
-            ("id", attempt.TopicId.ToString()), ("token", attempt.AttemptId.ToString()));
-        await using var r = await cmd.ExecuteReaderAsync(ct);
-        var result = new List<PreparationDiagnostic>();
-        while (await r.ReadAsync(ct)) result.Add(new(Enum.Parse<PreparationStep>(r.GetString(0)), Enum.Parse<PreparationDiagnosticCode>(r.GetString(1)), r.GetBoolean(2), Retrieval(r)));
-        return result;
+        await using var cmd = Command(c, null, DiagnosticColumns + "WHERE d.TopicId=@id AND d.AttemptId=@token ORDER BY d.Stage LIMIT @limit",
+            ("id", attempt.TopicId.ToString()), ("token", attempt.AttemptId.ToString()), ("limit", PreparationDiagnostic.StageLimit));
+        return await ReadDiagnosticsAsync(cmd, ct);
     }
-    // Latest actual attempt only, bounded to the eight closed stages. No intermediate model text leaves storage.
+    // Latest actual attempt only, bounded to the closed stages. No intermediate model text leaves storage.
     public async Task<IReadOnlyList<PreparationDiagnostic>> GetLatestPreparationDiagnosticsAsync(Guid topicId, CancellationToken ct = default)
     {
         await using var c = await Connect(ct);
-        await using var cmd = Command(c, null, "SELECT d.Stage,d.Code,d.SemanticCoverageComplete,r.Availability,r.CandidatesBounded,r.QueryTruncated,r.RejectedPoints FROM PreparationDiagnostics d LEFT JOIN PreparationRetrievalDiagnostics r ON r.TopicId=d.TopicId AND r.AttemptId=d.AttemptId AND d.Stage='Similarity' WHERE d.TopicId=@id AND d.AttemptId=(SELECT AttemptId FROM PreparationDiagnostics WHERE TopicId=@id ORDER BY UpdatedAt DESC,AttemptId DESC LIMIT 1) ORDER BY d.Stage LIMIT 8", ("id", topicId.ToString()));
+        await using var cmd = Command(c, null, DiagnosticColumns + "WHERE d.TopicId=@id AND d.AttemptId=(SELECT AttemptId FROM PreparationDiagnostics WHERE TopicId=@id ORDER BY UpdatedAt DESC,AttemptId DESC LIMIT 1) ORDER BY d.Stage LIMIT @limit",
+            ("id", topicId.ToString()), ("limit", PreparationDiagnostic.StageLimit));
+        return await ReadDiagnosticsAsync(cmd, ct);
+    }
+    private const string DiagnosticColumns = "SELECT d.Stage,d.Code,d.SemanticCoverageComplete,r.Availability,r.CandidatesBounded,r.QueryTruncated,r.RejectedPoints FROM PreparationDiagnostics d LEFT JOIN PreparationRetrievalDiagnostics r ON r.TopicId=d.TopicId AND r.AttemptId=d.AttemptId AND d.Stage='Similarity' ";
+    private static async Task<IReadOnlyList<PreparationDiagnostic>> ReadDiagnosticsAsync(MySqlCommand cmd, CancellationToken ct)
+    {
         await using var r = await cmd.ExecuteReaderAsync(ct);
         var result = new List<PreparationDiagnostic>();
         while (await r.ReadAsync(ct))

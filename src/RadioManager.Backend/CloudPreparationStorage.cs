@@ -23,6 +23,7 @@ public sealed partial class CloudProcessingService
     public Task SaveIntermediateAsync(ProcessingAttempt attempt, PreparationStep step, string dependencyHash, string validatedJson, CancellationToken ct = default)
     {
         ValidateStep(step);
+        if (step == PreparationStep.TitleRecovery) throw new ArgumentOutOfRangeException(nameof(step)); // Reserved for atomic hold publication.
         ArgumentNullException.ThrowIfNull(dependencyHash);
         ArgumentNullException.ThrowIfNull(validatedJson);
         if (dependencyHash.Length != 64 || !dependencyHash.All(Uri.IsHexDigit) || validatedJson.Length is 0 or > 131072)
@@ -88,7 +89,7 @@ public sealed partial class CloudProcessingService
 
     private static IReadOnlyList<PreparationDiagnostic> ProjectDiagnostics(IEnumerable<DiagnosticRecord> records)
         => records.Where(x => Enum.IsDefined(x.Step) && Enum.IsDefined(x.Code))
-            .OrderBy(x => x.Step.ToString(), StringComparer.Ordinal).Take(8)
+            .OrderBy(x => x.Step.ToString(), StringComparer.Ordinal).Take(PreparationDiagnostic.StageLimit)
             .Select(x => new PreparationDiagnostic(x.Step, x.Code, x.SemanticCoverageComplete, x.Step == PreparationStep.Similarity ? x.Retrieval : null)).ToArray();
     internal static void ClearHeadlineAndEditorialCache(WorkspaceTransaction tx, Guid topicId)
     {

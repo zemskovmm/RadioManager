@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const {createHash} = require('node:crypto');
 const {chromium} = require('../../.local/browser-tools/node_modules/playwright');
 const {dragTopic, ids: cardIds, row, waitOrder} = require('./topic-order.cjs');
 const fixturePath=process.argv[2], f=JSON.parse(fs.readFileSync(fixturePath));
@@ -183,11 +184,17 @@ function check(value,label) { if(!value) throw new Error(label); checks++; }
  await location('Current episode');
  await page.getByRole('button',{name:/01 Nov 2026/}).click();await page.getByText('Historical programme item',{exact:true}).waitFor();checks++;
  const regenerateBoth=page.getByRole('button',{name:'Regenerate lead text and title',exact:true});
+ const activeCard=page.locator(`.topic-card[data-topic-id="${f.active}"]`);
+ const heldCard=page.locator(`.topic-card[data-topic-id="${f.held.id}"]`);
+ const legacyCard=page.locator(`.topic-card[data-topic-id="${f.legacy.id}"]`);
+ const heldStatus='Needs your title — no retry scheduled';
+ const continueWithTitle=page.getByRole('button',{name:'Save title and continue',exact:true});
  for(const name of folders) {
-   await location(name);check(await page.locator('.topic-card').count()===1 && parseInt(await folderCount(name).textContent())===1,'actual '+name+' feed and sidebar count');
+   const expectedCount=name==='Processing'?3:1;
+   await location(name);check(await page.locator('.topic-card').count()===expectedCount && parseInt(await folderCount(name).textContent())===expectedCount,'actual '+name+' feed and sidebar count');
    const positions=await page.locator('.topic-card .inbox-position').allTextContents();
    check(positions.join() === (name==='Inbox' ? '1' : ''),'only Inbox cards display their one-based position: '+name);
-   await page.locator('.topic-card').click();await page.locator('#topic-title').waitFor();
+   await (name==='Processing'?activeCard:page.locator('.topic-card')).click();await page.locator('#topic-title').waitFor();
    check(await regenerateBoth.count()===(name==='Processing'?1:0),'two-field regeneration visibility in '+name);
    if(name==='Duplicates') {
      const links=page.getByRole('region',{name:'Duplicate of',exact:true});
@@ -200,12 +207,32 @@ function check(value,label) { if(!value) throw new Error(label); checks++; }
      check((await links.getByRole('link').getAttribute('href'))==='/?topic='+f.historyTopic,'repairing a legacy Duplicate records the presenter-selected original');
    }
  }
- await location('Processing');await page.locator('.topic-card').click();await page.locator('#topic-title').waitFor();
+ await location('Processing');await activeCard.click();await page.locator('#topic-title').waitFor();
  check(await regenerateBoth.isEnabled(),'the two-field regeneration command is available in Processing');
  check(await page.locator('#topic-title').isDisabled() && await page.locator('#final-content').isDisabled(),'processing fields read-only');
  check(await page.getByRole('button',{name:'Insert into text'}).first().isDisabled(),'source insertion disabled during processing');
  check(await page.locator('.preparation-facts').getByText('Acquired',{exact:true}).count()===1 && await page.locator('.preparation-facts').getByText('Attempt 1',{exact:true}).count()===1,'real processing diagnostics');
  await page.getByText('Workflow diagnostics',{exact:true}).click();check(await page.getByText('Failures: 0',{exact:true}).count()===1,'expand actual details');
+ check(await continueWithTitle.count()===0 && !(await activeCard.innerText()).includes(heldStatus),'active work never offers title resolution');
+ await heldCard.click();
+ await page.waitForFunction(body=>document.querySelector('#final-content')?.value===body,f.held.body);
+ await page.screenshot({path:path.join(evidence,'held-title-console.png')});
+ check((await heldCard.innerText()).includes(heldStatus),'held card is visibly waiting for the presenter, not running');
+ check(await heldCard.locator('.card-heading svg path').getAttribute('d')!==await activeCard.locator('.card-heading svg path').getAttribute('d')
+   && await heldCard.locator('.card-heading svg').evaluate(icon=>icon.getAnimations().length===0),'held work uses a static icon distinct from active work');
+ check(await page.locator('.editing-notice').getByText(heldStatus,{exact:true}).isVisible() && await page.locator('.preparation-panel').getByText(heldStatus,{exact:true}).isVisible(),'held banner and preparation panel agree that no retry is scheduled');
+ const preparation=page.locator('.preparation-panel');
+ check(await preparation.getByText('Fallback at source fidelity check:',{exact:true}).isVisible()
+   && (await preparation.innerText()).includes('The cited evidence did not match the source, candidate, or required coverage.'),'held story shows the recorded fallback stage and reason');
+ check(await preparation.getByText('Headline recovery:',{exact:true}).isVisible()
+   && (await preparation.innerText()).includes('The available material could not safely stand on its own as a title.'),'automatic headline recovery is separate from the fallback reason');
+ check(await continueWithTitle.isDisabled() && await regenerateBoth.isEnabled(),'empty title cannot be submitted; explicit regeneration remains available');
+ check(await page.locator('#final-content').isDisabled(),'held body is still read-only');
+ await captureLayout(1151,982,'held-title-tight-desktop');
+ await captureLayout(390,844,'held-title-mobile');
+ await page.setViewportSize({width:1512,height:982});
+ await page.locator('.original summary').click();
+ check(await page.locator('#original-content').isDisabled() && await page.locator('#original-content').inputValue()===f.held.original,'held original is retained and read-only');
  await location('Inbox');await page.locator('.topic-card').click();await page.locator('#topic-title').waitFor();
  const addToShow=page.locator('.editor-heading > button').filter({hasText:'Add to current episode'});
  check(await addToShow.isVisible(),'Inbox puts Add beside Save');
@@ -437,6 +464,60 @@ function check(value,label) { if(!value) throw new Error(label); checks++; }
  check(await report.count()===0,'empty aired episode invents no stories and does not show a previous report');
  await location('Current episode'); await page.getByLabel('Episode aired').check(); await page.getByRole('button',{name:'Save episode'}).click(); await page.getByText('Episode aired. A new current episode is ready.').waitFor();
  check(await page.getByText('Virtual empty episode').count()===1,'virtual empty airing succeeds');
+
+ // Title-only continuation with the actual retained material and recorded filing decision.
+ await location('Processing'); await heldCard.click();
+ const missingTitle=page.getByLabel('Missing title',{exact:true});
+ await missingTitle.waitFor();
+ check(await missingTitle.getAttribute('maxlength')==='500','title-only input has the 500 character limit');
+ await missingTitle.fill('　 ');
+ await page.getByRole('button',{name:'Discard changes',exact:true}).waitFor();
+ check(await continueWithTitle.isDisabled(),'Unicode whitespace cannot continue the story');
+ await missingTitle.fill('First line\u2028Second line');
+ await page.getByText('Enter a single-line title of at most 500 characters.',{exact:true}).waitFor();
+ check(await continueWithTitle.isDisabled() && await missingTitle.getAttribute('aria-invalid')==='true','a pasted line separator cannot be submitted as a headline');
+ await missingTitle.fill(f.held.title);
+ await missingTitle.press('End'); await page.keyboard.insertText('x');
+ check(f.held.title.length===500 && await missingTitle.inputValue()===f.held.title,'native title input admits exactly 500 UTF-16 units including an emoji but no extra character');
+ await continueWithTitle.click();
+ await page.getByText('Title saved. Story filed in Inbox.',{exact:true}).waitFor();
+ check(await page.locator('.location-header h1').innerText()==='Inbox' && await page.locator(`.topic-card.selected[data-topic-id="${f.held.id}"]`).count()===1,'the same story is selected in its actual recorded destination');
+ check(await page.locator('#topic-title').inputValue()===f.held.title && await page.locator('#final-content').inputValue()===f.held.body && await continueWithTitle.count()===0,'reopened story has the full new title and exact retained body');
+ await page.locator('.original summary').click();
+ check(await page.locator('#original-content').inputValue()===f.held.original,'reopened story has its original text');
+ const heldFile=await context.request.get(new URL(`/topics/${f.held.id}/attachments/${f.held.attachment}`,f.origin).href);
+ check(heldFile.status()===200 && createHash('sha256').update(await heldFile.body()).digest('hex')===f.held.hash,'the same protected original attachment is available byte-for-byte after filing');
+ console.log('PASS held title continuation, diagnostics, recorded Inbox filing and retained material');
+
+ // An older hold carries generic diagnostics, not a proven fallback trigger or a filing decision.
+ await location('Processing'); await legacyCard.click(); await missingTitle.waitFor();
+ check(await preparation.getByText('No specific fallback cause was recorded.',{exact:true}).isVisible()
+   && await preparation.getByText('No specific headline recovery outcome was recorded.',{exact:true}).isVisible(),'legacy diagnostics do not claim a specific fallback cause or recovery outcome');
+ await preparation.getByText('Workflow diagnostics',{exact:true}).click();
+ check((await preparation.innerText()).includes('Similarity results did not establish complete coverage.') && !(await preparation.innerText()).includes('Fallback at'),'similarity coverage is historical context, not a title hold cause');
+ await missingTitle.fill('My competing draft');
+ await page.getByRole('button',{name:'Discard changes',exact:true}).waitFor();
+ check(await regenerateBoth.isDisabled() && await page.getByRole('button',{name:'Refresh',exact:true}).isDisabled(),'held title drafts lock regeneration and navigation like ordinary edits');
+ const winner=await context.newPage();
+ try {
+  await winner.goto(f.legacy.url);
+  await winner.getByLabel('Missing title',{exact:true}).fill('Title from the other presenter');
+  await winner.getByRole('button',{name:'Save title and continue',exact:true}).click();
+  await winner.getByText('Title saved. Story filed in Review.',{exact:true}).waitFor();
+  check(await winner.locator(`.topic-card.selected[data-topic-id="${f.legacy.id}"]`).count()===1 && await winner.locator('#final-content').inputValue()===f.legacy.body,'legacy hold without a filing record goes to Review and retains its prepared body');
+ } finally {await winner.close();}
+ await continueWithTitle.click();
+ await page.getByText(/This story changed elsewhere. Your typed title is kept/).waitFor();
+ check(await missingTitle.inputValue()==='My competing draft' && await missingTitle.evaluate(input=>input.readOnly&&!input.disabled)
+   && await continueWithTitle.isDisabled() && await legacyCard.evaluate(card=>card.classList.contains('selected')),'stale resolution keeps a copyable title on the same held selection and cannot blindly retry');
+ await page.getByRole('button',{name:'Discard changes',exact:true}).click();
+ await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ await page.waitForFunction(id=>!document.querySelector(`.topic-card[data-topic-id="${id}"]`),f.legacy.id);
+ await location('Review'); await legacyCard.click();
+ await page.waitForFunction(()=>document.querySelector('#topic-title')?.value==='Title from the other presenter');
+ check(await page.locator('#final-content').inputValue()===f.legacy.body && await continueWithTitle.count()===0,'discard and reload show the durable winning title in Review');
+ console.log('PASS legacy title hold, stale title draft retention and reload');
+
  check(errors.length===0,'no browser errors: '+errors.join(','));
  await page.getByRole('button',{name:'Sign out',exact:true}).click();await page.getByText('Signed out.',{exact:false}).waitFor();
  check((await context.request.get(f.origin+`/topics/${f.topic}/attachments/${f.image}`,{maxRedirects:0})).status()===302,'signed-out attachments blocked');

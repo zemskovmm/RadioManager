@@ -12,7 +12,6 @@ public sealed class CloudWorkerTransports
 {
     public HttpClient? Preparation { get; init; }
     public HttpClient? Telegram { get; init; }
-    public HttpClient? Images { get; init; }
     public HttpClient? Speech { get; init; }
     public HttpClient? Research { get; init; }
     public HttpClient? Embeddings { get; init; }
@@ -45,8 +44,8 @@ public sealed class CloudWorker : IDisposable
         var processing = new CloudProcessingService(workspace);
         var retrieval = new CloudSearchService(workspace, embedding, vectorServices?.Options);
         preparation = new(topics, processing, retrieval, new WebSourceService(), options.Model, options.Preparation,
-            transports.Preparation, options.Images, transports.Images, options.Speech, transports.Speech,
-            options.ResearchModel is { } research ? new AzureNewsResearch(research, transports.Research) : null);
+            modelTransport: transports.Preparation, voiceCapability: options.Speech, voiceTransport: transports.Speech,
+            research: options.ResearchModel is { } research ? new AzureNewsResearch(research, transports.Research) : null);
         dispatcher = new(processing, preparation, options.Dispatch, options.Preparation, preparationDiagnostic);
         var teamAccess = options.TelegramSeed is { } seed ? new CloudTeamAccessStore(workspace, seed) : null;
         telegram = new(workspace, options.Telegram, transports.Telegram, teamAccess);

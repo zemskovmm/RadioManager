@@ -322,13 +322,27 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
       await page.locator('#original-content').inputValue() === 'https://news.example.org/report' &&
       hash(await (await context.request.get(f.origin + attachmentPath)).body()) === f.sha256, 'same lead reopens queued with both fields cleared and its original text and attachment intact');
     await signal('no-headline'); await page.reload(); await linkedCard.waitFor();
-    await page.getByText('Waiting for a title', {exact: true}).waitFor();
+    await page.locator('.preparation-status').filter({hasText: 'Needs your title — no retry scheduled'}).waitFor();
     await actions();
     check(await page.locator('.location-header h1').innerText() === 'Processing' && await count('Processing') === 1 && await page.locator('#final-content').inputValue() === 'Saved preparation.' && await page.locator('#move-destination option[value="current"]').isDisabled() && await page.locator('#move-destination option[value="folder:Inbox"]').isDisabled(), 'no headline: the retained story cannot be sent to Inbox or the current episode');
     await regenerate.click(); await page.getByText('Queued to regenerate the lead text and title.', {exact: true}).waitFor();
     await signal('new-headline'); await page.reload(); await linkedCard.waitFor();
     check(await page.locator('#topic-title').inputValue() === 'Ferry service resumes' && await count('Processing') === 0 && await regenerate.count() === 0 && await add.isEnabled(), 'retry with a headline: story reaches Inbox and can be added to the show');
     passed.push('A missing title holds the story in Processing; explicit retry retains originals and releases only a titled result');
+
+    await actions(); await page.getByRole('button', {name: 'Regenerate: clear FinalContent and start AI', exact: true}).click();
+    await regenerate.click(); await page.getByText('Queued to regenerate the lead text and title.', {exact: true}).waitFor();
+    await signal('hold-for-comparison'); await page.goto(leadUrl); await linkedCard.waitFor();
+    await page.getByText('Fallback at source fidelity check:', {exact: true}).waitFor();
+    await page.getByLabel('Missing title', {exact: true}).fill("Presenter's comparison title");
+    await page.getByRole('button', {name: 'Save title and continue', exact: true}).click();
+    await page.getByText('Title saved. Story filed in Review.', {exact: true}).waitFor();
+    await page.reload(); await linkedCard.waitFor();
+    check(await page.locator('.location-header h1').innerText() === 'Review' && await page.locator('#final-content').inputValue() === 'Retained comparison copy.' &&
+      await page.getByRole('region', {name: 'Possible duplicate of'}).getByRole('link', {name: /Archive cloud item/}).count() === 1 &&
+      hash(await (await context.request.get(f.origin + attachmentPath)).body()) === f.sha256, 'title supply retains the copy, comparison link and original attachment bytes on reload');
+    await signal('assert-title-filed');
+    passed.push('Presenter supplies the missing title without rerunning; durable Review target, original attempt, body and attachment survive');
     await page.goto(f.reviewUrl); await original.waitFor();
     const [beforeMove] = await Promise.all([context.waitForEvent('page'), original.click()]);
     await beforeMove.getByRole('button', {name: 'Return Archive cloud item to Inbox', exact: true}).click();
@@ -337,6 +351,55 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     await afterMove.locator(`.topic-card.selected[data-topic-id="${f.archive}"]`).waitFor();
     check(await afterMove.locator('.location-header h1').innerText() === 'Inbox' && await afterMove.locator('#topic-title').inputValue() === 'Archive cloud item', 'the already-displayed Duplicate link follows the original into its new folder');
     await afterMove.close();
+
+    await signal('retain-picture');
+    const picture = JSON.parse(fs.readFileSync(path.join(f.evidence, 'retain-picture-data')));
+    const pictureUrl = new URL('/?topic=' + picture.id, f.origin).href;
+    const picturePath = `/topics/${picture.id}/attachments/${picture.attachment}`;
+    const pictureCard = page.locator(`.topic-card.selected[data-topic-id="${picture.id}"]`);
+    await page.goto(pictureUrl);
+    await page.waitForSelector('.console[data-interactive="true"]');
+    await pictureCard.waitFor();
+    const pictureHelp = page.getByText('Picture saved. Add text in Original material, save, then regenerate to prepare a story.', {exact: true});
+    await pictureHelp.waitFor();
+    const previewPicture = page.locator(`img[src="${picturePath}"]`);
+    await previewPicture.waitFor();
+    await page.waitForFunction(path => [...document.images].some(img => img.getAttribute('src') === path && img.complete && img.naturalWidth > 0), picturePath);
+    check(await page.locator('.location-header h1').innerText() === 'Raw Input' && await page.locator('#topic-title').inputValue() === '' &&
+      await page.locator('#final-content').inputValue() === '' && await page.locator('#final-content').isEnabled() &&
+      await page.locator('.preparation-panel.status-neutral .preparation-status').innerText() === 'Waiting for text' &&
+      hash(await (await context.request.get(f.origin + picturePath)).body()) === picture.sha256, 'the quiet Raw Input story is editable and shows the original picture, not generated copy or an error');
+    await page.screenshot({path: path.join(f.evidence, 'picture-held.png')});
+    async function movePicture(destination) {
+      await actions();
+      await page.locator('#move-destination').selectOption(destination);
+      await page.getByRole('button', {name: 'Move', exact: true}).click();
+      await page.getByText('Action completed. The view has been refreshed.', {exact: true}).waitFor();
+      await pictureCard.waitFor();
+    }
+    await movePicture('episode:' + f.archiveEpisode);
+    await page.getByText('Previous attempt retained the picture without preparing a story', {exact: true}).waitFor();
+    check(await pictureHelp.count() === 0, 'outside Raw Input the prior picture retention is historical, not a current instruction');
+    await movePicture('folder:RawInput');
+    await pictureHelp.waitFor();
+    await page.locator('details.original summary').click();
+    await page.locator('#original-content').fill(picture.lead);
+    await page.locator('.editor-heading').getByRole('button', {name: 'Save', exact: true}).click();
+    await page.getByText('Saved. Manual edits do not start processing.', {exact: true}).waitFor();
+    await signal('assert-picture-saved');
+    await page.reload();
+    await page.waitForSelector('.console[data-interactive="true"]');
+    await pictureCard.waitFor();
+    await pictureHelp.waitFor();
+    check(await page.locator('#original-content').inputValue() === picture.lead, 'the saved lead is retained across reopening while awaiting explicit regeneration');
+    await actions();
+    await page.getByRole('button', {name: 'Regenerate: clear FinalContent and start AI', exact: true}).click();
+    await page.getByText('Action completed. The view has been refreshed.', {exact: true}).waitFor();
+    await pictureCard.waitFor();
+    check(await page.locator('.location-header h1').innerText() === 'Processing' && await pictureHelp.count() === 0, 'normal regeneration moves the same story into Processing and withdraws the waiting-text guidance');
+    await signal('assert-picture-regenerated');
+    passed.push('Picture retention: protected original renders in Raw Input; previous and current guidance differ; Save is quiet until explicit regeneration');
+
     await page.getByRole('button', {name: 'Sign out', exact: true}).click();
     await page.getByText('Signed out.', {exact: false}).waitFor();
     check((await context.request.get(f.origin + attachmentPath, {maxRedirects: 0})).status() === 302 && (await context.request.get(leadUrl, {maxRedirects: 0})).status() === 302 &&

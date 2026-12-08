@@ -103,7 +103,69 @@ static class HeadlineTests
         await Exercise("Alderwick opens library", opening, true, toReview: true);
         pass("ready lead: independently reviewed headline is also saved unchanged when similarity selects Review");
 
+        const string standalone = "Водяной знак для человека";
+        const string paragraph = "Исследователи описали новое применение меток в цифровых публикациях и предложили проверять их обычными средствами. Результаты эксперимента опубликованы только в сообщении авторов, без независимого подтверждения.";
+        var paragraphs = new[] { paragraph, paragraph, paragraph.Replace(" их", "", StringComparison.Ordinal).Replace(" только", "", StringComparison.Ordinal) };
+        var longNote = standalone + "\n\n" + string.Join("\n\n", paragraphs);
+        Check(standalone.Length == 25 && string.Join(' ', paragraphs.Prepend(standalone)).Length == 651, "reported standalone and flattened sizes");
+        const string videoCheck = "Если у читателя есть вопросы, он может проверить запись.";
+        const string videoBackground = "В статье описаны примеры размещения меток в опубликованных материалах и способы их дальнейшего поиска в той же записи даже при повторном показе.";
+        var videoParagraphs = new[] { paragraph, videoBackground, videoCheck, paragraph };
+        var noteWithVideoCheck = standalone + "\n\n" + string.Join("\n\n", videoParagraphs);
+        Check(string.Join(' ', videoParagraphs.Prepend(standalone)).Length == 651, "reported flattened size including the video-check condition");
+        const string anotherHeading = "Оптический фильтр для камеры";
+        const string guideHeading = "Печатный справочник для садоводов";
+        const string guideBody = "Садовое общество опубликовало справочник о работе с растениями в местном климате.";
+        const string guideAside = "Если у читателя есть вопросы о растениях, он может обратиться к редактору.";
+        const string englishHeading = "A guide to winter gardens";
+        const string historyHeading = "The history of public transport";
+        const string order = "The order to evacuate downtown";
+        const string exercise = "This was a training exercise only.";
+        const string closure = "An announcement of school closures";
+        const string scenario = "Teachers wrote the example for a fictional scenario.";
+        const string qualifiedClaim = "According to the harbour master, the ferry may resume on Friday only if the pier passes inspection.";
+        const string bridgeClaim = "The bridge reopens Friday.";
+        const string inspectionContext = "For context, reopening depends on a final safety inspection.";
+        var referenceNotes = string.Join(' ', Enumerable.Repeat("the harbour authority publishes local timetables and archive records for residents.", 7));
+        var background = "For background, " + referenceNotes;
+        var libraryNotes = string.Join(' ', Enumerable.Repeat("The county library maintains historical maps for readers.", 8));
+        var busConflict = "The bus authority no longer publishes schedules for residents.\n\nFor context, the bus authority publishes local timetables for residents. " + libraryNotes;
+        Check(busConflict.Length > 500, "contradictory reference-style context exceeds the title limit");
         foreach (var (submission, expected) in new (string, string?)[] {
+            (noteWithVideoCheck, standalone),
+            (anotherHeading + "\n\n" + string.Join("\n\n", videoParagraphs), anotherHeading),
+            (guideHeading + "\n\n" + string.Join("\n\n", Enumerable.Repeat(guideBody, 7)) + "\n\n" + guideAside, guideHeading),
+            (guideHeading + "\n\n" + guideBody, guideHeading),
+            (englishHeading + "\n\nThe garden society published a guide explaining how to care for plants in cold weather.", englishHeading),
+            (historyHeading + "\n\nThe museum has collected oral histories and photographs for its latest exhibition. " + libraryNotes, historyHeading),
+            (order + "\n\n" + exercise, order + " " + exercise),
+            (closure + "\n\n" + scenario + "\n\n" + background, null),
+            ("A map of closed schools\n\nThe board circulated the map yesterday. This was an illustration for teachers.",
+                "A map of closed schools The board circulated the map yesterday. This was an illustration for teachers."),
+            ("Письменный приказ для жителей\n\nЭто было только учебное задание.\n\n" + background, null),
+            ("Bridge reopens this Friday\n\nOpening remains contingent on the final inspection and council approval.\n\n" + background, null),
+            (bridgeClaim + "\n\n" + inspectionContext + " " + referenceNotes, null),
+            (bridgeClaim + "\n\n" + inspectionContext, bridgeClaim + " " + inspectionContext),
+            (qualifiedClaim + "\n\n" + background + " The date mentioned above is from a draft timetable.", null),
+            (busConflict, null),
+            (busConflict.Replace("For context,", "Verification:", StringComparison.Ordinal), null),
+            ("All meetings have been cancelled.\n\n" + string.Join(' ', Enumerable.Repeat("Operators meet Monday.", 24)), null),
+            ("The date is still provisional.\n\nA further notice is due Monday.", "The date is still provisional. A further notice is due Monday."),
+            (qualifiedClaim + "\n\n" + background, null),
+            (qualifiedClaim + "\n\nFor context: " + string.Join(' ', Enumerable.Repeat("The library maintains historical maps for readers.", 12)), null),
+            (qualifiedClaim + "\n\n#transport", qualifiedClaim),
+            (longNote, standalone),
+            (standalone + "\n" + string.Join("\n\n", paragraphs), standalone),
+            ("Галерея откроется для посетителей\n\n" + string.Join("\n\n", paragraphs) + "\n\n" + videoCheck, null),
+            (standalone + "\n\n" + string.Join("\n\n", paragraphs) + "\n\nЕсли проверка пройдёт, будет принят новый стандарт.", null),
+            (qualifiedClaim + "\n\nOnly if the operators can return.\n\n" + background, null),
+            ("Картинная галерея открывается в пятницу\n\nОпровержение: открытие отменено.\n\n" + string.Join("\n\n", paragraphs), null),
+            ("Riverside bridge reopens Friday.\n\nCorrection: it has not passed inspection.", null),
+            ("Riverside bridge will reopen Friday\n\nOnly if the safety inspection passes.\n\n" + string.Join("\n\n", paragraphs), null),
+            ("Riverside bridge will reopen Friday\n\nThe recent photos are misleading because the bridge is not open to the public.\n\n" + string.Join("\n\n", paragraphs), null),
+            ("Riverside bridge will reopen Friday,\n" + string.Join("\n\n", paragraphs), null),
+            ("According to\n@harbour_master", null),
+            ("Unconfirmed:\nRiverside bridge reopens Friday.", null),
             ("FYI:\r\n@radio_test\r\n#transport\r\nRep. Alvarez said the tram may not run on Tuesday. Operators meet Monday.",
                 "Rep. Alvarez said the tram may not run on Tuesday."),
             ("Ternwick council said the water advisory\nwill not end this weekend. A further notice is due Monday.",
@@ -130,7 +192,8 @@ static class HeadlineTests
             using var handler = new ControlledModel { Override = (step, _) => step == "Extraction" ? "{}" : null };
             using var http = new HttpClient(handler);
             using var preparer = PreparationTests.Service(cs, root, http);
-            var result = await preparer.PrepareAsync((await processing.TryClaimAsync(item.Id, TimeSpan.FromSeconds(30)))!);
+            var claim = (await processing.TryClaimAsync(item.Id, TimeSpan.FromSeconds(30)))!;
+            var result = await preparer.PrepareAsync(claim);
             var saved = (await topics.GetAsync(item.Id))!;
             var folder = expected is null ? SystemFolder.AiProcessing : SystemFolder.Inbox;
             Check(result.Error is null && saved.Location.Folder == folder && saved.Title == expected && saved.OriginalContent == submission,
@@ -138,8 +201,121 @@ static class HeadlineTests
             Check(handler.Calls["Extraction"] == 1 && !handler.Calls.ContainsKey("Headline") && !handler.Calls.ContainsKey("Editorial")
                 && !handler.Calls.ContainsKey("Fidelity"), "fallback adds no model work");
             SourceFidelity.Summary(saved.FinalContent);
+            var diagnostics = await processing.GetLatestPreparationDiagnosticsAsync(item.Id);
+            var recovery = diagnostics.Single(d => d.Step == PreparationStep.TitleRecovery);
+            Check(diagnostics.SequenceEqual(await processing.GetPreparationDiagnosticsAsync(claim))
+                && diagnostics.Single(d => d.Step == PreparationStep.Extraction).Code == PreparationDiagnosticCode.MalformedModelOutput
+                && recovery.Code == (expected is standalone or anotherHeading or guideHeading or englishHeading or historyHeading ? PreparationDiagnosticCode.RecoveredSourceHeading
+                    : expected is not null ? PreparationDiagnosticCode.RecoveredSourceClaim
+                    : submission is "Processing" or "AI Processing" or "@radio_test\n#transport\nAttachment: timetable.pdf"
+                        ? PreparationDiagnosticCode.NoTitleEvidence : PreparationDiagnosticCode.NoSafeTitle), "distinct closed stage and recovery reason");
+            if (expected == standalone)
+            {
+                await using var connection = new MySqlConnection(cs); await connection.OpenAsync();
+                await using var tx = await connection.BeginTransactionAsync();
+                var decision = await ReportHeadline.ReadAsync(connection, tx, saved.Id, default);
+                Check(decision is { IncludeTitle: false } && decision.Matches(saved), "long-note recovery does not approve the title for listener copy");
+            }
         }
-        pass("bounded headline fallback skips tags and attachment labels; complete claims keep attribution and negation, otherwise Processing holds the story");
+        pass("bounded headline fallback recovers the 25-unit heading of a 651-unit Russian lead privately, keeps intact qualified claims and holds ambiguous or evidence-free notes with distinct reasons");
+
+        // One written submission, not a heading-only fixture and a separate image-only fixture.
+        const string filename = "diagram.png";
+        const string label = "Attachment: " + filename;
+        var image = ImagePreparationTests.Image();
+        string? textOnlyInput = null, textOnlyBody = null;
+        var filenameHit = (await topics.CreateAsync(new(filename, "Diagram", "Diagram", "Illustrations"))).Topic.Id;
+        foreach (var (originalText, withPicture, hasCaveat) in new[] {
+            (noteWithVideoCheck, false, false), (noteWithVideoCheck + "\n" + label, true, false),
+            (label + "\n" + noteWithVideoCheck, true, false),
+            (noteWithVideoCheck + "\nAttachment: The findings are provisional; see diagram.png", true, true) })
+        {
+            var item = (await topics.CreateAsync(new(originalText, null, "", "Редакция",
+                Attachments: withPicture ? [new(filename, "image/png", AttachmentKind.OriginalImage, new MemoryStream(image))] : []))).Topic;
+            var attemptWithText = (await processing.TryClaimAsync(item.Id, TimeSpan.FromSeconds(30)))!;
+            var research = new ControlledResearch("pictures-not-sources", NewsResearchStatus.Unavailable, []);
+            using var model = new ControlledModel { Override = (step, _) => step == "Extraction" ? "{}" : null };
+            using var http = new HttpClient(model);
+            using var preparer = new TextPreparationService(topics, processing, new TextSearchService(cs), new WebSourceService(),
+                PreparationTests.Model, modelTransport: http, research: research);
+            await preparer.PrepareAsync(attemptWithText);
+            var saved = (await topics.GetAsync(item.Id))!;
+            var recovery = (await processing.GetPreparationDiagnosticsAsync(attemptWithText)).Single(d => d.Step == PreparationStep.TitleRecovery);
+            if (!withPicture) (textOnlyInput, textOnlyBody) = (model.ExtractionInput, saved.FinalContent);
+            Check(saved.OriginalContent == originalText && saved.Attachments.SequenceEqual(item.Attachments), "the displayed originals are not the filtered news input");
+            Check(hasCaveat ? saved.Title is null && saved.Location.Folder == SystemFolder.AiProcessing && recovery.Code == PreparationDiagnosticCode.NoSafeTitle
+                : saved.Title == standalone && saved.Location.Folder == SystemFolder.Inbox && recovery.Code == PreparationDiagnosticCode.RecoveredSourceHeading,
+                $"written headline with picture={withPicture}, caveat={hasCaveat}: got {saved.Location.Folder} / {saved.Title ?? "no title"} / {recovery.Code}");
+            Check(research.Lead == (hasCaveat ? originalText : noteWithVideoCheck) && model.Calls.GetValueOrDefault("Extraction") == 1,
+                "research sees the actual written lead, including any substantive caption");
+            if (!hasCaveat) Check(model.ExtractionInput == textOnlyInput && saved.FinalContent == textOnlyBody
+                && !model.SimilarityInput.Contains(filenameHit.ToString()), "identical text evidence and fallback body; a filename alone supplies no duplicate candidate");
+            if (withPicture)
+            {
+                await using var stored = await topics.OpenAttachmentAsync(saved.Id, saved.Attachments.Single().Id);
+                using var copy = new MemoryStream(); await stored.CopyToAsync(copy);
+                Check(copy.ToArray().SequenceEqual(image), "the original picture remains available for display");
+            }
+        }
+        pass("same written headline, research, extraction and fallback body with or without a picture; only the filename is omitted, never a substantive caption");
+
+        // The same long note needn't wait if the exact headline was independently supported.
+        var ferry = (await topics.CreateAsync(new(qualifiedClaim + "\n\n" + background, null, "", "fixture"))).Topic;
+        using (var model = new ControlledModel { Override = (step, data) => {
+            if (step == "Headline") return JsonSerializer.Serialize(ControlledModel.Headline(data, qualifiedClaim));
+            if (step == "Editorial") return JsonSerializer.Serialize(new NewsArticle(qualifiedClaim));
+            if (step != "Fidelity") return null;
+            using var doc = JsonDocument.Parse(data);
+            var review = ControlledModel.Verification(doc.RootElement);
+            return JsonSerializer.Serialize(review with { Article = [review.Article[0] with { Relation = "Unsupported" }],
+                Headline = [review.Headline[0] with { Evidence = [new("submission", qualifiedClaim)] }] });
+        } })
+        using (var http = new HttpClient(model))
+        using (var preparer = PreparationTests.Service(cs, root, http))
+        {
+            await preparer.PrepareAsync((await processing.TryClaimAsync(ferry.Id, TimeSpan.FromSeconds(30)))!);
+            var saved = (await topics.GetAsync(ferry.Id))!;
+            var diagnostics = await processing.GetLatestPreparationDiagnosticsAsync(ferry.Id);
+            Check(saved.Location.Folder == SystemFolder.Inbox && saved.Title == qualifiedClaim && saved.OriginalContent == ferry.OriginalContent
+                && saved.FinalContent.StartsWith("Unconfirmed submitted note:") && diagnostics.Single(d => d.Step == PreparationStep.Fidelity).Code == PreparationDiagnosticCode.UnsupportedArticle
+                && diagnostics.Single(d => d.Step == PreparationStep.TitleRecovery).Code == PreparationDiagnosticCode.RecoveredReviewedTitle,
+                "the independent title verdict, not a background marker, admits the qualified headline");
+        }
+        pass("unreviewed substantive context is never cut to fit; the same long ferry note files with an independently supported headline despite article rejection");
+
+        const string bot = "@radio_test";
+        var tagged = bot + " " + noteWithVideoCheck;
+        foreach (var ambiguous in new[] { false, true })
+        {
+            var origin = new TopicService.TelegramOrigin(123, 123, ambiguous ? 2 : 1, 123, "controlled sender") {
+                Addressing = SubmissionAddressing.Capture(tagged, [new(0, bot.Length)]) with { HasAmbiguousAddress = ambiguous }
+            };
+            var item = (await topics.CreateAsync(new(tagged, null, "", "fixture", origin.SourceUniqueId), origin, recordAcceptance: true)).Topic;
+            var claim = (await processing.TryClaimAsync(item.Id, TimeSpan.FromSeconds(30)))!;
+            using var model = new ControlledModel { Override = (step, _) => step == "Extraction" ? "{}" : null };
+            using var http = new HttpClient(model);
+            using var preparer = PreparationTests.Service(cs, root, http);
+            await preparer.PrepareAsync(claim);
+            var saved = (await topics.GetAsync(item.Id))!;
+            Check(saved.OriginalContent == tagged && saved.Title == (ambiguous ? null : standalone)
+                && saved.Location.Folder == (ambiguous ? SystemFolder.AiProcessing : SystemFolder.Inbox)
+                && (await processing.GetLatestPreparationDiagnosticsAsync(item.Id)).Single(d => d.Step == PreparationStep.TitleRecovery).Code == (ambiguous
+                    ? PreparationDiagnosticCode.UnsafeSubmissionAddress : PreparationDiagnosticCode.RecoveredSourceHeading),
+                "the leading receiving bot mention uses retained Telegram addressing; ambiguity never becomes a guessed headline");
+        }
+        pass("bound Telegram addressing recovers the standalone heading without mutating the original and reports a distinct reason for ambiguous routing");
+
+        var detailed = (await topics.CreateAsync(new("Diagnostic envelope fixture", null, "", "fixture"))).Topic;
+        var detailedAttempt = (await processing.TryClaimAsync(detailed.Id, TimeSpan.FromSeconds(30)))!;
+        var stages = Enum.GetValues<PreparationStep>();
+        foreach (var step in stages)
+            await processing.RecordPreparationDiagnosticAsync(detailedAttempt, step,
+                step == PreparationStep.TitleRecovery ? PreparationDiagnosticCode.NoSafeTitle : PreparationDiagnosticCode.Validated);
+        var all = await processing.GetPreparationDiagnosticsAsync(detailedAttempt);
+        Check(all.Select(d => d.Step).Order().SequenceEqual(stages) && all.SequenceEqual(await processing.GetLatestPreparationDiagnosticsAsync(detailed.Id))
+            && all.Single(d => d.Step == PreparationStep.TitleRecovery).Code == PreparationDiagnosticCode.NoSafeTitle,
+            "both read paths include the ninth stage with every previous stage present");
+        pass("both MySQL diagnostic read paths include all nine closed stages, including TitleRecovery");
 
         await PreparationTests.AcquiredHeadlines(cs, root, pass);
 

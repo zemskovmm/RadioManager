@@ -26,15 +26,11 @@ try
     var policy = new TextPreparationOptions();
     var processing = new ProcessingService(connection);
     using var vectors = VectorServices.OptionalFromEnvironment();
-    var imageEnabled = Environment.GetEnvironmentVariable("RADIOMANAGER_IMAGE_ENABLED");
-    if (imageEnabled is not (null or "false" or "true")) throw new ArgumentException("Invalid optional image configuration.");
-    var image = imageEnabled == "true" ? new ImagePreparationOptions(new PreparationModelOptions(
-        new Uri(Required("RADIOMANAGER_IMAGE_ENDPOINT"), UriKind.Absolute), Required("RADIOMANAGER_IMAGE_KEY"), Required("RADIOMANAGER_IMAGE_DEPLOYMENT"))) : null;
     var voiceEnabled = Environment.GetEnvironmentVariable("RADIOMANAGER_VOICE_ENABLED");
     if (voiceEnabled is not (null or "false" or "true")) throw new ArgumentException("Invalid optional voice configuration.");
     var voice = voiceEnabled == "true" ? new VoicePreparationOptions(new Uri(Required("RADIOMANAGER_VOICE_ENDPOINT"), UriKind.Absolute),
         Required("RADIOMANAGER_VOICE_KEY"), Required("RADIOMANAGER_VOICE_MODEL"), Required("RADIOMANAGER_VOICE_FFMPEG")) : null;
-    using var preparation = new TextPreparationService(new TopicService(connection, store), processing, vectors?.Retrieval(connection) ?? new HybridSearchService(connection), new WebSourceService(), model, policy, imageCapability: image, voiceCapability: voice, research: new AzureNewsResearch(model));
+    using var preparation = new TextPreparationService(new TopicService(connection, store), processing, vectors?.Retrieval(connection) ?? new HybridSearchService(connection), new WebSourceService(), model, policy, voiceCapability: voice, research: new AzureNewsResearch(model));
     // Validate schema before starting Quartz. Runtime deployment does not silently acquire schema privileges.
     await processing.DiscoverEligibleAsync(1);
     using var stop = new CancellationTokenSource();

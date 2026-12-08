@@ -75,7 +75,43 @@ internal static class ConsoleTests
             }
             // A genuine processing attempt supplies actual workflow diagnostics.
             var active = (await composition.GetFolderAsync(SystemFolder.AiProcessing)).Single();
-            var activeAttempt = (await new ProcessingService(connection).TryClaimAsync(active.Id, TimeSpan.FromMinutes(5)))!;
+            var processing = new ProcessingService(connection);
+            var activeAttempt = (await processing.TryClaimAsync(active.Id, TimeSpan.FromMinutes(5)))!;
+            var awaitingTitle = (await topics.CreateAsync(new("Held original dispatch", null, "", "Title hold fixture",
+                Attachments: [new("held.png", "image/png", AttachmentKind.OriginalImage, new MemoryStream(image))]))).Topic;
+            var heldAttempt = (await processing.TryClaimAsync(awaitingTitle.Id, TimeSpan.FromMinutes(5)))!;
+            await processing.RecordPreparationDiagnosticAsync(heldAttempt, PreparationStep.Fidelity, PreparationDiagnosticCode.EvidenceMismatch);
+            await processing.RecordPreparationDiagnosticAsync(heldAttempt, PreparationStep.TitleRecovery, PreparationDiagnosticCode.NoSafeTitle);
+            const string retainedBody = "Retained prepared body. The report remains unconfirmed.";
+            const string resolvedTitlePrefix = "Presenter supplies a headline 😀 ";
+            var resolvedTitle = resolvedTitlePrefix + new string('x', 500 - resolvedTitlePrefix.Length);
+            var held = await processing.PublishAsync(heldAttempt, new(retainedBody, null, PreparationDisposition.Inbox));
+            var heldInfo = await processing.GetDiagnosticsAsync(held.Id);
+            if (held.Location.Folder != SystemFolder.AiProcessing || held.Title is not null || held.FinalContent != retainedBody
+                || heldInfo is not { Stage: ProcessingStage.NeedsTitle, RetryAtUtc: null, LeaseUntilUtc: null })
+                throw new Exception("The browser fixture must be a settled title hold, not queued work.");
+            var legacy = (await topics.CreateAsync(new("Legacy held original", null, "", "Older title hold fixture"))).Topic;
+            var legacyAttempt = (await processing.TryClaimAsync(legacy.Id, TimeSpan.FromMinutes(5)))!;
+            await processing.RecordPreparationDiagnosticAsync(legacyAttempt, PreparationStep.Sources, PreparationDiagnosticCode.FetchIncomplete);
+            await processing.RecordPreparationDiagnosticAsync(legacyAttempt, PreparationStep.Similarity, PreparationDiagnosticCode.SemanticCheckIncomplete);
+            const string legacyBody = "Legacy retained prepared body.";
+            // Write the predecessor hold shape without calling the modern publisher (no saved filing decision).
+            await using (var c = new MySqlConnection(connection))
+            {
+                await c.OpenAsync();
+                await using var tx = await c.BeginTransactionAsync();
+                await using var seed = new MySqlCommand("""
+                    UPDATE Topics SET FinalContent=@body,Revision=Revision+1 WHERE Id=@id;
+                    UPDATE ProcessingWork SET AttemptId=NULL,LeaseUntil=NULL,RetryAt=NULL,Stage='NeedsTitle',ErrorCode=NULL,UpdatedAt=UTC_TIMESTAMP(6)
+                    WHERE TopicId=@id AND AttemptId=@attempt
+                    """, c, tx);
+                seed.Parameters.AddWithValue("body", legacyBody);
+                seed.Parameters.AddWithValue("id", legacy.Id.ToString());
+                seed.Parameters.AddWithValue("attempt", legacyAttempt.AttemptId.ToString());
+                if (await seed.ExecuteNonQueryAsync() != 2) throw new Exception("The predecessor title-hold fixture was not written.");
+                await tx.CommitAsync();
+            }
+            legacy = (await topics.GetAsync(legacy.Id))!;
             var staleTopic = qdrant is null ? null : (await topics.CreateAsync(new("Stale semantic original", "Stale semantic fixture", "", "Stale source"))).Topic;
             var historicalTopic = (await topics.CreateAsync(new("Past original", "Historical programme item", "Past article.\n\nhttps://news.example.org/bulletin", "Archive source"))).Topic;
             await composition.AppendToCurrentAsync(historicalTopic.Id, historicalTopic.Revision, (await episodes.GetCurrentAsync()));
@@ -122,6 +158,8 @@ internal static class ConsoleTests
             var fixture = Path.Combine(root,"fixture.json");
             var evidence = Environment.GetEnvironmentVariable("RADIOMANAGER_UI_EVIDENCE") ?? ".local";
             await File.WriteAllTextAsync(fixture,JsonSerializer.Serialize(new { origin, hybrid=qdrant is not null,topic=editable.Id, active=active.Id, historyTopic=historicalTopic.Id, image=editable.Attachments.Single(a=>a.Kind==AttachmentKind.OriginalImage).Id, unsafeFile=editable.Attachments.Single(a=>a.MediaType=="text/html").Id, historical=aired.HistoricalEpisode.Id, screenshot=Path.GetFullPath(Path.Combine(evidence, "presenter-console.png")),
+                held = new { id = held.Id, original = held.OriginalContent, body = retainedBody, title = resolvedTitle, attachment = held.Attachments.Single().Id, hash = Convert.ToHexString(SHA256.HashData(image)).ToLowerInvariant() },
+                legacy = new { id = legacy.Id, body = legacyBody, url = PresenterLinks.Topic(new Uri(origin), legacy.Id).AbsoluteUri },
                 readyUrl = PresenterLinks.Topic(new Uri(origin), historicalTopic.Id).AbsoluteUri,
                 inboxUrl = PresenterLinks.Topic(new Uri(origin), editable.Id).AbsoluteUri,
                 missingUrl = PresenterLinks.Topic(new Uri(origin), missingTopic).AbsoluteUri }));
@@ -213,6 +251,17 @@ internal static class ConsoleTests
             await using (var c = new MySqlConnection(connection)) { await c.OpenAsync(); await using var q = new MySqlCommand("SELECT COUNT(*) FROM TopicLocations WHERE TopicId=@id",c); q.Parameters.AddWithValue("@id",movedId); if (Convert.ToInt32(await q.ExecuteScalarAsync()) != 1) throw new Exception("Movement copied topic"); }
             var regenerated = (await topics.GetAsync(historicalTopic.Id))!;
             if (regenerated.OriginalContent != "Past original" || regenerated.Title != "Historical programme item" || regenerated.FinalContent != "" || regenerated.Location.Folder != SystemFolder.Inbox) throw new Exception("Regeneration invariants");
+            var resolved = (await topics.GetAsync(held.Id))!;
+            var resolvedInfo = await processing.GetDiagnosticsAsync(held.Id);
+            if (resolved.Id != held.Id || resolved.Revision != held.Revision + 1 || resolved.Location.Folder != SystemFolder.Inbox
+                || resolved.Title != resolvedTitle || resolved.FinalContent != retainedBody || resolved.OriginalContent != held.OriginalContent
+                || !resolved.Attachments.SequenceEqual(held.Attachments) || resolvedInfo?.Stage != ProcessingStage.Completed || resolvedInfo.AttemptNumber != heldInfo.AttemptNumber)
+                throw new Exception("Title resolution must keep the original attempt, body, attachment and recorded destination.");
+            var resolvedLegacy = (await topics.GetAsync(legacy.Id))!;
+            if (resolvedLegacy.Revision != legacy.Revision + 1 || resolvedLegacy.Location.Folder != SystemFolder.Review
+                || resolvedLegacy.Title != "Title from the other presenter" || resolvedLegacy.FinalContent != legacyBody)
+                throw new Exception("Legacy title resolution must file in Review and reject the stale circuit without another write.");
+            Console.WriteLine("PASS title-only continuation preserves the recorded Inbox filing and retained material; an older hold files in Review and a stale save cannot overwrite it.");
             Console.WriteLine("PASS real MySQL presenter console and browser fixtures; persisted original/revision/location and no implicit processing verified, no production authentication bypass.");
 
             using var teamBrowser = Process.Start(new ProcessStartInfo("node")

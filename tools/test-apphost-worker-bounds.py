@@ -23,6 +23,14 @@ BOUNDS = ("BATCH_SIZE", "CONCURRENCY", "DISPATCH_SECONDS")
 PREFIXES = ("RM_HOST_", "RADIOMANAGER_", "RadioManager__", "Google__", "ASPNETCORE_")
 SENTINELS = {prefix + "SCRUB_SENTINEL": "synthetic-unmapped-poison" for prefix in PREFIXES}
 SENTINELS.update({"RADIOMANAGER_" + key: "synthetic-direct-poison" for key in BOUNDS})
+SENTINELS.update({
+    # Legacy image flags can be left on with partial settings. Neither form
+    # should be validated or forwarded, even when the preparation worker runs.
+    "RM_HOST_IMAGE_ENABLED": "true",
+    "RM_HOST_IMAGE_KEY": "synthetic-unmapped-poison",
+    "RADIOMANAGER_IMAGE_ENABLED": "true",
+    "RADIOMANAGER_IMAGE_ENDPOINT": "synthetic-direct-poison",
+})
 
 # Observe the real process before Main and on exit, without changing its services
 # or configuration. Compile against the installed SDK reference pack, no project
@@ -147,8 +155,10 @@ def verify(dotnet, env, directory):
             expected_origin = settings["RM_HOST_PUBLIC_ORIGIN"] if resource in ("web", "telegram") else None
             check(actual.get("RadioManager__PublicOrigin") == expected_origin,
                   f"{name}/{resource}: wrong presenter origin", failures)
+            check(not any(k.upper().startswith(("RADIOMANAGER_IMAGE_", "RADIOMANAGER_TELEGRAM_IMAGE_")) for k in actual),
+                  f"{name}/{resource}: retired image settings mapped", failures)
             if resource == "telegram":
-                check(not any(k.startswith(("RADIOMANAGER_MODEL_", "RADIOMANAGER_IMAGE_", "RADIOMANAGER_VOICE_", "RADIOMANAGER_VECTOR_")) for k in actual),
+                check(not any(k.startswith(("RADIOMANAGER_MODEL_", "RADIOMANAGER_VOICE_", "RADIOMANAGER_VECTOR_")) for k in actual),
                       f"{name}/telegram: submission intake received inference settings", failures)
             check(configuration.get("type") == "project.v0", f"{name}/{resource}: not a project", failures)
             for key in BOUNDS:

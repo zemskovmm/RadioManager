@@ -11,7 +11,7 @@ internal static class MediaRoutingTests
     {
         int count = 0;
         void Check(bool value, string name) { if (!value) throw new Exception(name); count++; Console.WriteLine("PASS media routing: " + name); }
-        JsonElement Message(long update, int id, bool image, bool voice, bool group = false)
+        JsonElement Message(long update, int id, bool image, bool voice, bool group = false, string? caption = null)
         {
             var content = new Dictionary<string, object>
             {
@@ -20,7 +20,7 @@ internal static class MediaRoutingTests
             };
             if (image) content["photo"] = new[] { new { file_id = "routingpng", width = 24, height = 24 } };
             if (voice) content["voice"] = new { file_id = "routingwav", mime_type = "audio/wav" };
-            // No text, caption, commands or entities for private media.
+            if (caption is not null) content["caption"] = caption;
             var message = JsonSerializer.SerializeToElement(new { update_id = update, message = content });
             return group ? TelegramTestMessages.Tag(message) : message;
         }
@@ -52,6 +52,10 @@ internal static class MediaRoutingTests
             return saved;
         }
         var photo = await Saved(1700, true, false);
+        var captioned = await intake.Handle(Message(1703, 1703, true, false, caption: "Field report\nAttachment: see platypus.jpg"), default);
+        var comparison = await new HybridSearchService(mysql).SimilarityCandidatesAsync(photo.Id, "platypus", 25);
+        Check(captioned.Topic.HasValue && comparison.Hits.Any(h => h.Material.TopicId == captioned.Topic && h.Material.MatchedFields.Contains("original")),
+            "a verbatim Telegram caption remains written evidence even when its last line resembles a historical JPEG label");
         await Saved(1701, false, true);
         await Saved(1702, true, true, group: true);
         var replay = await Task.WhenAll(Enumerable.Range(0, 5).Select(i => intake.Handle(Message(1710 + i, 1700, true, false), default)));

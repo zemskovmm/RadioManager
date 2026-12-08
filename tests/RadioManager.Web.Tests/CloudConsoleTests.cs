@@ -134,7 +134,7 @@ public static class CloudConsoleTests
             var fixture = Path.Combine(root, "fixture.json");
             await File.WriteAllTextAsync(fixture, JsonSerializer.Serialize(new
             {
-                origin, topic = editable.Id, running = running.Id, archive = archive.Id, review = review.Id,
+                origin, topic = editable.Id, running = running.Id, archive = archive.Id, archiveEpisode = aired.HistoricalEpisode.Id, review = review.Id,
                 readyUrl = PresenterLinks.Topic(new Uri(origin), editable.Id).AbsoluteUri,
                 reviewUrl = PresenterLinks.Topic(new Uri(origin), review.Id).AbsoluteUri,
                 missingUrl = PresenterLinks.Topic(new Uri(origin), MissingTopic).AbsoluteUri,
@@ -148,10 +148,14 @@ public static class CloudConsoleTests
             }) ?? throw new InvalidOperationException("Browser process did not start.");
             stdout = process.StandardOutput.ReadToEndAsync(); stderr = process.StandardError.ReadToEndAsync();
             using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+            Topic? comparisonHold = null;
+            ProcessingAttempt? comparisonAttempt = null;
+            Topic? retainedPicture = null;
+            const string writtenPictureLead = "The restored footbridge opens on Monday.";
             // Only a private file rendezvous drives a second writer/readback; no test HTTP routes or auth bypass.
             while (!process.HasExited)
             {
-                foreach (var action in new[] { "assert-opened", "embedding-outage", "assert-saved", "concurrent-save", "assert-conflict", "assert-order", "edit-running", "assert-final", "no-headline", "new-headline" })
+                foreach (var action in new[] { "assert-opened", "embedding-outage", "assert-saved", "concurrent-save", "assert-conflict", "assert-order", "edit-running", "assert-final", "no-headline", "new-headline", "hold-for-comparison", "assert-title-filed", "retain-picture", "assert-picture-saved", "assert-picture-regenerated" })
                 {
                     var signal = Path.Combine(root, action);
                     if (!File.Exists(signal)) continue;
@@ -199,13 +203,57 @@ public static class CloudConsoleTests
                         Require(string.Equals(Convert.ToHexString(await SHA256.HashDataAsync(content, deadline.Token)), editable.Attachments.Single().Sha256, StringComparison.OrdinalIgnoreCase),
                             "physical original hash survives browser save and moves");
                     }
-                    if (action is "no-headline" or "new-headline")
+                    if (action is "no-headline" or "new-headline" or "hold-for-comparison")
                     {
                         var processor = new CloudProcessingService(reopened);
                         var attempt = await processor.TryClaimAsync(actual.Id, TimeSpan.FromMinutes(1), deadline.Token) ?? throw new Exception("Regenerated work was not claimable");
                         var title = action == "new-headline" ? "Ferry service resumes" : null;
-                        var topic = await processor.PublishAsync(attempt, new("Saved preparation.", title, PreparationDisposition.Inbox, PublicHeadline: true), deadline.Token);
+                        if (action == "hold-for-comparison")
+                        {
+                            await processor.RecordPreparationDiagnosticAsync(attempt, PreparationStep.Fidelity, PreparationDiagnosticCode.EvidenceMismatch, deadline.Token);
+                            await processor.RecordPreparationDiagnosticAsync(attempt, PreparationStep.TitleRecovery, PreparationDiagnosticCode.NoSafeTitle, deadline.Token);
+                            comparisonAttempt = attempt;
+                        }
+                        var topic = await processor.PublishAsync(attempt, action == "hold-for-comparison"
+                            ? new("Retained comparison copy.", null, PreparationDisposition.Review, DuplicateTargetIds: [archive.Id])
+                            : new("Saved preparation.", title, PreparationDisposition.Inbox, PublicHeadline: true), deadline.Token);
+                        if (action == "hold-for-comparison") comparisonHold = topic;
                         Require(topic.Location.Folder == (title is null ? SystemFolder.AiProcessing : SystemFolder.Inbox), "only the titled completion reaches Inbox");
+                    }
+                    if (action == "assert-title-filed")
+                    {
+                        var completion = await (await reopened.ReadAsync(deadline.Token)).GetAsync<CloudCompletionRecord>(CloudRecords.CompletionKey(comparisonAttempt!.AttemptId), deadline.Token);
+                        Require(actual.Location.Folder == SystemFolder.Review && actual.Title == "Presenter's comparison title" && actual.Revision == comparisonHold!.Revision + 1 &&
+                            actual.FinalContent == comparisonHold.FinalContent && actual.OriginalContent == comparisonHold.OriginalContent && actual.Attachments.SequenceEqual(comparisonHold.Attachments) &&
+                            completion?.TopicRevision == actual.Revision && (await new CloudCompositionService(reopened).GetDuplicateTargetsAsync(actual.Id, deadline.Token)).Single().Id == archive.Id,
+                            "the browser resolved the exact retained comparison and original attempt without regeneration");
+                    }
+                    if (action == "retain-picture")
+                    {
+                        var png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP8sAAAAASUVORK5CYII=");
+                        var picture = (await reader.CreateAsync(new("", null, "", "Picture fixture", Attachments:
+                            [new("footbridge.png", "image/png", AttachmentKind.OriginalImage, new MemoryStream(png))]), deadline.Token)).Topic;
+                        var processor = new CloudProcessingService(reopened);
+                        var owner = (await processor.TryClaimAsync(picture.Id, TimeSpan.FromMinutes(2), deadline.Token))!;
+                        retainedPicture = await processor.RetainPictureAsync(owner, deadline.Token);
+                        await File.WriteAllTextAsync(signal + "-data", JsonSerializer.Serialize(new
+                        {
+                            id = retainedPicture.Id, attachment = retainedPicture.Attachments.Single().Id, sha256 = Convert.ToHexString(SHA256.HashData(png)).ToLowerInvariant(),
+                            lead = writtenPictureLead
+                        }), deadline.Token);
+                    }
+                    if (action is "assert-picture-saved" or "assert-picture-regenerated")
+                    {
+                        var held = retainedPicture ?? throw new InvalidOperationException("Missing picture fixture.");
+                        var picture = (await reader.GetAsync(held.Id, deadline.Token))!;
+                        var state = await new CloudProcessingService(reopened).GetDiagnosticsAsync(held.Id, deadline.Token);
+                        var hasPrepareSignal = (await reopened.ReadAsync(deadline.Token)).Keys($"signal:prepare:{held.Id:D}").Any();
+                        Require(picture.Title is null && picture.FinalContent == "" && picture.OriginalContent == writtenPictureLead && picture.Attachments.SequenceEqual(held.Attachments)
+                            && state is { AttemptNumber: 1, AttemptId: null, LeaseUntilUtc: null, RetryAtUtc: null, Error: null },
+                            "the browser keeps the same original picture and saves the written lead without generating fields or starting an attempt");
+                        Require(action == "assert-picture-saved" ? picture.Location.Folder == SystemFolder.RawInput && state?.Stage == ProcessingStage.AwaitingText && !hasPrepareSignal
+                            : picture.Location.Folder == SystemFolder.AiProcessing && state?.Stage == ProcessingStage.Waiting && hasPrepareSignal,
+                            "only explicit ordinary regeneration releases the saved picture hold and records a durable wake");
                     }
                     await File.WriteAllTextAsync(signal + "-done", "verified", deadline.Token);
                 }

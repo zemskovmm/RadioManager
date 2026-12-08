@@ -62,15 +62,18 @@ internal sealed record PublisherReview([property: JsonRequired] PublisherJudgmen
     // Bind the exact candidate and reviewer-selected publisher paragraphs before running the normal fidelity checks.
     internal FidelityReview Resolve(string prose, string? title, SourceEvidence[] table)
     {
-        if ((title is null) != (Headline is null)) throw new InvalidPreparationException("publisher headline verdict");
-        return new([Bind(Article, prose, "Equivalent")], title is null ? [] : [Bind(Headline, title, "Supported")]);
+        if ((title is null) != (Headline is null)) throw new InvalidPreparationException(PreparationDiagnosticCode.MalformedModelOutput, "publisher headline verdict");
+        return new(Article is null ? [] : [Bind(Article, prose, "Equivalent")],
+            title is null || Headline is null ? [] : [Bind(Headline, title, "Supported")]);
 
-        FidelityPassage Bind(PublisherJudgment? judgment, string text, string relation)
+        FidelityPassage Bind(PublisherJudgment judgment, string text, string relation)
         {
-            if (judgment is not { Supported: true, EvidenceIds.Length: > 0 } || judgment.EvidenceIds.Length > table.Length
-                || judgment.EvidenceIds.Distinct().Count() != judgment.EvidenceIds.Length || judgment.EvidenceIds.Any(i => i < 1 || i > table.Length))
-                throw new InvalidPreparationException("unsupported publisher candidate or invalid evidence");
-            return new(text, judgment.EvidenceIds.Select(i => table[i - 1]).ToArray(), relation, judgment.Reason);
+            // Invalid paragraph IDs supply no evidence; they cannot become valid by omission.
+            // Defer this verdict's rejection to fidelity, independently of the other candidate.
+            var ids = judgment.EvidenceIds;
+            var quotes = ids is { Length: > 0 } && ids.Length <= table.Length && ids.Distinct().Count() == ids.Length
+                && ids.All(i => i >= 1 && i <= table.Length) ? ids.Select(i => table[i - 1]).ToArray() : [];
+            return new(text, quotes, judgment.Supported ? relation : "Unsupported", judgment.Reason);
         }
     }
 }

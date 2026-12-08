@@ -43,10 +43,12 @@ public interface IProcessingService
     Task<Topic> RetryAsync(Guid id, long expectedRevision, CancellationToken ct = default);
     Task<Topic> RegenerateAsync(Guid id, long expectedRevision, long? expectedSourceEpisodeRevision = null, CancellationToken ct = default);
     Task<Topic> RegenerateTextAndTitleAsync(Guid id, long expectedRevision, long? expectedSourceEpisodeRevision = null, CancellationToken ct = default);
+    Task<Topic> ResolveTitleAsync(Guid id, long expectedRevision, string title, CancellationToken ct = default);
     Task<ProcessingAttempt?> TryClaimAsync(Guid id, TimeSpan lease, CancellationToken ct = default);
     Task RenewAsync(ProcessingAttempt attempt, TimeSpan lease, CancellationToken ct = default);
     Task ReportProgressAsync(ProcessingAttempt attempt, ProcessingStage stage, CancellationToken ct = default);
     Task RecordFailureAsync(ProcessingAttempt attempt, ProcessingError error, bool terminal, TimeSpan retryDelay, CancellationToken ct = default);
+    Task<Topic> RetainPictureAsync(ProcessingAttempt attempt, CancellationToken ct = default);
     Task<Topic> PublishAsync(ProcessingAttempt attempt, PreparationResult result, CancellationToken ct = default);
     Task<ProcessingDiagnostics?> GetDiagnosticsAsync(Guid id, CancellationToken ct = default);
     Task<IReadOnlyList<Guid>> DiscoverEligibleAsync(int limit, CancellationToken ct = default);
@@ -62,6 +64,7 @@ public interface IHybridSearchService
 {
     Task<HybridSearchResults> SearchAsync(string query, int limit = 25, CancellationToken ct = default);
     Task<HybridSearchResults> SimilarityCandidatesAsync(Guid subjectTopicId, int limit = 25, CancellationToken ct = default);
+    Task<HybridSearchResults> SimilarityCandidatesAsync(Guid subjectTopicId, string query, int limit, CancellationToken ct = default);
 }
 
 public interface IRadioQueryService

@@ -28,12 +28,13 @@ public sealed class HybridSearchService : IHybridSearchService
     {
         ValidateLimit(limit);
         await using var sql = new MySqlConnection(connectionString); await sql.OpenAsync(ct);
-        // Explicit bounded strategy: long subjects keep independent textual candidates, semantic work is skipped.
-        await using var command = new MySqlCommand("SELECT LEFT(CONCAT_WS(' ',Title,OriginalContent,FinalContent,Source),16385) FROM Topics WHERE Id=@id", sql) { CommandTimeout = 10 };
-        command.Parameters.AddWithValue("id", subjectTopicId.ToString());
-        var text = await command.ExecuteScalarAsync(ct) as string ?? throw new KeyNotFoundException("Topic not found.");
+        await using var transaction = await sql.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+        var text = await TextSearchService.ReadSubjectQueryAsync(sql, transaction, subjectTopicId, ct);
+        await transaction.CommitAsync(ct);
         return await Search(text, subjectTopicId, limit, ct);
     }
+    public Task<HybridSearchResults> SimilarityCandidatesAsync(Guid subjectTopicId, string query, int limit, CancellationToken ct = default)
+        => Search(query, subjectTopicId, limit, ct);
     private static void ValidateLimit(int limit) { if (limit is < 1 or > 100) throw new ArgumentOutOfRangeException(nameof(limit)); }
     private sealed record Generation(string Collection, string Representation, bool Rebuild, bool Ready);
     private async Task<Generation?> ReadGeneration(MySqlConnection sql, MySqlTransaction? tx, CancellationToken ct)
@@ -61,7 +62,7 @@ public sealed class HybridSearchService : IHybridSearchService
                 try
                 {
                     await using (var sql = new MySqlConnection(connectionString)) { await sql.OpenAsync(token); generation = await ReadGeneration(sql, null, token); }
-                    if (generation is null || generation.Rebuild || !generation.Ready || generation.Representation != options.Identity)
+                    if (generation is null || generation.Rebuild || !generation.Ready || generation.Representation != VectorMaterial.GenerationRepresentation(options))
                     { availability = "IndexNotReady"; generation = null; }
                     else
                     {
@@ -91,6 +92,7 @@ public sealed class HybridSearchService : IHybridSearchService
                 {
                     if (subject is not null && (point.MaterialKey == "t:" + subject || point.MaterialKey.StartsWith("e:", StringComparison.Ordinal))) continue;
                     if (!await Trusted(connection, transaction, point, generation, ct)) { rejected++; continue; }
+                    if (subject is not null && point.Score <= 0) continue;
                     var current = await Context(connection, transaction, point.MaterialKey, ct);
                     if (current is null) { rejected++; continue; }
                     if (!semantic.TryGetValue(point.MaterialKey, out var previous) || point.Score > previous.Score)

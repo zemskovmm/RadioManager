@@ -139,7 +139,8 @@ public sealed class CloudCompositionService(AzureWorkspace workspace) : IComposi
             var restartProcessing = regeneration == Regeneration.TextAndTitle;
             if (restartProcessing) CloudProcessingService.ClearHeadlineAndEditorialCache(tx, id);
             if (restartProcessing || topic.Location.EpisodeId != target || topic.Location.Folder != folder)
-                await ApplyMovementAsync(tx, topic, folder, target, token, restartProcessing, replacement);
+                await ApplyMovementAsync(tx, topic, folder, target, token, restartProcessing, replacement,
+                    retryPreparation: folder == SystemFolder.RawInput && requiredSource == SystemFolder.ParsingErrors);
             else if (replacement is not null)
             {
                 CloudDuplicateLinks.Write(tx, replacement);
@@ -149,7 +150,7 @@ public sealed class CloudCompositionService(AzureWorkspace workspace) : IComposi
         }, ct);
 
     internal static async Task ApplyMovementAsync(WorkspaceTransaction tx, Topic topic, SystemFolder? folder, Guid? episodeId, CancellationToken ct,
-        bool restartProcessing = false, DuplicateLinks? replacement = null)
+        bool restartProcessing = false, DuplicateLinks? replacement = null, bool retryPreparation = false)
     {
         if (folder is SystemFolder destinationFolder) ValidateFolder(destinationFolder);
         if ((folder is null) == (episodeId is null)) throw new ArgumentException("A Topic requires exactly one folder or Episode location.");
@@ -167,15 +168,19 @@ public sealed class CloudCompositionService(AzureWorkspace workspace) : IComposi
         }
         else if (DuplicateLinks.IsRelevant(topic.Location.Folder) || folder == SystemFolder.AiProcessing)
             CloudDuplicateLinks.Clear(tx, topic.Id);
-        if ((topic.Location.Folder == SystemFolder.AiProcessing || folder is SystemFolder.RawInput or SystemFolder.AiProcessing)
-            && await tx.GetAsync<ProcessingDiagnostics>(CloudRecords.ProcessingKey(topic.Id), ct) is { } work
-            && (restartProcessing || topic.Location.Folder == SystemFolder.AiProcessing || work.Stage == ProcessingStage.Cancelled))
-            tx.Set(CloudRecords.ProcessingKey(topic.Id), work with
+        var work = topic.Location.Folder == SystemFolder.AiProcessing || folder is SystemFolder.RawInput or SystemFolder.AiProcessing
+            ? await tx.GetAsync<ProcessingDiagnostics>(CloudRecords.ProcessingKey(topic.Id), ct) : null;
+        if (work is not null && (restartProcessing || topic.Location.Folder == SystemFolder.AiProcessing || work.Stage == ProcessingStage.Cancelled
+            || (retryPreparation || folder == SystemFolder.AiProcessing) && work.Stage == ProcessingStage.AwaitingText))
+        {
+            work = work with
             {
                 AttemptId = null, LeaseUntilUtc = null, RetryAtUtc = null,
                 Stage = topic.Location.Folder == SystemFolder.AiProcessing && !restartProcessing ? ProcessingStage.Cancelled : ProcessingStage.Waiting,
                 UpdatedAtUtc = tx.UtcNow
-            });
+            };
+            tx.Set(CloudRecords.ProcessingKey(topic.Id), work);
+        }
         long? order = episodeId is Guid target ? await NextOrderAsync(tx, target, ct) : null;
         var moved = topic with { Location = new(folder, episodeId, order), Revision = checked(topic.Revision + 1) };
         CloudRecords.SetTopic(tx, moved);
@@ -183,7 +188,7 @@ public sealed class CloudCompositionService(AzureWorkspace workspace) : IComposi
             tx.Delete(CloudRecords.InboxPositionKey(topic.Id));
         foreach (var episode in new[] { topic.Location.EpisodeId, episodeId }.OfType<Guid>().Distinct()) await CloudEpisodeService.BumpAsync(tx, episode, ct);
         if (folder is SystemFolder.RawInput or SystemFolder.AiProcessing && moved.FinalContent.Length == 0
-            && !(topic.Location.Folder == SystemFolder.AiProcessing && folder == SystemFolder.RawInput))
+            && !(folder == SystemFolder.RawInput && (topic.Location.Folder == SystemFolder.AiProcessing || work?.Stage == ProcessingStage.AwaitingText)))
             CloudRecords.Signal(tx, "prepare", topic.Id.ToString("D"));
         else tx.Delete("signal:prepare:" + topic.Id.ToString("D"));
     }

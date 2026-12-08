@@ -171,6 +171,9 @@ public sealed class CompositionService(string connectionString) : ICompositionSe
         if (changesLocation)
         {
             await ApplyMovement(c, tx, topic, folder, target, ct, replacement);
+            // Only Retry AI requires Parsing Errors as its source; a plain move back to Raw Input stays held.
+            if (folder == SystemFolder.AiProcessing || folder == SystemFolder.RawInput && requiredSource == SystemFolder.ParsingErrors)
+                await Execute(c, tx, "UPDATE ProcessingWork SET Stage='Waiting',UpdatedAt=UTC_TIMESTAMP(6) WHERE TopicId=@id AND Stage='AwaitingText'", ct, ("id", id.ToString()));
         }
         else if (replacement is not null)
         {

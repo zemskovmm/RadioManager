@@ -268,7 +268,7 @@ public static class CloudRuntimeTests
             await Throws<InvalidDataException>(() => service.Embedding.EmbedQueryAsync("synthetic query", CancellationToken.None));
         check(true, "cloud runtime: actual provider response model mismatch refused");
 
-        // Optional capabilities remain independently configurable, including separate model deployments.
+        // Speech and research remain independent; retired picture settings are ignored even when left on.
         var privateConfig = new Dictionary<string, string?>
         {
             ["RADIOMANAGER_MODEL_ENDPOINT"] = "https://model.invalid/openai/v1/", ["RADIOMANAGER_MODEL_KEY"] = "synthetic",
@@ -276,8 +276,7 @@ public static class CloudRuntimeTests
             ["RADIOMANAGER_TELEGRAM_USERNAME"] = "synthetic_bot", ["RADIOMANAGER_TELEGRAM_USERS"] = "{\"42\":\"editor\"}",
             [OriginKey] = ConsoleOrigin,
             ["RADIOMANAGER_RESEARCH_ENABLED"] = "false", ["RADIOMANAGER_IMAGE_ENABLED"] = "true",
-            ["RADIOMANAGER_IMAGE_ENDPOINT"] = "https://image.invalid/openai/v1/", ["RADIOMANAGER_IMAGE_KEY"] = "synthetic",
-            ["RADIOMANAGER_IMAGE_DEPLOYMENT"] = "vision", ["RADIOMANAGER_VOICE_ENABLED"] = "true",
+            ["RADIOMANAGER_IMAGE_ENDPOINT"] = "not-a-url", ["RADIOMANAGER_VOICE_ENABLED"] = "true",
             ["RADIOMANAGER_VOICE_ENDPOINT"] = "https://speech.invalid/v1/audio/transcriptions", ["RADIOMANAGER_VOICE_KEY"] = "synthetic",
             ["RADIOMANAGER_VOICE_MODEL"] = "speech", ["RADIOMANAGER_VOICE_FFMPEG"] = "/synthetic/not-executed/ffmpeg"
         };
@@ -294,10 +293,11 @@ public static class CloudRuntimeTests
             check(rejected, "cloud runtime: invalid " + label + " presenter origin fails worker settings with a closed diagnostic");
         }
         privateConfig[OriginKey] = ConsoleOrigin;
-        var features = CloudWorkOptions.Read(privateConfig.GetValueOrDefault);
+        var features = CloudWorkOptions.Read(name => name.StartsWith("RADIOMANAGER_IMAGE_", StringComparison.Ordinal)
+            ? throw new InvalidOperationException("Retired image configuration must not be read.") : privateConfig.GetValueOrDefault(name));
         check(features.Telegram.PublicOrigin == new Uri(ConsoleOrigin), "cloud runtime: validated presenter origin reaches the Telegram worker unchanged");
-        check(features.Images?.Model.Deployment == "vision" && features.Speech?.Model == "speech" && features.ResearchModel is null
-            && features.Embeddings is null, "cloud runtime: independent image/speech/research switches and deployments survive cloud composition");
+        check(features.Speech?.Model == "speech" && features.ResearchModel is null && features.Embeddings is null,
+            "cloud runtime: retired image settings are not read and independent speech/research settings survive cloud composition");
 
         // Actual provider cancellation propagates through the queue cycle; its notification is not acknowledged.
         var cancelled = (await topics.CreateAsync(new("Fictional Rowan may leave Northstar.", "Cancelled", "", "synthetic runtime"))).Topic;

@@ -44,23 +44,52 @@ static class VoicePreparationTests
             Check(vh.Calls == 1 && th.Calls["Extraction"] == 1 && !th.Calls.ContainsKey("Headline") && !th.Calls.ContainsKey("Fidelity"), "voice fallback adds no model work");
         }
         pass("ready lead: voice-derived fallback title keeps attribution and uncertainty without another model call");
-        var mixed = await New("", wav, true);
-        using (var vh = new VoiceModel()) using (var v = new HttpClient(vh)) using (var ih = new ImageModel()) using (var image = new HttpClient(ih)) using (var th = new ControlledModel()) using (var text = new HttpClient(th))
-        using (var service = new TextPreparationService(topics, processing, new TextSearchService(cs), new WebSourceService(), PreparationTests.Model, modelTransport: text,
-            imageCapability: new(PreparationTests.Model), imageTransport: image, voiceCapability: Options(), voiceTransport: v))
-            Check((await service.PrepareAsync(await Claim(mixed))).PublishedTopic is not null && th.ExtractionInput.Contains("voice:") && th.ExtractionInput.Contains("image:"), "mixed image voice");
-        var captionedMixed = await New("The mayor said the bridge may open Tuesday.", wav, image: true, imageMediaType: "audio/ogg");
-        using (var vh = new VoiceModel()) using (var v = new HttpClient(vh)) using (var th = new ControlledModel()) using (var text = new HttpClient(th))
-        using (var service = Service(text, v))
-            Check((await service.PrepareAsync(await Claim(captionedMixed))).PublishedTopic?.Attachments.SequenceEqual(captionedMixed.Attachments) == true
-                && vh.Calls == 1 && th.ExtractionInput.Contains("FallibleTranscriptionEvidence") && !th.ExtractionInput.Contains("FallibleImageEvidence"),
-                "written lead skips accompanying picture but does not suppress original voice");
-        var disabled = await New();
-        using (var th = new ControlledModel()) using (var text = new HttpClient(th)) using (var service = new TextPreparationService(topics, processing, new TextSearchService(cs), new WebSourceService(), PreparationTests.Model, modelTransport: text))
-            Check((await service.PrepareAsync(await Claim(disabled))).Error == ProcessingError.TranscriptionUnavailable && th.Calls.Count == 0, "disabled capability");
+        const string transcript = "The mayor said the bridge may open Tuesday.";
+        var mixedPicture = ImagePreparationTests.Image();
+        foreach (var caption in new[] { "", transcript })
+        {
+            // Even a declared audio MIME type on an explicitly tagged picture is not a second voice recording.
+            var mixed = await New(caption, wav, mixedPicture, caption.Length == 0 ? "image/png" : "audio/ogg");
+            var voice = mixed.Attachments.Single(a => a.Kind == AttachmentKind.OriginalVoice);
+            var picture = mixed.Attachments.Single(a => a.Kind == AttachmentKind.OriginalImage);
+            var reads = new PreparationAttachmentReads(topics, voice.Id);
+            using var vh = new VoiceModel(); using var v = new HttpClient(vh);
+            using var ih = new ImageModel(); using var image = new HttpClient(ih);
+            using var th = new ControlledModel(); using var text = new HttpClient(th);
+            using var service = new TextPreparationService(reads, processing, new TextSearchService(cs), new WebSourceService(), PreparationTests.Model, modelTransport: text,
+                imageCapability: new(PreparationTests.Model), imageTransport: image, voiceCapability: Options(), voiceTransport: v);
+            var attempt = await Claim(mixed);
+            var result = await service.PrepareAsync(attempt);
+            var saved = (await topics.GetAsync(mixed.Id))!;
+            Check(result.Error is null && result.PublishedTopic?.Id == mixed.Id && saved.Location.Folder == SystemFolder.Inbox
+                && saved.Title == "Human title" && saved.OriginalContent == caption && saved.FinalContent.Contains(transcript)
+                && saved.Attachments.SequenceEqual(mixed.Attachments), "mixed voice and picture prepares the transcript and preserves originals: " + result.Error);
+            Check(vh.Calls == 1 && vh.ValidRequest && reads.AllowedReads == 1 && reads.UnexpectedReads == 0 && ih.Calls == 0,
+                "the voice original alone is opened and transcribed; the image provider is unused");
+            Check(th.ExtractionInput.Contains(transcript) && th.ExtractionInput.Contains("voice:" + voice.Id)
+                && th.ExtractionInput.Contains("FallibleTranscriptionEvidence") && !th.ExtractionInput.Contains("image:")
+                && !th.ExtractionInput.Contains("FallibleImageEvidence") && th.Calls["Fidelity"] == 1
+                && (await processing.GetPreparationDiagnosticsAsync(attempt)).All(d => d.Step != PreparationStep.Images),
+                "text preparation uses real transcript provenance, never picture evidence");
+            foreach (var (attachment, expected) in new[] { (voice, wav), (picture, mixedPicture) })
+            {
+                await using var original = await topics.OpenAttachmentAsync(saved.Id, attachment.Id);
+                using var copy = new MemoryStream(); await original.CopyToAsync(copy);
+                Check(copy.ToArray().SequenceEqual(expected), "mixed original bytes unchanged: " + attachment.Kind);
+            }
+        }
+        pass("mixed voice and picture transcribes only the real voice, with or without a written caption; both originals remain intact");
+        foreach (var disabled in new[] { await New(), await New(transcript, wav, mixedPicture) })
+        {
+            using var th = new ControlledModel(); using var text = new HttpClient(th);
+            using var service = new TextPreparationService(topics, processing, new TextSearchService(cs), new WebSourceService(), PreparationTests.Model, modelTransport: text);
+            var result = await service.PrepareAsync(await Claim(disabled));
+            Check(result.Error == ProcessingError.TranscriptionUnavailable && result.InterventionRequired && th.Calls.Count == 0,
+                "missing speech capability cannot be bypassed by the caption or picture");
+        }
         foreach (var options in new[] { new VoicePreparationOptions(new("http://controlled.invalid"), "key", "model", ffmpeg), new(new("https://controlled.invalid"), "", "model", ffmpeg), new(new("https://controlled.invalid"), "key", "", ffmpeg), new(new("https://controlled.invalid"), "key", "model", "/missing/ffmpeg") })
             await Throws<ArgumentException>(() => { using var x = new VoicePreparation(options, null); return Task.CompletedTask; });
-        pass("mixed original images/voice and disabled/incomplete private configuration fail closed");
+        pass("disabled/incomplete private speech configuration fails closed, including voice with a picture and caption");
         foreach (var (bytes, error) in new[] { (Encoding.UTF8.GetBytes("not audio"), ProcessingError.VoiceUnsupported), (wav[..^1], ProcessingError.VoiceInvalid), (ogg[..^1], ProcessingError.VoiceInvalid), (Wav(16000 * 121), ProcessingError.VoiceDecodeLimit), (new byte[VoicePreparation.MaximumBytes + 1], ProcessingError.InputTooLarge) })
             await Invalid(await New(bytes: bytes), error);
         var multitrack = await Encode("mp4", "aac", ["-map", "0:a", "-map", "0:a", "-movflags", "frag_keyframe+empty_moov"]);
@@ -176,8 +205,8 @@ static class VoicePreparationTests
         VoicePreparationOptions Options(string model = "synthetic-model") => new(new("https://controlled.invalid/v1/audio/transcriptions"), "synthetic-private-key", model, ffmpeg);
         TextPreparationService Service(HttpClient text, HttpClient voice, TextPreparationOptions? policy = null, string model = "synthetic-model") => new(topics, processing, new TextSearchService(cs), new WebSourceService(), PreparationTests.Model,
             policy ?? new() { MaximumModelAttempts = 1, RetryDelay = TimeSpan.Zero }, text, voiceCapability: Options(model), voiceTransport: voice);
-        async Task<Topic> New(string caption = "", byte[]? bytes = null, bool image = false, string imageMediaType = "x")
-        { var attachments = new List<IncomingAttachment> { new("untrusted.exe", "application/octet-stream", AttachmentKind.OriginalVoice, new MemoryStream(bytes ?? wav)) }; if (image) attachments.Add(new("x", imageMediaType, AttachmentKind.OriginalImage, new MemoryStream(ImagePreparationTests.Image()))); return (await topics.CreateAsync(new(caption, "Human title", "", "sender", Attachments: attachments))).Topic; }
+        async Task<Topic> New(string caption = "", byte[]? bytes = null, byte[]? image = null, string imageMediaType = "image/png")
+        { var attachments = new List<IncomingAttachment> { new("untrusted.exe", "application/octet-stream", AttachmentKind.OriginalVoice, new MemoryStream(bytes ?? wav)) }; if (image is not null) attachments.Add(new("bridge.png", imageMediaType, AttachmentKind.OriginalImage, new MemoryStream(image))); return (await topics.CreateAsync(new(caption, "Human title", "", "sender", Attachments: attachments))).Topic; }
         async Task<ProcessingAttempt> Claim(Topic t) => await processing.TryClaimAsync(t.Id, TimeSpan.FromSeconds(30)) ?? throw new InvalidOperationException("claim");
         async Task Invalid(Topic t, ProcessingError expected) { using var vh = new VoiceModel(); using var v = new HttpClient(vh); using var th = new ControlledModel(); using var text = new HttpClient(th); using var service = Service(text, v); var result = await service.PrepareAsync(await Claim(t)); Check(result.Error == expected && result.InterventionRequired && vh.Calls == 0, "input " + expected + " actual " + result.Error); }
         async Task<string?> Scalar(string query, Guid id) { await using var cmd = new MySqlCommand(query, sql); cmd.Parameters.AddWithValue("id", id.ToString()); return (await cmd.ExecuteScalarAsync())?.ToString(); }

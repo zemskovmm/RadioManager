@@ -273,24 +273,22 @@ static class RunnerTests
             hostStart.Environment["RADIOMANAGER_VECTOR_QDRANT"] = "http://127.0.0.1:1";
             hostStart.Environment["RADIOMANAGER_VECTOR_OLLAMA"] = "http://127.0.0.1:1";
             Check((await processing.DiscoverEligibleAsync(1)).Count == 0, "host fixture has no eligible inference work");
-            foreach (var imageEnabled in new[] { "false", "true" })
+            foreach (var voiceEnabled in new[] { "false", "true" })
             {
-                hostStart.Environment["RADIOMANAGER_VOICE_ENABLED"] = imageEnabled;
+                hostStart.Environment["RADIOMANAGER_VOICE_ENABLED"] = voiceEnabled;
                 hostStart.Environment["RADIOMANAGER_VOICE_ENDPOINT"] = "https://controlled.invalid/v1/audio/transcriptions";
                 hostStart.Environment["RADIOMANAGER_VOICE_KEY"] = "synthetic-unused";
                 hostStart.Environment["RADIOMANAGER_VOICE_MODEL"] = "explicit-transcription-capability";
                 hostStart.Environment["RADIOMANAGER_VOICE_FFMPEG"] = Environment.GetEnvironmentVariable("RADIOMANAGER_TEST_FFMPEG") ?? "/opt/homebrew/bin/ffmpeg";
-                hostStart.Environment["RADIOMANAGER_IMAGE_ENABLED"] = imageEnabled;
-                hostStart.Environment["RADIOMANAGER_IMAGE_ENDPOINT"] = "https://controlled.invalid/openai/v1/";
-                hostStart.Environment["RADIOMANAGER_IMAGE_KEY"] = "synthetic-unused";
-                hostStart.Environment["RADIOMANAGER_IMAGE_DEPLOYMENT"] = "explicit-image-capability";
-            using (var host = Process.Start(hostStart)!)
-            {
-                Check(await host.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(15)) == "Private preparation worker started.", "production private host starts");
+                hostStart.Environment["RADIOMANAGER_IMAGE_ENABLED"] = "true";
+                hostStart.Environment["RADIOMANAGER_IMAGE_ENDPOINT"] = "not-a-url";
+                hostStart.Environment.Remove("RADIOMANAGER_IMAGE_KEY");
+                hostStart.Environment.Remove("RADIOMANAGER_IMAGE_DEPLOYMENT");
+                using var host = Process.Start(hostStart)!;
+                Check(await host.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(15)) == "Private preparation worker started.", "production private host ignores incomplete retired image configuration");
                 var signal = new ProcessStartInfo("/bin/kill") { UseShellExecute = false }; signal.ArgumentList.Add("-TERM"); signal.ArgumentList.Add(host.Id.ToString());
                 using var sender = Process.Start(signal)!; await sender.WaitForExitAsync();
                 await host.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15)); Check(host.ExitCode == 0, "production SIGTERM exits gracefully");
-            }
             }
             hostStart.Environment["RADIOMANAGER_VOICE_ENABLED"] = "true";
             hostStart.Environment.Remove("RADIOMANAGER_VOICE_KEY");
@@ -299,7 +297,7 @@ static class RunnerTests
                 await invalid.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
                 Check(invalid.ExitCode == 1 && (await invalid.StandardError.ReadToEndAsync()).Contains("details suppressed"), "incomplete enabled voice host fails closed");
             }
-            pass("production private worker starts with image/voice capabilities disabled/enabled against persisted schema and handles SIGTERM without inference");
+            pass("production private worker ignores incomplete legacy image settings, starts with voice disabled or enabled, and handles SIGTERM without inference");
         }
         finally { MySqlConnection.ClearAllPools(); await Sql(admin, $"DROP DATABASE `{name}`"); Directory.Delete(root, true); }
     }

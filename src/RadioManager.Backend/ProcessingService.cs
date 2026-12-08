@@ -4,7 +4,7 @@ using MySqlConnector;
 namespace RadioManager.Backend;
 
 // Closed diagnostic vocabulary: no raw provider text, credentials, URLs or source text can be persisted here.
-public enum ProcessingStage { Waiting, Acquired, Extracting, Preparing, SimilarityReview, Retrying, Completed, Failed, Cancelled, NeedsTitle }
+public enum ProcessingStage { Waiting, Acquired, Extracting, Preparing, SimilarityReview, Retrying, Completed, Failed, Cancelled, NeedsTitle, AwaitingText }
 public enum ProcessingError { SourceUnavailable, TranscriptionUnavailable, ModelUnavailable, InvalidResult, SemanticCheckIncomplete, UnexpectedFailure, ImageUnderstandingUnavailable, InputTooLarge, ImageMissing, ImageUnsupported, ImageInvalid, ImageUnusable, VoiceMissing, VoiceUnsupported, VoiceInvalid, VoiceDecodeLimit, TranscriptionRejected }
 public enum PreparationDisposition { Inbox, Review, Duplicates }
 internal enum Regeneration { None, TextOnly, TextAndTitle }
@@ -19,13 +19,6 @@ public sealed record PreparationResult(string FinalContent, string? GeneratedTit
 
     internal string? ResolveTitle(string? savedTitle) => !string.IsNullOrWhiteSpace(savedTitle) ? savedTitle
         : !string.IsNullOrWhiteSpace(GeneratedTitle) ? GeneratedTitle : null;
-
-    internal SystemFolder ResolveFolder(int existingTargets) => Disposition switch
-    {
-        PreparationDisposition.Inbox => SystemFolder.Inbox,
-        PreparationDisposition.Duplicates when existingTargets > 0 => SystemFolder.Duplicates,
-        _ => SystemFolder.Review
-    };
 }
 public sealed class ProcessingOwnershipException() : Exception("The processing attempt is expired, cancelled or no longer current.");
 
@@ -52,7 +45,7 @@ public sealed partial class ProcessingService(string connectionString) : IProces
         await CompositionService.LockLocation(c, tx, id, ct);
         var topic = (await TopicService.ReadTopic(c, tx, id, ct))!;
         if (topic.Location.Folder is not (SystemFolder.RawInput or SystemFolder.AiProcessing) || topic.FinalContent.Length != 0) return null;
-        await using (var eligible = Command(c, tx, "SELECT COUNT(*) FROM ProcessingWork WHERE TopicId=@id AND ((AttemptId IS NOT NULL AND LeaseUntil>UTC_TIMESTAMP(6)) OR RetryAt>UTC_TIMESTAMP(6))", ("id", id.ToString())))
+        await using (var eligible = Command(c, tx, "SELECT COUNT(*) FROM ProcessingWork WHERE TopicId=@id AND (Stage='AwaitingText' OR (AttemptId IS NOT NULL AND LeaseUntil>UTC_TIMESTAMP(6)) OR RetryAt>UTC_TIMESTAMP(6))", ("id", id.ToString())))
             if (Convert.ToInt64(await eligible.ExecuteScalarAsync(ct)) != 0) return null;
         if (topic.Location.Folder == SystemFolder.RawInput)
             await CompositionService.ApplyMovement(c, tx, topic, SystemFolder.AiProcessing, null, ct);
@@ -95,6 +88,20 @@ public sealed partial class ProcessingService(string connectionString) : IProces
         }, ct);
     }
 
+    public async Task<Topic> RetainPictureAsync(ProcessingAttempt attempt, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(attempt);
+        Topic? retained = null;
+        await Owned(attempt, async (c, tx, topic) =>
+        {
+            await CompositionService.ApplyMovement(c, tx, topic, SystemFolder.RawInput, null, ct);
+            await Execute(c, tx, "UPDATE ProcessingWork SET Stage='AwaitingText',ErrorCode=NULL,UpdatedAt=UTC_TIMESTAMP(6) WHERE TopicId=@id", ct,
+                ("id", topic.Id.ToString()));
+            retained = await TopicService.ReadTopic(c, tx, topic.Id, ct);
+        }, ct);
+        return retained!;
+    }
+
     public async Task<Topic> PublishAsync(ProcessingAttempt attempt, PreparationResult result, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(result);
@@ -102,7 +109,7 @@ public sealed partial class ProcessingService(string connectionString) : IProces
         if (string.IsNullOrWhiteSpace(result.FinalContent)) throw new ArgumentException("A successful preparation requires article content.", nameof(result));
         if (!Enum.IsDefined(result.Disposition)) throw new ArgumentOutOfRangeException(nameof(result));
         ArgumentNullException.ThrowIfNull(attempt);
-        var candidates = DuplicateLinks.Normalize(attempt.TopicId, result.DuplicateTargetIds);
+        var filing = PreparationFiling.From(attempt.TopicId, result);
         Topic? published = null;
         await Owned(attempt, async (c, tx, topic) =>
         {
@@ -114,22 +121,54 @@ public sealed partial class ProcessingService(string connectionString) : IProces
                     ("final", result.FinalContent), ("id", attempt.TopicId.ToString()));
                 await Execute(c, tx, "UPDATE ProcessingWork SET AttemptId=NULL,LeaseUntil=NULL,RetryAt=NULL,Stage='NeedsTitle',ErrorCode=NULL,UpdatedAt=UTC_TIMESTAMP(6) WHERE TopicId=@id", ct,
                     ("id", attempt.TopicId.ToString()));
+                await WriteIntermediateAsync(c, tx, attempt, PreparationStep.TitleRecovery, PreparationFiling.Dependency(attempt, checked(topic.Revision + 1)), filing.Serialize(), ct);
                 published = (await TopicService.ReadTopic(c, tx, attempt.TopicId, ct))!;
                 return; // A hold is neither a failure nor a completion and cannot earn a ready receipt.
             }
-            var targets = result.Disposition == PreparationDisposition.Inbox ? [] : await SqlDuplicateLinks.ExistingAsync(c, tx, candidates, ct);
-            var folder = result.ResolveFolder(targets.Length);
-            var links = DuplicateLinks.IsRelevant(folder) ? new DuplicateLinks(topic.Id, attempt.AttemptId, targets) : null;
-            await CompositionService.ApplyMovement(c, tx, topic, folder, null, ct, links);
-            await Execute(c, tx, "UPDATE Topics SET FinalContent=@final,Title=@title WHERE Id=@id", ct,
-                ("final", result.FinalContent), ("title", title), ("id", attempt.TopicId.ToString()));
-            if (string.IsNullOrWhiteSpace(topic.Title) && ReportHeadline.For(topic.Id, title, result.PublicHeadline && !TextPreparationService.IsSubmissionOnly(result.FinalContent)) is { } headline)
-                await headline.SaveAsync(c, tx, ct);
-            await Execute(c, tx, "UPDATE ProcessingWork SET Stage='Completed',UpdatedAt=UTC_TIMESTAMP(6) WHERE TopicId=@id", ct, ("id", attempt.TopicId.ToString()));
-            published = (await TopicService.ReadTopic(c, tx, attempt.TopicId, ct))!;
-            await CaptureCompletion(c, tx, attempt, published, folder, ct);
+            var headline = string.IsNullOrWhiteSpace(topic.Title) ? ReportHeadline.For(topic.Id, title,
+                result.PublicHeadline && !TextPreparationService.IsSubmissionOnly(result.FinalContent)) : null;
+            published = await CompleteAsync(c, tx, attempt, topic with { Title = title, FinalContent = result.FinalContent }, filing, headline, ct);
         }, ct);
         return published!;
+    }
+
+    public async Task<Topic> ResolveTitleAsync(Guid id, long expectedRevision, string title, CancellationToken ct = default)
+    {
+        PreparationFiling.ValidateTitle(title);
+        await using var c = await Connect(ct);
+        await using var tx = await c.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        await EpisodeService.LockCurrent(c, tx, ct);
+        await CompositionService.LockLocation(c, tx, id, ct);
+        var topic = (await TopicService.ReadTopic(c, tx, id, ct))!;
+        await using (var state = Command(c, tx, "SELECT COUNT(*) FROM ProcessingWork WHERE TopicId=@id AND Stage='NeedsTitle' AND AttemptId IS NULL AND LeaseUntil IS NULL AND RetryAt IS NULL", ("id", id.ToString())))
+            PreparationFiling.RequireHold(topic, expectedRevision, Convert.ToInt32(await state.ExecuteScalarAsync(ct)) == 1);
+        Guid? writer = null;
+        string? dependency = null, json = null;
+        await using (var cmd = Command(c, tx, "SELECT AttemptId,DependencyHash,ResultJson FROM PreparationStages WHERE TopicId=@id AND Stage='TitleRecovery'", ("id", id.ToString())))
+        await using (var row = await cmd.ExecuteReaderAsync(ct))
+            if (await row.ReadAsync(ct)) (writer, dependency, json) = (row.GetGuid(0), row.GetString(1), row.GetString(2));
+        var (attempt, filing) = PreparationFiling.Resume(topic, writer, dependency, json);
+        var previous = await ReportHeadline.ReadAsync(c, tx, id, ct);
+        var headline = ReportHeadline.FromEdit(topic, new(expectedRevision, topic.OriginalContent, title, topic.FinalContent), previous);
+        var published = await CompleteAsync(c, tx, attempt, topic with { Title = title }, filing, headline, ct);
+        await tx.CommitAsync(ct);
+        return published;
+    }
+
+    private static async Task<Topic> CompleteAsync(MySqlConnection c, MySqlTransaction tx, ProcessingAttempt attempt, Topic draft,
+        PreparationFiling filing, ReportHeadline? headline, CancellationToken ct)
+    {
+        var targets = await SqlDuplicateLinks.ExistingAsync(c, tx, filing.TargetIds, ct);
+        var folder = filing.Folder(targets.Length);
+        var links = DuplicateLinks.IsRelevant(folder) ? new DuplicateLinks(draft.Id, attempt.AttemptId, targets) : null;
+        await CompositionService.ApplyMovement(c, tx, draft, folder, null, ct, links);
+        await Execute(c, tx, "UPDATE Topics SET FinalContent=@final,Title=@title WHERE Id=@id", ct,
+            ("final", draft.FinalContent), ("title", draft.Title), ("id", draft.Id.ToString()));
+        if (headline is not null) await headline.SaveAsync(c, tx, ct);
+        await Execute(c, tx, "UPDATE ProcessingWork SET Stage='Completed',UpdatedAt=UTC_TIMESTAMP(6) WHERE TopicId=@id", ct, ("id", draft.Id.ToString()));
+        var published = (await TopicService.ReadTopic(c, tx, draft.Id, ct))!;
+        await CaptureCompletion(c, tx, attempt, published, folder, ct);
+        return published;
     }
 
     private static async Task CaptureCompletion(MySqlConnection c, MySqlTransaction tx, ProcessingAttempt attempt, Topic topic, SystemFolder folder, CancellationToken ct)

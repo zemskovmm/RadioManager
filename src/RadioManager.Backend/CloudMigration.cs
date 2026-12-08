@@ -411,10 +411,14 @@ public static class CloudMigration
             if (sourceId is not null) await sink.SetAsync(CloudBackup.SourceKey(sourceId), new CloudSourceRecord(sourceId, id), ct);
         }
         if (attachments.Keys.Any(id => !topicRevisions.ContainsKey(id))) throw new InvalidDataException("Orphan source attachment metadata.");
+        var titleHolds = new HashSet<Guid>();
+        var pictureHolds = new HashSet<Guid>();
         await foreach (var row in source.RowsAsync("ProcessingWork", ct))
         {
             var id = row.Id("TopicId"); var stage = Parse<ProcessingStage>(row.Required("Stage"));
             var attempt = row.OptionalId("AttemptId"); var lease = row.OptionalTime("LeaseUntil");
+            if (stage == ProcessingStage.NeedsTitle) titleHolds.Add(id);
+            if (stage == ProcessingStage.AwaitingText) pictureHolds.Add(id);
             // Old MySQL completion kept the attempt fields. Terminal ownership is inert and retained exactly.
             // Nonterminal owned attempts (even expired) are ambiguous external work; never revive their tokens.
             if (attempt is not null && stage is not (ProcessingStage.Completed or ProcessingStage.Failed or ProcessingStage.Cancelled))
@@ -426,7 +430,7 @@ public static class CloudMigration
         {
             var id = row.Id("TopicId"); var folder = row.Text("Folder") is string text ? Folder(text) : (SystemFolder?)null;
             await sink.SetAsync(CloudRecords.LocationKey(id), new CloudLocationRecord(id, folder, row.OptionalId("EpisodeId"), row.Text("EpisodeOrder") is null ? null : row.Number("EpisodeOrder")), ct);
-            if (folder is SystemFolder.RawInput or SystemFolder.AiProcessing)
+            if (!pictureHolds.Contains(id) && (folder == SystemFolder.RawInput || folder == SystemFolder.AiProcessing && !titleHolds.Contains(id)))
                 await sink.SetAsync("signal:prepare:" + id.ToString("D"), new CloudWorkSignal("prepare", id.ToString("D"), source.SnapshotUtc), ct);
         }
         await foreach (var row in source.RowsAsync("InboxPositions", ct))

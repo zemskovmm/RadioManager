@@ -27,8 +27,13 @@ public sealed class CloudSearchService : IHybridSearchService
         ValidateLimit(limit);
         var snapshot = await workspace.ReadAsync(ct);
         var topic = await CloudRecords.TopicAsync(snapshot, subjectTopicId, ct) ?? throw new KeyNotFoundException("Topic not found.");
-        var query = string.Join(' ', topic.Title, topic.OriginalContent, topic.FinalContent, topic.Source);
+        var query = string.Join(' ', topic.Title, PreparationInput.SearchOriginal(topic), topic.FinalContent, topic.Source);
         return await Search(snapshot, query, subjectTopicId, limit, ct);
+    }
+    public async Task<HybridSearchResults> SimilarityCandidatesAsync(Guid subjectTopicId, string query, int limit, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(query); ValidateLimit(limit);
+        return await Search(await workspace.ReadAsync(ct), query, subjectTopicId, limit, ct);
     }
     private static void ValidateLimit(int limit) { if (limit is < 1 or > 100) throw new ArgumentOutOfRangeException(nameof(limit)); }
     private async Task<HybridSearchResults> Search(WorkspaceSnapshot snapshot, string query, Guid? subject, int limit, CancellationToken ct)
@@ -114,7 +119,7 @@ public sealed class CloudSearchService : IHybridSearchService
     }
 }
 
-internal sealed record CloudSearchMaterial(string Key, string SourceHash, string? Text, TextSearchHit Hit, string[] Fields)
+internal sealed record CloudSearchMaterial(string Key, string SourceHash, string? Text, TextSearchHit Hit, string[] Fields, string? WrittenOriginal)
 {
     internal static string HitKey(TextSearchHit hit) => hit.TopicId is { } t ? "t:" + t.ToString("D") : "e:" + hit.EpisodeId!.Value.ToString("D");
     internal static async Task<IReadOnlyList<CloudSearchMaterial>> ReadAllAsync(WorkspaceSnapshot snapshot, VectorOptions? options, CancellationToken ct)
@@ -128,15 +133,24 @@ internal sealed record CloudSearchMaterial(string Key, string SourceHash, string
     internal static async Task<CloudSearchMaterial?> ReadAsync(WorkspaceSnapshot snapshot, string? key, VectorOptions? options, CancellationToken ct)
     {
         if (key is null || key.Length != 38 || key[1] != ':' || key[0] is not ('t' or 'e') || !Guid.TryParseExact(key[2..], "D", out var id)) return null;
-        TextSearchHit hit; string[] fields; string text; string hash;
+        TextSearchHit hit; string[] fields; string text; string hash; string? writtenOriginal = null;
         if (key[0] == 't')
         {
             var topic = await CloudRecords.TopicAsync(snapshot, id, ct); if (topic is null) return null;
             var episode = topic.Location.EpisodeId is { } episodeId ? await CloudRecords.EpisodeAsync(snapshot, episodeId, ct) ?? throw new InvalidDataException("Committed topic episode is missing.") : null;
             fields = [topic.Title ?? "", topic.OriginalContent, topic.FinalContent, topic.Source, episode?.Theme ?? "", episode?.BroadcastDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? ""];
             hit = new(topic.Id, episode?.Id, topic.Title, topic.Location, episode?.Theme, episode?.BroadcastDate, episode?.IsCurrent, [], 0);
-            hash = VectorOptions.Hash(JsonSerializer.Serialize(new { Format = "cloud-material-v1", Key = key, topic.Revision, Fields = fields, topic.Location, EpisodeRevision = episode?.Revision, Current = episode?.IsCurrent }));
-            text = "Topic\n" + string.Join('\n', fields.Select((v, i) => Labels[i] + ": " + v)) + "\nLocation: " + (episode is null ? topic.Location.Folder?.ToString() : episode.IsCurrent ? "Current episode" : "Historical episode");
+            var written = PreparationInput.SearchOriginal(topic);
+            var indexed = fields;
+            if (written != fields[1])
+            {
+                writtenOriginal = written;
+                indexed = (string[])fields.Clone();
+                indexed[1] = written;
+            }
+            // This hash fences old filename-derived chunks before cosine scoring without invalidating unaffected material.
+            hash = VectorOptions.Hash(JsonSerializer.Serialize(new { Format = "cloud-material-v1", Key = key, topic.Revision, Fields = indexed, topic.Location, EpisodeRevision = episode?.Revision, Current = episode?.IsCurrent }));
+            text = "Topic\n" + string.Join('\n', indexed.Select((v, i) => Labels[i] + ": " + v)) + "\nLocation: " + (episode is null ? topic.Location.Folder?.ToString() : episode.IsCurrent ? "Current episode" : "Historical episode");
         }
         else
         {
@@ -146,7 +160,7 @@ internal sealed record CloudSearchMaterial(string Key, string SourceHash, string
             hash = VectorOptions.Hash(JsonSerializer.Serialize(new { Format = "cloud-material-v1", Key = key, episode.Revision, Fields = fields, episode.Aired, episode.IsCurrent }));
             text = $"Episode\nTheme: {fields[4]}\nBroadcast date: {fields[5]}\nAired: {episode.Aired}\nCurrent episode: {episode.IsCurrent}";
         }
-        return new(key, hash, options is not null && text.Length > options.MaximumMaterialCharacters ? null : text, hit, fields);
+        return new(key, hash, options is not null && text.Length > options.MaximumMaterialCharacters ? null : text, hit, fields, writtenOriginal);
     }
     private static readonly string[] Labels = ["Title", "Original text", "Prepared text", "Source", "Episode theme", "Broadcast date"];
     private static readonly string[] FieldNames = ["title", "original", "prepared", "source", "episode theme", "episode date"];
@@ -157,7 +171,8 @@ internal sealed record CloudSearchMaterial(string Key, string SourceHash, string
         if (tokens.Length == 0) return [];
         return material.Where(m => (!topicsOnly || m.Hit.TopicId is not null) && (exclude is null || m.Hit.TopicId != exclude))
             .Select(m => m.Hit with { MatchedFields = Enumerable.Range(0, m.Fields.Length)
-                .Where(i => tokens.Any(t => CultureInfo.InvariantCulture.CompareInfo.IndexOf(m.Fields[i], t, CompareOptions.IgnoreCase | CompareOptions.IgnoreNonSpace) >= 0)).Select(i => FieldNames[i]).ToArray() })
+                .Where(i => tokens.Any(t => CultureInfo.InvariantCulture.CompareInfo.IndexOf(i == 1 && exclude is not null ? m.WrittenOriginal ?? m.Fields[i] : m.Fields[i],
+                    t, CompareOptions.IgnoreCase | CompareOptions.IgnoreNonSpace) >= 0)).Select(i => FieldNames[i]).ToArray() })
             .Select(h => h with { Score = h.MatchedFields.Count }).Where(h => h.Score > 0).OrderByDescending(h => h.Score).ThenBy(HitKey, StringComparer.Ordinal);
     }
 }

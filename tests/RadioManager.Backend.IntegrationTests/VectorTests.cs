@@ -207,13 +207,14 @@ internal static class VectorTests
             await maintenance.DisposeAsync(); maintenance = New(); await Sweep(maintenance);
             Check((await maintenance.GetStatusAsync())!.IncompleteMaterials == 0, "restart repairs interrupted chunk writes");
 
-            var oldIdentity = options.Identity;
+            var oldIdentity = (await maintenance.GetStatusAsync())!.Representation;
             await maintenance.DisposeAsync(); maintenance = null;
             var changed = options with { ModelDigest = new string('b', 64), Dimensions = 4, ChunkCharacters = 800 };
             var changedEmbed = new Controlled { Dimensions = 4 };
             var changedStore = new QdrantVectorStore(http, endpoint, changed);
             maintenance = New(changed, changedEmbed, changedStore); await Sweep(maintenance);
-            Check((await maintenance.GetStatusAsync())!.Representation == changed.Identity && changed.Identity != oldIdentity && await changedStore.ExistsAsync((await maintenance.GetStatusAsync())!.Collection!, 4, default), "model/dimension/chunk changes isolate incompatible representations");
+            Check((await maintenance.GetStatusAsync())!.Representation == VectorMaterial.GenerationRepresentation(changed)
+                && (await maintenance.GetStatusAsync())!.Representation != oldIdentity && await changedStore.ExistsAsync((await maintenance.GetStatusAsync())!.Collection!, 4, default), "model/dimension/chunk changes isolate incompatible representations");
             await maintenance.DisposeAsync(); maintenance = null;
 
             using (var brokenHttp = new HttpClient(new FailureHandler()))
@@ -351,6 +352,7 @@ internal static class VectorTests
                 finally { await Sql(admin, $"DROP DATABASE `{tinyDb}`"); }
             }
             else Console.WriteLine("SKIP actual Ollama integration: RADIOMANAGER_TEST_OLLAMA absent (controlled lifecycle evidence only).");
+            await PictureComparison(cs, sql, topics, maintenance!, options, store, embedding, Check, Sweep);
             Console.WriteLine($"PASS {passed} vector lifecycle groups against real MySQL/Qdrant");
         }
         finally
@@ -365,6 +367,77 @@ internal static class VectorTests
             foreach (var name in allCollections) await store.DeleteCollectionAsync(name, default);
             MySqlConnection.ClearAllPools(); await Sql(admin, $"DROP DATABASE `{database}`"); Directory.Delete(root, true);
         }
+    }
+    private static async Task PictureComparison(string cs, MySqlConnection sql, TopicService topics, VectorIndexMaintenance maintenance,
+        VectorOptions options, QdrantVectorStore store, Controlled embedding, Action<bool, string> check,
+        Func<VectorIndexMaintenance, int, Task> sweep)
+    {
+        const string filename = "Lithium.png", query = "Lithium", museum = "Museum exhibit opens", caption = "Battery mineral supply expands";
+        var bytes = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMwqTgAAAJQAW1tNdA6AAAAAElFTkSuQmCC");
+        async Task<Topic> WithPicture(string text, string title, string boundName = filename)
+        {
+            using var picture = new MemoryStream(bytes);
+            return (await topics.CreateAsync(new(text, title, "", "Field desk", Attachments: [new(boundName, "image/png", AttachmentKind.OriginalImage, picture)]))).Topic;
+        }
+        var subject = (await topics.CreateAsync(new(query, query, "", "Control"))).Topic;
+        var unrelated = await WithPicture(museum + "\r\n Attachment： lithium.png  ", "Museum");
+        var written = await WithPicture(query + " is in the written caption.\nAttachment: " + filename, "Field report");
+        var semantic = await WithPicture(caption + "\nAttachment: " + filename, "Supply report");
+        var otherField = await WithPicture(museum + "\nAttachment: " + filename, query + " bulletin");
+        var text = new TextSearchService(cs);
+        var hybrid = new HybridSearchService(cs, options, embedding, store);
+        var lexical = await text.SimilarityCandidatesAsync(subject.Id, 100);
+        check(lexical.Hits.All(h => h.TopicId != unrelated.Id && h.TopicId != semantic.Id)
+            && lexical.Hits.Single(h => h.TopicId == written.Id).MatchedFields.SequenceEqual(["original"])
+            && lexical.Hits.Single(h => h.TopicId == otherField.Id).MatchedFields.SequenceEqual(["title"]),
+            "picture filename is not MySQL comparison evidence; captions and other fields are");
+        check((await text.SearchAsync(query, 100)).Hits.Any(h => h.TopicId == unrelated.Id && h.MatchedFields.Contains("original")),
+            "manual MySQL lexical search still sees the retained filename");
+        embedding.Shape = chunk => chunk.Contains("lithium.png", StringComparison.OrdinalIgnoreCase) || chunk.Contains(caption, StringComparison.Ordinal)
+            || chunk == query ? [1f, 0f, 0f] : [0f, 1f, 0f];
+        var legacy = await WithPicture(museum + "\nAttachment: " + filename, "Legacy museum", "archive.png");
+        await sweep(maintenance, 100);
+        var compared = await hybrid.SimilarityCandidatesAsync(subject.Id, query, 25);
+        check(compared.Hits.All(h => h.Material.TopicId != unrelated.Id)
+            && compared.Hits.Any(h => h.Material.TopicId == semantic.Id && h.SemanticScore > 0 && h.Material.MatchedFields.Count == 0)
+            && compared.Hits.Any(h => h.Material.TopicId == written.Id && h.Material.MatchedFields.Contains("original")),
+            "Qdrant compares written captions without filename evidence, including a real semantic-only hit");
+        check(compared.Hits.Any(h => h.Material.TopicId == legacy.Id && h.SemanticScore > 0 && h.Material.MatchedFields.Contains("original")),
+            "unbound filename-shaped writing remains indexed and searchable");
+
+        var predecessor = (await maintenance.GetStatusAsync())!;
+        // The raw-text point above has the predecessor's exact material. Bind its original file
+        // and mark the real collection as predecessor-shaped without replacing those vectors.
+        await Sql(sql, "UPDATE TopicAttachments SET FileName=@name WHERE Id=@id; UPDATE VectorIndexes SET Representation=@legacy WHERE IndexName=@index",
+            ("name", filename), ("id", legacy.Attachments.Single().Id.ToString()), ("legacy", options.Identity), ("index", options.IndexName));
+        var calls = embedding.Calls;
+        var fenced = await hybrid.SimilarityCandidatesAsync(subject.Id, query, 25);
+        check(embedding.Calls == calls && fenced.Diagnostics.SemanticAvailability == "IndexNotReady" && fenced.Hits.All(h => h.SemanticScore is null && h.Material.TopicId != legacy.Id)
+            && fenced.Hits.Any(h => h.Material.TopicId == written.Id),
+            "predecessor Qdrant generation cannot compete for nearest slots; corrected lexical evidence stays available");
+        await sweep(maintenance, 100);
+        var repopulated = await hybrid.SimilarityCandidatesAsync(subject.Id, query, 25);
+        check((await maintenance.GetStatusAsync())!.Collection != predecessor.Collection && repopulated.Hits.All(h => h.Material.TopicId != legacy.Id)
+            && repopulated.Hits.Any(h => h.Material.TopicId == semantic.Id && h.SemanticScore > 0 && h.Material.MatchedFields.Count == 0),
+            "bounded Qdrant rebuild restores clean caption semantic matches without retaining legacy filename hits");
+
+        for (var n = 0; n < 101; n++) await WithPicture(museum + "\nAttachment: " + filename, "Museum archive");
+        var beyondRawPage = Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff");
+        await Sql(sql, "INSERT INTO Topics (Id,OriginalContent,FinalContent,Source) VALUES (@id,'Lithium reserves expand','','Field desk'); INSERT INTO TopicLocations (TopicId,Folder) VALUES (@id,'Inbox')",
+            ("id", beyondRawPage.ToString()));
+        embedding.FailText = query;
+        var fallback = await hybrid.SimilarityCandidatesAsync(subject.Id, query, 25);
+        embedding.FailText = null;
+        var manualCap = await text.SearchAsync(query, 100);
+        check(fallback.Diagnostics.SemanticAvailability == "UnavailableOrIncompatible" && !fallback.Diagnostics.CandidatesBounded
+            && fallback.Hits.Select(h => h.Material.TopicId).Order().SequenceEqual(new Guid?[] { written.Id, otherField.Id, beyondRawPage }.Order())
+            && manualCap.Hits.Count == 100 && manualCap.Hits.All(h => h.TopicId != beyondRawPage),
+            "MySQL excludes more than 100 filename-only matches before capping independent lexical fallback");
+        var reopened = (await topics.GetAsync(unrelated.Id))!;
+        await using var saved = await topics.OpenAttachmentAsync(unrelated.Id, reopened.Attachments.Single().Id);
+        using var copy = new MemoryStream(); await saved.CopyToAsync(copy);
+        check(reopened.OriginalContent == unrelated.OriginalContent && reopened.Attachments.SequenceEqual(unrelated.Attachments) && copy.ToArray().SequenceEqual(bytes),
+            "MySQL comparison and reindexing retain authoritative text, metadata and picture bytes");
     }
     private static async Task HybridChecks(string cs, MySqlConnection sql, VectorOptions options, Controlled embedding,
         QdrantVectorStore store, VectorIndexMaintenance maintenance, TopicService topics, List<Guid> ids, Guid historical, Guid current,
@@ -478,13 +551,14 @@ internal static class VectorTests
     private sealed class Controlled : IVectorEmbedding
     {
         public int Dimensions = 3; public int Calls; public List<string> Inputs = []; public string? FailText; public Func<string, Task>? Before;
+        public Func<string, float[]>? Shape;
         public Task ValidateIdentityAsync(CancellationToken ct) { ct.ThrowIfCancellationRequested(); return Task.CompletedTask; }
         public Task<float[]> EmbedQueryAsync(string query, CancellationToken ct) => EmbedDocumentAsync(query, ct);
         public async Task<float[]> EmbedDocumentAsync(string chunk, CancellationToken ct)
         {
             Calls++; Inputs.Add(chunk); if (Before is not null) await Before(chunk); ct.ThrowIfCancellationRequested();
             if (FailText is not null && chunk.Contains(FailText)) throw new HttpRequestException("controlled unavailable");
-            return Enumerable.Range(0, Dimensions).Select(i => i == 0 ? 1f : 0f).ToArray();
+            return Shape?.Invoke(chunk) ?? Enumerable.Range(0, Dimensions).Select(i => i == 0 ? 1f : 0f).ToArray();
         }
     }
     private sealed class BlockingHandler : HttpMessageHandler

@@ -18,7 +18,8 @@ public static class TelegramMessageEligibility
 
     internal static SubmissionAddressing? HeadlineAddressing(JsonElement message, long botId, string? username, string original)
     {
-        if (username is null) return null;
+        var photo = message.TryGetProperty("photo", out _);
+        if (username is null) return photo ? SubmissionAddressing.Capture(original, []) with { NoPhotoFilenameAppended = true } : null;
         var field = Text(message, "text") is null ? "caption" : "text";
         var text = Text(message, field) ?? "";
         var routing = new List<AddressSpan>();
@@ -50,7 +51,8 @@ public static class TelegramMessageEligibility
             }
             else if (!ReferencedIdentity(before)) ambiguous = true;
         }
-        return routing.Count == 0 && !ambiguous ? null : SubmissionAddressing.Capture(original, routing.ToArray()) with { HasAmbiguousAddress = ambiguous };
+        return routing.Count == 0 && !ambiguous && !photo ? null : SubmissionAddressing.Capture(original, routing.ToArray())
+            with { HasAmbiguousAddress = ambiguous, NoPhotoFilenameAppended = photo };
     }
 
     private const RegexOptions IgnoreCase = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;

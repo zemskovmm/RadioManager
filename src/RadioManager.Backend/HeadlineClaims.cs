@@ -35,7 +35,7 @@ internal static class HeadlineClaims
             void Add(int start, int length)
             {
                 if (claims.Any(c => c.SourceId == source.SourceId && c.Start == start && c.Length == length)) return;
-                if (claims.Count >= 300) throw new InvalidPreparationException("headline claim bounds");
+                if (claims.Count >= 300) throw new InvalidPreparationException(PreparationDiagnosticCode.ModelInputTooLarge, "headline claim bounds");
                 var id = TextPreparationService.Hash(JsonSerializer.Serialize(new { source.SourceId, source.Text, Start = start, Length = length }));
                 claims.Add(new(id, source.SourceId, start, length, source.Text.Substring(start, length)));
             }
@@ -44,17 +44,18 @@ internal static class HeadlineClaims
     }
     internal static string Resolve(NewsHeadline headline, IReadOnlyList<HeadlineClaim> table, IReadOnlyList<PreparationSource> sources)
     {
-        if (headline.ClaimIds is null || headline.ClaimIds.Length is 0 or > 8 || headline.ClaimIds.Distinct(StringComparer.Ordinal).Count() != headline.ClaimIds.Length)
-            throw new InvalidPreparationException("headline evidence selection");
+        if (headline.ClaimIds is null || headline.ClaimIds.Length is 0 or > 8 || headline.ClaimIds.Any(string.IsNullOrWhiteSpace)
+            || headline.ClaimIds.Distinct(StringComparer.Ordinal).Count() != headline.ClaimIds.Length)
+            throw new InvalidPreparationException(PreparationDiagnosticCode.MalformedModelOutput, "headline evidence selection");
         var selected = headline.ClaimIds.Select(id => table.SingleOrDefault(c => c.ClaimId == id)
-            ?? throw new InvalidPreparationException("headline claim identity")).ToArray();
+            ?? throw new InvalidPreparationException(PreparationDiagnosticCode.EvidenceMismatch, "headline claim identity")).ToArray();
         foreach (var claim in selected)
         {
             var source = sources.SingleOrDefault(s => s.SourceId == claim.SourceId);
             if (source is null || claim.Start < 0 || claim.Length <= 0 || claim.Start > source.Text.Length - claim.Length
                 || source.Text.Substring(claim.Start, claim.Length) != claim.Text
                 || claim.ClaimId != TextPreparationService.Hash(JsonSerializer.Serialize(new { source.SourceId, source.Text, claim.Start, claim.Length })))
-                throw new InvalidPreparationException("headline source span");
+                throw new InvalidPreparationException(PreparationDiagnosticCode.EvidenceMismatch, "headline source span");
         }
         return string.Join(" ", selected.Select(c => c.Text));
     }

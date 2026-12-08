@@ -242,16 +242,15 @@ static class PreparationTests
         }
         pass("strict structured results: empty/malformed/missing/null/unknown/duplicate properties, invented references and every downstream contract");
 
-        foreach (var kind in new[] { AttachmentKind.OriginalVoice, AttachmentKind.OriginalImage })
         {
-            var original = kind == AttachmentKind.OriginalVoice ? "text that cannot replace the substantive voice original" : "";
+            const string original = "text that cannot replace the substantive voice original";
             var item = (await topics.CreateAsync(new(original, null, "", "", Attachments:
-                [new("original", "application/octet-stream", kind, new MemoryStream([1, 2, 3]))]))).Topic;
+                [new("original", "application/octet-stream", AttachmentKind.OriginalVoice, new MemoryStream([1, 2, 3]))]))).Topic;
             var attempt = (await processing.TryClaimAsync(item.Id, TimeSpan.FromSeconds(30)))!;
             using var handler = new ControlledModel(); using var http = new HttpClient(handler);
             var result = await Service(cs, root, http).PrepareAsync(attempt);
-            Check(result.InterventionRequired && result.Error == (kind == AttachmentKind.OriginalVoice ? ProcessingError.TranscriptionUnavailable : ProcessingError.ImageUnderstandingUnavailable), "precise unsupported original");
-            Check(handler.Calls.Count == 0 && (await topics.GetAsync(item.Id)) is { FinalContent: "", Location.Folder: SystemFolder.ParsingErrors }, "unsupported original never omitted");
+            Check(result.InterventionRequired && result.Error == ProcessingError.TranscriptionUnavailable, "precise diagnostic for missing speech capability");
+            Check(handler.Calls.Count == 0 && (await topics.GetAsync(item.Id)) is { FinalContent: "", Location.Folder: SystemFolder.ParsingErrors }, "substantive voice never silently omitted");
         }
 
         var unavailable = (await topics.CreateAsync(new("http://127.0.0.1/unavailable", null, "", ""))).Topic;
@@ -264,7 +263,7 @@ static class PreparationTests
                 && saved.OriginalContent == unavailable.OriginalContent && saved.FinalContent.Contains("Unconfirmed")
                 && WebSourceService.ExtractLinks(saved.FinalContent).Count == 0, "URL alone retains a usable unconfirmed lead without inventing source facts");
         }
-        pass("voice/image intervention without inference or publication");
+        pass("missing speech capability requires intervention; an unavailable URL does not invent source facts");
 
         // Cancellation after extraction/headline preserves reusable validated stages, without publishing.
         var interrupted = await New("Icelandic glaciers retreat."); var live = (await processing.TryClaimAsync(interrupted.Id, TimeSpan.FromSeconds(30)))!;
@@ -349,7 +348,7 @@ static class PreparationTests
             var saved = (await topics.GetAsync(mismatchedPage.Id))!;
             Check(result.Error is null && saved.Title == "Preserved human title" && saved.FinalContent.Contains(sourceBody)
                 && !saved.FinalContent.Contains("Submitted context") && saved.OriginalContent == mismatchedPage.OriginalContent
-                && (await processing.GetPreparationDiagnosticsAsync(mismatchAttempt)).Any(d => d.Step == PreparationStep.Extraction && d.Code == PreparationDiagnosticCode.InvalidResult),
+                && (await processing.GetPreparationDiagnosticsAsync(mismatchAttempt)).Any(d => d.Step == PreparationStep.Extraction && d.Code == PreparationDiagnosticCode.EvidenceMismatch),
                 "mismatched model provenance is rejected; the readable source and human title survive");
         }
         pass("production webpage acquisition and mismatched fetched provenance rejection, refreshed source identity and explicit stage rerun dependency invalidation");
@@ -556,6 +555,44 @@ static class PreparationTests
         }
         pass("long submitted article retains a qualified publisher headline and supporting detail despite rejected fidelity and an unrelated caption");
 
+        const string alternateTitle = "Port authority says winter sailings could resume if the pier passes inspection";
+        foreach (var validTitleEvidence in new[] { true, false })
+        {
+            var item = (await topics.CreateAsync(new(note + "\n" + readable, null, "", ""))).Topic;
+            var attempt = (await processing.TryClaimAsync(item.Id, TimeSpan.FromSeconds(30)))!;
+            using var model = new ControlledModel { Override = (step, data) => {
+                if (step == "Headline")
+                {
+                    using var doc = JsonDocument.Parse(data);
+                    var claim = doc.RootElement.GetProperty("ClaimTable").Deserialize<HeadlineClaim[]>()!.Single(c => c.Text == detail);
+                    return JsonSerializer.Serialize(new NewsHeadline(alternateTitle, [claim.ClaimId]));
+                }
+                if (step == "Editorial") return JsonSerializer.Serialize(new NewsArticle(detail));
+                if (step != "Fidelity") return null;
+                using var input = JsonDocument.Parse(data);
+                var paragraphId = input.RootElement.GetProperty("PublisherEvidence").EnumerateArray().Single(p => p.GetProperty("Text").GetString() == detail).GetProperty("Id").GetInt32();
+                return JsonSerializer.Serialize(new PublisherReview(new(false, [], "The controlled reviewer rejects only the draft summary."),
+                    new(true, [validTitleEvidence ? paragraphId : 9999], "The publisher story retains the inspection as a condition of reopening.")));
+            } };
+            using var http = new HttpClient(model);
+            using var preparer = Service(cs, root, http, web: Page(html));
+            var outcome = await preparer.PrepareAsync(attempt);
+            var saved = (await topics.GetAsync(item.Id))!;
+            Check(outcome.Error is null && saved.Title == (validTitleEvidence ? alternateTitle : pageTitle)
+                && saved.FinalContent == $"The source reports: “{detail}”\n\n{readable}" && model.Calls["Fidelity"] == 1,
+                "publisher fallback preserves only a separately supported generated title; keeps the submitted link and qualified prose");
+            var diagnostics = await processing.GetLatestPreparationDiagnosticsAsync(item.Id);
+            Check(diagnostics.Single(d => d.Step == PreparationStep.Fidelity).Code == (validTitleEvidence
+                ? PreparationDiagnosticCode.UnsupportedArticle : PreparationDiagnosticCode.EvidenceMismatch)
+                && diagnostics.Single(d => d.Step == PreparationStep.TitleRecovery).Code == (validTitleEvidence
+                    ? PreparationDiagnosticCode.RecoveredReviewedTitle : PreparationDiagnosticCode.RecoveredPublisherTitle), "publisher fallback reasons are distinct");
+            await using var connection = new MySqlConnection(cs); await connection.OpenAsync();
+            await using var tx = await connection.BeginTransactionAsync();
+            var titleDecision = await ReportHeadline.ReadAsync(connection, tx, saved.Id, default);
+            Check(titleDecision is { IncludeTitle: true } && titleDecision.Matches(saved), "publisher-supported recovery keeps listener-report provenance");
+        }
+        pass("publisher rejection preserves supported exact title and publisher fallback; invalid publisher title evidence uses the publisher's own qualified headline");
+
         const string profileHtml = "<meta property='og:type' content='profile'><meta property='og:title' content='Visual Harbour'><meta property='og:description' content='I make films about estuaries.'>";
         var channel = (await topics.CreateAsync(new(readable, null, "", ""))).Topic;
         const string bio = "Visual Harbour makes films about estuaries.";
@@ -684,7 +721,13 @@ static class LeadResearchTests
                 && saved.Id == item.Id && saved.FinalContent.StartsWith("Unconfirmed submitted note:") && saved.OriginalContent == lead
                 && WebSourceService.ExtractLinks(saved.FinalContent).Count == 0 && !saved.FinalContent.Contains("third sentence"), "safe candidate replacement " + corruption);
             SourceFidelity.Summary(saved.FinalContent);
-            Check((await processing.GetPreparationDiagnosticsAsync(attempt)).Any(d => d.Code == PreparationDiagnosticCode.InvalidResult), "advisory failure diagnostic " + corruption);
+            var failedStep = corruption is "malformed" or "rejected" ? PreparationStep.Fidelity : PreparationStep.Editorial;
+            var reason = corruption switch {
+                "rejected" => PreparationDiagnosticCode.UnsupportedArticle,
+                "reference" => PreparationDiagnosticCode.EvidenceMismatch,
+                _ => PreparationDiagnosticCode.MalformedModelOutput
+            };
+            Check((await processing.GetPreparationDiagnosticsAsync(attempt)).Any(d => d.Step == failedStep && d.Code == reason), "advisory failure diagnostic " + corruption);
         }
         pass("public candidates never bypass malformed/rejected fidelity; excessive prose, invented references and images become concise unconfirmed fallback, not Parsing Errors");
 

@@ -17,6 +17,7 @@ public sealed partial class ProcessingService
             SELECT t.Id FROM Topics t JOIN TopicLocations l ON l.TopicId=t.Id
             LEFT JOIN ProcessingWork w ON w.TopicId=t.Id
             WHERE l.Folder IN ('Raw Input','AI Processing') AND OCTET_LENGTH(t.FinalContent)=0
+              AND (w.Stage IS NULL OR w.Stage<>'AwaitingText')
               AND (w.AttemptId IS NULL OR w.LeaseUntil<=UTC_TIMESTAMP(6))
               AND (w.RetryAt IS NULL OR w.RetryAt<=UTC_TIMESTAMP(6))
             ORDER BY (t.Id>@last) DESC,t.Id LIMIT @limit

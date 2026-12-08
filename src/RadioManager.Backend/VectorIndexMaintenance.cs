@@ -76,7 +76,7 @@ public sealed class VectorIndexMaintenance : IAsyncDisposable
         var previousOwner = await Scalar("SELECT Owner FROM VectorIndexes WHERE IndexName=@index", ct) as string;
         var representation = await Scalar("SELECT Representation FROM VectorIndexes WHERE IndexName=@index", ct) as string;
         collection = await Scalar("SELECT CollectionName FROM VectorIndexes WHERE IndexName=@index", ct) as string;
-        if (previousOwner is null && representation == options.Identity && collection is not null)
+        if (previousOwner is null && representation == VectorMaterial.GenerationRepresentation(options) && collection is not null)
         {
             // Only a clean checkpoint releases ownership. An abandoned or failed session forces
             // a fresh generation, so late writes from that session cannot enter a resumed collection.
@@ -92,7 +92,7 @@ public sealed class VectorIndexMaintenance : IAsyncDisposable
         // Write intent before creation so an interrupted create can be collected safely later.
         await Execute("INSERT INTO VectorCollections VALUES (@index,@collection)", ct, ("collection", collection));
         await Execute("UPDATE VectorIndexes SET Owner=@owner,CollectionName=@collection,Representation=@identity,CursorKey='',PassEndKey=NULL,PassNumber=1,Failures=0,RebuildRequested=FALSE,LastCompletedUtc=NULL,LastFailure=NULL WHERE IndexName=@index", ct,
-            ("owner", owner), ("collection", collection), ("identity", options.Identity));
+            ("owner", owner), ("collection", collection), ("identity", VectorMaterial.GenerationRepresentation(options)));
         await Execute("DELETE FROM VectorMaterials WHERE IndexName=@index", ct);
         await embeddings.ValidateIdentityAsync(ct);
         await Write(() => vectors.CreateAsync(collection, options.Dimensions, ct));

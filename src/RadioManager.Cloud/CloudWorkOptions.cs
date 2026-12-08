@@ -14,7 +14,6 @@ public sealed class CloudWorkOptions
     public required CloudTelegramOptions Telegram { get; init; }
     internal TeamAccess? TelegramSeed { get; init; }
     public PreparationModelOptions? ResearchModel { get; init; }
-    public ImagePreparationOptions? Images { get; init; }
     public VoicePreparationOptions? Speech { get; init; }
     public CloudVectorConfiguration? Embeddings { get; init; }
     public DispatchOptions Dispatch { get; init; } = new() { BatchSize = 1, Concurrency = 1 };
@@ -60,7 +59,6 @@ public sealed class CloudWorkOptions
                 PresenterLinks.ReadOrigin(Need("RadioManager__PublicOrigin")) ?? throw new ArgumentException("CloudConfigurationInvalid")),
             TelegramSeed = new([], users),
             ResearchModel = Flag("RADIOMANAGER_RESEARCH_ENABLED", true) ? Override("RADIOMANAGER_RESEARCH") ?? main : null,
-            Images = Flag("RADIOMANAGER_IMAGE_ENABLED") ? new(Model("RADIOMANAGER_IMAGE")) : null,
             Speech = Flag("RADIOMANAGER_VOICE_ENABLED") ? new(Endpoint("RADIOMANAGER_VOICE_ENDPOINT"), Need("RADIOMANAGER_VOICE_KEY"),
                 Need("RADIOMANAGER_VOICE_MODEL"), Need("RADIOMANAGER_VOICE_FFMPEG")) : null,
             Embeddings = embeddings, Dispatch = dispatch,

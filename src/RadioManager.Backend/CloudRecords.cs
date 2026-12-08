@@ -32,8 +32,11 @@ public static class CloudRecords
         var topic = await snapshot.GetAsync<CloudTopicRecord>(TopicKey(id), ct);
         if (topic is null) return null;
         var location = await snapshot.GetAsync<CloudLocationRecord>(LocationKey(id), ct) ?? throw new InvalidDataException("Committed topic location is missing.");
+        var directPhoto = topic.SourceUniqueId?.StartsWith("telegram:", StringComparison.Ordinal) == true &&
+            topic.Attachments.Any(a => PreparationInput.IsTelegramPhoto(a.Kind, a.MediaType, a.FileName)) &&
+            await snapshot.GetAsync<SubmissionAddressing>(SubmissionAddressing.Key(id), ct) is { NoPhotoFilenameAppended: true };
         return new(topic.Id, topic.OriginalContent, topic.Title, topic.FinalContent, topic.Source, topic.SourceUniqueId,
-            topic.Revision, new(location.Folder, location.EpisodeId, location.EpisodeOrder), topic.Attachments);
+            topic.Revision, new(location.Folder, location.EpisodeId, location.EpisodeOrder), topic.Attachments) { NoPhotoFilenameAppended = directPhoto };
     }
     public static async Task<Episode?> EpisodeAsync(WorkspaceSnapshot snapshot, Guid id, CancellationToken ct = default)
     {

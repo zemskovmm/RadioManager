@@ -91,9 +91,10 @@ The reconciler receives only an opaque deployment-change token in
 `RADIOMANAGER_VECTOR_CONFIGURATION`, not embedding credentials. Enabling embeddings
 or changing their declared endpoint/model/representation settings creates durable
 index work even when no editorial content changes; disabling them retires that wake.
-Optional image and voice settings are enabled separately with `imageEnabled` and
-`voiceEnabled` and their corresponding endpoint/key/deployment or model parameters.
-Only the worker receives those credentials. `researchEnabled` defaults to true and
+Optional voice transcription uses `voiceEnabled` with `voiceEndpoint`, `voiceKey`
+and `voiceModel`. Only the worker receives those credentials. Pictures are display-only;
+omit the retired `imageEnabled`, `imageEndpoint`, `imageKey` and `imageDeployment`
+parameters from inputs to this template. `researchEnabled` defaults to true and
 uses the configured preparation model. `reconcileCron` (`*/5 * * * *`, UTC),
 `workerTimeoutSeconds` (`900`, range 30–1800), `reconcileTimeoutSeconds` (`240`,
 range 30–240). The reconcile timeout is below the default five-minute interval;
@@ -159,13 +160,13 @@ links in Telegram's Inbox and Review replies. Use an HTTPS origin that presenter
 can reach; a link still requires normal console sign-in. The scheduled jobs do
 not need this setting.
 
-If the managed ingress starts using a peer outside the existing trusted networks,
-correlate a normal HTTPS request with the transport peer on the serving replica.
-Set the **web-only** `acaIngressPeer` parameter (`RadioManager__AcaIngressPeer`)
-to that one verified IPv4 address. Leave it empty by default; remove or replace it
-when the peer changes. The accepted [ACA-reserved](https://learn.microsoft.com/azure/container-apps/custom-virtual-networks#restrictions-for-subnet-address-ranges)
-range `100.100.0.0/17` bounds the setting; only the configured address is added,
-not the range. Keep this value in the deployment parameters for subsequent releases.
+In explicit ACA mode, expose the web listener on port 8080 **only through managed
+HTTP ingress** with `allowInsecure: false`. Do not publish a TCP or bypass port.
+The host requires exactly one `X-Forwarded-Proto: https` from ingress and checks
+the actual `Host` against the configured public origin. It ignores forwarded host
+and client address headers. No proxy address needs configuring when replicas change.
+Public HTTPS reaches sign-in; the console still requires an approved Google account,
+and the Telegram webhook still requires its secret.
 
 Web receives `RADIOMANAGER_TELEGRAM_BOT_ID` and secret-backed
 `RADIOMANAGER_TELEGRAM_USERNAME`, `RADIOMANAGER_TELEGRAM_USERS`, not the bot token

@@ -18,10 +18,11 @@ internal static class SourcePassages
         var result = new List<SourcePassage>();
         foreach (var source in sources)
         {
-            if (source.Text.Length > 64000 || source.Text.Contains('\0')) throw new InvalidPreparationException("source bounds");
+            if (source.Text.Length > 64000) throw new InvalidPreparationException(PreparationDiagnosticCode.ModelInputTooLarge, "source bounds");
+            if (source.Text.Contains('\0')) throw new InvalidPreparationException("invalid source text");
             foreach (var text in Parts(source.Text))
             {
-                if (text.Length > 4000 || result.Count == 100) throw new InvalidPreparationException("passage bounds");
+                if (text.Length > 4000 || result.Count == 100) throw new InvalidPreparationException(PreparationDiagnosticCode.ModelInputTooLarge, "passage bounds");
                 var id = TextPreparationService.Hash(System.Text.Json.JsonSerializer.Serialize(new { source.SourceId, source.Text, Position = result.Count }));
                 result.Add(new(id, source.SourceId, text));
             }

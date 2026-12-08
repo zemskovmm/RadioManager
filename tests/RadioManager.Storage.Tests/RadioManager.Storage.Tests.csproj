@@ -3,4 +3,5 @@
   <ItemGroup><ProjectReference Include="../../src/RadioManager.Storage/RadioManager.Storage.csproj" /><ProjectReference Include="../../src/RadioManager.Backend/RadioManager.Backend.csproj" /><ProjectReference Include="../../src/RadioManager.Telegram/RadioManager.Telegram.csproj" /><ProjectReference Include="../../src/RadioManager.Cloud/RadioManager.Cloud.csproj" /></ItemGroup>
   <ItemGroup><ProjectReference Include="../../src/RadioManager.Worker/RadioManager.Worker.csproj" /></ItemGroup>
   <ItemGroup><Compile Include="../RadioManager.Backend.IntegrationTests/TeamAccessStoreTests.cs" Link="TeamAccessStoreTests.cs" /></ItemGroup>
+  <ItemGroup><Compile Include="../RadioManager.Backend.IntegrationTests/PictureRetryTests.cs" Link="PictureRetryTests.cs" /></ItemGroup>
 </Project>

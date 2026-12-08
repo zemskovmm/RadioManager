@@ -121,6 +121,8 @@ try
     { await FidelityTests.Run(serviceString, root, Pass); return; }
     if (Environment.GetEnvironmentVariable("RADIOMANAGER_VOICE_ONLY") == "1")
     { await VoicePreparationTests.Run(serviceString, root, Pass); return; }
+    if (Environment.GetEnvironmentVariable("RADIOMANAGER_PROCESSING_ONLY") == "1")
+    { await ProcessingTests.Run(connectionString, root, Pass); return; }
     if (Environment.GetEnvironmentVariable("RADIOMANAGER_IMAGES_ONLY") == "1")
     { await ImagePreparationTests.Run(serviceString, root, Pass); return; }
     var service = new TopicService(serviceString, new ManagedAttachmentStore(root));

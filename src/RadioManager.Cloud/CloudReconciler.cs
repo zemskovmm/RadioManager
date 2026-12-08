@@ -56,8 +56,9 @@ public sealed class CloudReconciler(AzureWorkspace workspace, int batchSize = 10
             var topic = await tx.GetAsync<CloudTopicRecord>(CloudRecords.TopicKey(topicId), token);
             var location = await tx.GetAsync<CloudLocationRecord>(CloudRecords.LocationKey(topicId), token);
             var work = await tx.GetAsync<ProcessingDiagnostics>(CloudRecords.ProcessingKey(topicId), token);
-            // Stop AI is an editorial hold, not an invitation for reconciliation to enqueue it again.
-            var held = location?.Folder == SystemFolder.RawInput && work?.Stage == ProcessingStage.Cancelled;
+            // Stopped work and pictures retained for text are not invitations to enqueue another attempt.
+            var held = work?.Stage == ProcessingStage.AwaitingText ||
+                location?.Folder == SystemFolder.RawInput && work?.Stage == ProcessingStage.Cancelled;
             if (topic is null || topic.FinalContent.Length != 0 || held || location?.Folder is not (SystemFolder.RawInput or SystemFolder.AiProcessing))
             { if (signal is not null) tx.Delete(key); continue; }
             var due = tx.UtcNowLowerBound;
@@ -107,7 +108,10 @@ public sealed class CloudReconciler(AzureWorkspace workspace, int batchSize = 10
         var episodes = await snapshot.ListAsync<CloudEpisodeRecord>("episode:", ct);
         var locations = await snapshot.ListAsync<CloudLocationRecord>("location:", ct);
         var current = await CloudRecords.CurrentAsync(snapshot, ct);
-        return Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { Topics = topics, Episodes = episodes, Locations = locations, Current = current })));
+        // A completed predecessor workspace needs a sweep even without an editorial edit.
+        // Version the wake checkpoint, not the index generation: unchanged vectors stay valid.
+        return Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        { VectorProjection = "written-original-v1", Topics = topics, Episodes = episodes, Locations = locations, Current = current })));
     }
 
     public async Task<bool> ScheduleAsync(bool includeFuture, CancellationToken ct = default)

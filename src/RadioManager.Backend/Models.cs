@@ -13,7 +13,11 @@ public enum AttachmentKind { OriginalVoice, OriginalImage, Attachment }
 public sealed record TopicLocation(SystemFolder? Folder, Guid? EpisodeId, long? EpisodeOrder);
 public sealed record AttachmentInfo(Guid Id, string FileName, string MediaType, AttachmentKind Kind, long ByteLength, string Sha256);
 public sealed record Topic(Guid Id, string OriginalContent, string? Title, string FinalContent, string Source,
-    string? SourceUniqueId, long Revision, TopicLocation Location, IReadOnlyList<AttachmentInfo> Attachments);
+    string? SourceUniqueId, long Revision, TopicLocation Location, IReadOnlyList<AttachmentInfo> Attachments)
+{
+    // Read from the immutable intake receipt, not an editable field or part of the stored Topic record.
+    internal bool NoPhotoFilenameAppended { get; init; }
+}
 // Streams are caller-owned; file names are display metadata only, never paths.
 public sealed record IncomingAttachment(string FileName, string MediaType, AttachmentKind Kind, Stream Content);
 public sealed record CreateTopic(string OriginalContent, string? Title, string FinalContent, string Source,

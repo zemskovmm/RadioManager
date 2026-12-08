@@ -9,6 +9,8 @@ internal sealed record PreparationSource(string SourceId, string Text);
 // Provenance and invariant checks complement a separate evidence-bearing semantic review.
 internal static partial class SourceFidelity
 {
+    private const PreparationDiagnosticCode Mismatch = PreparationDiagnosticCode.EvidenceMismatch;
+    private const PreparationDiagnosticCode Malformed = PreparationDiagnosticCode.MalformedModelOutput;
     internal const int MaxSummaryProse = 1200;
     internal static string WithoutLinks(string text)
     {
@@ -18,21 +20,21 @@ internal static partial class SourceFidelity
     internal static string[] Tokens(string text) => Lexemes().Matches(text).Select(m => m.Value.ToLowerInvariant()).ToArray();
     internal static void Extraction(ExtractedNews news, IReadOnlyList<PreparationSource> sources)
     {
-        if (news.Evidence is null || news.Evidence.Length != news.Facts.Length || news.Evidence.Any(e => e is null)) Fail("evidence count");
+        if (news.Evidence is null || news.Evidence.Length != news.Facts.Length || news.Evidence.Any(e => e is null)) Fail(Mismatch, "evidence count");
         var coverage = sources.ToDictionary(s => s.SourceId, _ => new List<string>());
         for (var i = 0; i < news.Facts.Length; i++)
         {
             var e = news.Evidence![i];
             var source = sources.SingleOrDefault(s => s.SourceId == e.SourceId);
             if (source is null || string.IsNullOrWhiteSpace(e.Quote) || !CompletePassage(source.Text, e.Quote)
-                || e.Quote != news.Facts[i] || Tokens(e.Quote).Length == 0) Fail("source evidence, passage boundary, or fact correspondence");
+                || e.Quote != news.Facts[i] || Tokens(e.Quote).Length == 0) Fail(Mismatch, "source evidence, passage boundary, or fact correspondence");
             coverage[e.SourceId].Add(e.Quote);
         }
         // No loss of key facts, attribution or uncertainty through extraction. Evidence is ordered per body.
         foreach (var source in sources)
-            if (Prose(source.Text) != Prose(string.Join(" ", coverage[source.SourceId]))) Fail("ordered source coverage");
-        if (!news.Facts.Contains(news.Meaning, StringComparer.Ordinal)) Fail("meaning does not equal a fact");
-        if (news.Uncertainties.Any(u => !news.Facts.Contains(u, StringComparer.Ordinal))) Fail("uncertainty does not equal a fact");
+            if (Prose(source.Text) != Prose(string.Join(" ", coverage[source.SourceId]))) Fail(Mismatch, "ordered source coverage");
+        if (!news.Facts.Contains(news.Meaning, StringComparer.Ordinal)) Fail(Mismatch, "meaning does not equal a fact");
+        if (news.Uncertainties.Any(u => !news.Facts.Contains(u, StringComparer.Ordinal))) Fail(Mismatch, "uncertainty does not equal a fact");
     }
     private static bool CompletePassage(string body, string quote)
     {
@@ -62,36 +64,49 @@ internal static partial class SourceFidelity
         var sentences = endings.Count + (prose[trailingStart..].Any(char.IsLetterOrDigit) ? 1 : 0);
         if (prose.Length is 0 or > MaxSummaryProse || prose.IndexOfAny(['[', ']', '<', '>']) >= 0
             || Regex.IsMatch(prose, @"^\s*(?:#|[-*]\s|\d+[.)]\s)", RegexOptions.Multiline)
-            || sentences > 2) Fail("bounded two-sentence summary");
+            || sentences > 2) Fail(Malformed, "bounded two-sentence summary");
     }
     internal static void Article(ExtractedNews news, string markdown, bool summary = false)
     {
         Guard(string.Join(" ", news.Facts), WithoutLinks(markdown), headline: false, summary);
-        if (WebSourceService.ExtractLinks(markdown).Any(l => !news.References.Contains(l, StringComparer.Ordinal))) Fail();
+        if (WebSourceService.ExtractLinks(markdown).Any(l => !news.References.Contains(l, StringComparer.Ordinal))) Fail(Mismatch);
     }
-    internal static void Review(FidelityReview review, IReadOnlyList<PreparationSource> sources, string article, string? title, bool summary = false)
+    internal static void Review(FidelityReview review, IReadOnlyList<PreparationSource> sources, string article, string? title,
+        bool summary = false, Action<FidelityPassage>? verifiedTitle = null)
     {
-        if (review.Article is null || review.Headline is null || review.Article.Length is 0 or > 100
-            || review.Headline.Length != (title is null ? 0 : 1)) Fail();
         var coverage = sources.ToDictionary(s => s.SourceId, _ => new List<string>());
-        foreach (var passage in review.Article!) Validate(passage, "Equivalent", false);
+        // Check the two candidates independently. Only the exact title with a complete,
+        // affirmative review can survive a later article rejection. The whole envelope
+        // must still parse, and a rejected review is never cached as an approval.
+        if (review.Headline is null || review.Headline.Length != (title is null ? 0 : 1)) Fail(Malformed);
+        if (title is not null)
+        {
+            var passage = review.Headline[0];
+            if (passage is null || string.IsNullOrWhiteSpace(passage.Text)) Fail(Malformed);
+            if (passage.Text != title) Fail(Mismatch);
+            Validate(passage, "Supported", true);
+            verifiedTitle?.Invoke(passage);
+        }
+        if (review.Article is null || review.Article.Length is 0 or > 100) Fail(Malformed);
+        foreach (var passage in review.Article) Validate(passage, "Equivalent", false);
         // Evidence must account for every acquired source, not merely support one convenient sentence.
         if (!summary) foreach (var source in sources)
-            if (Prose(source.Text) != Prose(string.Join(" ", coverage[source.SourceId]))) Fail();
-        if (Prose(summary ? SummaryProse(article, allowCitationLinks: true) : WithoutLinks(article)) != Prose(string.Join(" ", review.Article.Select(p => p.Text)))) Fail();
-        foreach (var passage in review.Headline!) Validate(passage, "Supported", true);
-        if (title is not null && review.Headline[0].Text != title) Fail();
+            if (Prose(source.Text) != Prose(string.Join(" ", coverage[source.SourceId]))) Fail(Mismatch);
+        if (Prose(summary ? SummaryProse(article, allowCitationLinks: true) : WithoutLinks(article)) != Prose(string.Join(" ", review.Article.Select(p => p.Text)))) Fail(Mismatch);
 
         void Validate(FidelityPassage passage, string relation, bool headline)
         {
             if (passage is null || string.IsNullOrWhiteSpace(passage.Text) || passage.Text.Length > 32000
-                || passage.Relation != relation || string.IsNullOrWhiteSpace(passage.Reason) || passage.Reason.Length is < 20 or > 4000
-                || passage.Evidence is null || passage.Evidence.Length is 0 or > 100) Fail();
-            foreach (var evidence in passage.Evidence!)
+                || string.IsNullOrWhiteSpace(passage.Reason) || passage.Reason.Length is < 20 or > 4000
+                || (passage.Relation != relation && passage.Relation is not ("Unsupported" or "Uncertain"))) Fail(Malformed);
+            if (passage.Relation != relation) Fail(headline ? PreparationDiagnosticCode.UnsupportedTitle : PreparationDiagnosticCode.UnsupportedArticle);
+            if (passage.Evidence is null || passage.Evidence.Length is 0 or > 100) Fail(Mismatch);
+            var claims = headline ? HeadlineClaims.Create(sources) : [];
+            foreach (var evidence in passage.Evidence)
             {
-                if (evidence is null) Fail();
-                var source = sources.SingleOrDefault(s => s.SourceId == evidence!.SourceId);
-                if (source is null || string.IsNullOrWhiteSpace(evidence!.Quote) || !(headline ? HeadlineClaims.Create(sources).Any(c => c.SourceId == evidence.SourceId && c.Text == evidence.Quote) : CompletePassage(source.Text, evidence.Quote))) Fail();
+                if (evidence is null) Fail(Mismatch);
+                var source = sources.SingleOrDefault(s => s.SourceId == evidence.SourceId);
+                if (source is null || string.IsNullOrWhiteSpace(evidence.Quote) || !(headline ? claims.Any(c => c.SourceId == evidence.SourceId && c.Text == evidence.Quote) : CompletePassage(source.Text, evidence.Quote))) Fail(Mismatch);
                 if (!headline) coverage[evidence.SourceId].Add(evidence.Quote);
             }
             Guard(string.Join(" ", passage.Evidence.Select(e => e.Quote)), passage.Text, headline, summary);
@@ -103,9 +118,10 @@ internal static partial class SourceFidelity
     private static void Guard(string source, string result, bool headline, bool summary = false)
     {
         var from = Tokens(source); var to = Tokens(result);
+        var unsupported = headline ? PreparationDiagnosticCode.UnsupportedTitle : PreparationDiagnosticCode.UnsupportedArticle;
         var numbers = from.Where(t => t.Any(char.IsDigit) || (headline && t == "%")).ToArray();
         var changed = to.Where(t => t.Any(char.IsDigit) || (headline && t == "%")).ToArray();
-        if (headline || summary ? changed.Any(t => changed.Count(x => x == t) > numbers.Count(x => x == t)) : !numbers.SequenceEqual(changed)) Fail();
+        if (headline || summary ? changed.Any(t => changed.Count(x => x == t) > numbers.Count(x => x == t)) : !numbers.SequenceEqual(changed)) Fail(unsupported);
         if (headline)
         {
             // If a number is retained its stated scale cannot silently change or disappear.
@@ -115,7 +131,7 @@ internal static partial class SourceFidelity
                 {
                     var positions = Enumerable.Range(0, from.Length).Where(n => from[n] == to[i]);
                     string Scale(string[] tokens, int index) => index + 1 < tokens.Length && scales.Contains(tokens[index + 1]) ? tokens[index + 1] : "";
-                    if (!positions.Any(n => Scale(from, n) == Scale(to, i))) Fail("headline numeric scale");
+                    if (!positions.Any(n => Scale(from, n) == Scale(to, i))) Fail(unsupported, "headline numeric scale");
                 }
             // Currency symbols express units, not a national currency. Keep explicit
             // national/code specificity and currency family changes mechanically bounded.
@@ -126,7 +142,7 @@ internal static partial class SourceFidelity
             };
             var currencyWords = new[] { "dollar", "euro", "pound", "yen", "sterling", "usd", "eur", "gbp", "cad", "aud", "nzd", "us", "american", "canadian", "australian", "british" };
             var sourceCurrency = from.Select(Currency).ToArray();
-            if (to.Select(Currency).Where(currencyWords.Contains).Any(t => !sourceCurrency.Contains(t))) Fail("headline currency specificity");
+            if (to.Select(Currency).Where(currencyWords.Contains).Any(t => !sourceCurrency.Contains(t))) Fail(unsupported, "headline currency specificity");
             // Attribution, uncertain modality and other qualifications apply to claims,
             // not every word in a supporting paragraph. The mandatory independent
             // candidate-dependent review decides their semantic preservation.
@@ -144,7 +160,7 @@ internal static partial class SourceFidelity
         var units = new HashSet<string> { "thousand", "million", "billion", "trillion", "%", "km", "m", "kg", "g", "mile", "hour", "minute", "second", "litre" };
         string[] Measures(string[] tokens) => Enumerable.Range(0, tokens.Length).Where(i => tokens[i].Any(char.IsDigit))
             .Select(i => tokens[i] + ":" + string.Join(":", tokens.Skip(i + 1).Select(Unit).TakeWhile(units.Contains))).ToArray();
-        if (summary ? Measures(to).Except(Measures(from)).Any() : !Measures(from).SequenceEqual(Measures(to))) Fail("article quantity scale or unit");
+        if (summary ? Measures(to).Except(Measures(from)).Any() : !Measures(from).SequenceEqual(Measures(to))) Fail(unsupported, "article quantity scale or unit");
         string ArticleCurrency(string token) => token switch {
             "$" or "dollar" or "dollars" => "dollar", "€" or "euro" or "euros" => "euro",
             "£" or "pound" or "pounds" => "pound", _ => token };
@@ -156,10 +172,10 @@ internal static partial class SourceFidelity
             ? tokens.Where(t => specificity.Contains(t)).ToArray() : [];
         if (summary ? CurrencyUnits(to).Except(CurrencyUnits(from)).Any() || Specificity(to).Except(Specificity(from)).Any()
             : !CurrencyUnits(from).SequenceEqual(CurrencyUnits(to)) || !Specificity(from).SequenceEqual(Specificity(to)))
-            Fail("article currency specificity");
+            Fail(unsupported, "article currency specificity");
     }
     [System.Diagnostics.CodeAnalysis.DoesNotReturn]
-    private static void Fail(string reason = "fidelity") => throw new InvalidPreparationException(reason);
+    private static void Fail(PreparationDiagnosticCode code, string reason = "fidelity") => throw new InvalidPreparationException(code, reason);
     [GeneratedRegex(@"[\p{L}\p{M}]+(?:['’][\p{L}\p{M}]+)*['’]?|\d+(?:[.,]\d+)*|[^\p{L}\p{M}\d\s.,]", RegexOptions.CultureInvariant)]
     private static partial Regex Lexemes();
 }

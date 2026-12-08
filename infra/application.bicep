@@ -80,13 +80,6 @@ param embeddingAuthentication string = 'AzureApiKey'
 param embeddingDocumentPrefix string = ''
 param embeddingQueryPrefix string = ''
 
-param imageEnabled bool = false
-@secure()
-param imageEndpoint string = ''
-@secure()
-param imageKey string = ''
-@secure()
-param imageDeployment string = ''
 param voiceEnabled bool = false
 @secure()
 param voiceEndpoint string = ''
@@ -98,9 +91,6 @@ param researchEnabled bool = true
 
 @description('Normally empty: use the platform HTTPS origin. An override does not configure DNS, certificates or a custom domain; bind that host separately before use. No path, query, credentials or trailing slash.')
 param hostPublicOrigin string = ''
-
-@description('Optional single IPv4 address of an independently verified additional managed HTTPS ingress peer. Web only; empty grants no additional trust.')
-param acaIngressPeer string = ''
 
 @description('UTC reconciliation schedule. Every five minutes initially; the application must reconcile bounded work and exit.')
 param reconcileCron string = '*/5 * * * *'
@@ -191,30 +181,21 @@ var embeddingEnvironment = embeddingEnabled ? [
   { name: 'RADIOMANAGER_EMBEDDING_DOCUMENT_PREFIX', value: embeddingDocumentPrefix }
   { name: 'RADIOMANAGER_EMBEDDING_QUERY_PREFIX', value: embeddingQueryPrefix }
 ] : []
-var mediaSecrets = concat(imageEnabled ? [
-  { name: 'image-endpoint', value: imageEndpoint }
-  { name: 'image-key', value: imageKey }
-  { name: 'image-deployment', value: imageDeployment }
-] : [], voiceEnabled ? [
+var voiceSecrets = voiceEnabled ? [
   { name: 'voice-endpoint', value: voiceEndpoint }
   { name: 'voice-key', value: voiceKey }
   { name: 'voice-model', value: voiceModel }
-] : [])
-var mediaEnvironment = concat(imageEnabled ? [
-  { name: 'RADIOMANAGER_IMAGE_ENABLED', value: 'true' }
-  { name: 'RADIOMANAGER_IMAGE_ENDPOINT', secretRef: 'image-endpoint' }
-  { name: 'RADIOMANAGER_IMAGE_KEY', secretRef: 'image-key' }
-  { name: 'RADIOMANAGER_IMAGE_DEPLOYMENT', secretRef: 'image-deployment' }
-] : [], voiceEnabled ? [
+] : []
+var voiceEnvironment = voiceEnabled ? [
   { name: 'RADIOMANAGER_VOICE_ENABLED', value: 'true' }
   { name: 'RADIOMANAGER_VOICE_ENDPOINT', secretRef: 'voice-endpoint' }
   { name: 'RADIOMANAGER_VOICE_KEY', secretRef: 'voice-key' }
   { name: 'RADIOMANAGER_VOICE_MODEL', secretRef: 'voice-model' }
   { name: 'RADIOMANAGER_VOICE_FFMPEG', value: '/usr/bin/ffmpeg' }
-] : [])
+] : []
 var googleEmailSecrets = [for (email, i) in approvedEmails.values: { name: 'google-email-${i}', value: email }]
 var googleEmailEnvironment = [for (_, i) in approvedEmails.values: { name: 'Google__ApprovedEmails__${i}', secretRef: 'google-email-${i}' }]
-var workerEnvironment = concat(storageEnvironment, modelEnvironment, embeddingEnvironment, mediaEnvironment, [
+var workerEnvironment = concat(storageEnvironment, modelEnvironment, embeddingEnvironment, voiceEnvironment, [
   { name: 'AZURE_CLIENT_ID', value: workerIdentity.properties.clientId }
   { name: 'RadioManager__PublicOrigin', value: publicOrigin }
   { name: 'RADIOMANAGER_TELEGRAM_TOKEN', secretRef: 'telegram-token' }
@@ -230,7 +211,7 @@ var workerSecrets = concat([
   { name: 'telegram-token', value: telegramToken }
   { name: 'telegram-username', value: telegramUsername }
   { name: 'telegram-users', value: telegramUsers }
-], modelSecrets, embeddingSecrets, mediaSecrets)
+], modelSecrets, embeddingSecrets, voiceSecrets)
 
 resource web 'Microsoft.App/containerApps@2025-07-01' = {
   name: webName
@@ -277,7 +258,6 @@ resource web 'Microsoft.App/containerApps@2025-07-01' = {
             { name: 'AZURE_CLIENT_ID', value: webIdentity.properties.clientId }
             { name: 'ASPNETCORE_ENVIRONMENT', value: 'Production' }
             { name: 'ASPNETCORE_HTTP_PORTS', value: '8080' }
-            { name: 'RadioManager__AcaIngressPeer', value: acaIngressPeer }
             { name: 'RadioManager__PublicOrigin', value: publicOrigin }
             { name: 'RADIOMANAGER_KEYS_CONTAINER', value: 'keys' }
             { name: 'Google__ClientId', secretRef: 'google-client-id' }

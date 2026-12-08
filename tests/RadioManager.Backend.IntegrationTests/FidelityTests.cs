@@ -108,6 +108,52 @@ static class FidelityTests
         }
         pass("grounded MySQL short headline from longer certain statement without whole-fact token equality");
 
+        foreach (var verdict in new[] { "supported", "unsupported", "other-title", "invalid-evidence", "malformed", "editorial-malformed" })
+        {
+            var item = (await topics.CreateAsync(new(longSource, null, "", "fidelity-split"))).Topic;
+            var attempt = (await processing.TryClaimAsync(item.Id, TimeSpan.FromSeconds(30)))!;
+            using var handler = new ControlledModel { Override = (step, data) => {
+                if (step == "Headline") return JsonSerializer.Serialize(ControlledModel.Headline(data, shortTitle));
+                if (verdict == "editorial-malformed" && step == "Editorial") return "{}";
+                if (step != "Fidelity") return null;
+                if (verdict == "malformed") return "{}";
+                using var doc = JsonDocument.Parse(data);
+                var review = ControlledModel.Verification(doc.RootElement);
+                return JsonSerializer.Serialize(review with {
+                    Article = [review.Article[0] with { Relation = "Unsupported", Reason = "The controlled reviewer has rejected the aggregate summary." }],
+                    Headline = [verdict switch {
+                        "unsupported" => review.Headline[0] with { Relation = "Unsupported" },
+                        "other-title" => review.Headline[0] with { Text = "Council rejects library plan" },
+                        "invalid-evidence" => review.Headline[0] with { Evidence = [new("made-up", longSource)] },
+                        _ => review.Headline[0]
+                    }]
+                });
+            } };
+            using var http = new HttpClient(handler);
+            var outcome = await PreparationTests.Service(cs, root, http).PrepareAsync(attempt);
+            var saved = (await topics.GetAsync(item.Id))!;
+            Check(outcome.Error is null && saved.Location.Folder == SystemFolder.Inbox && saved.OriginalContent == longSource
+                && saved.Title == (verdict == "supported" ? shortTitle : longSource)
+                && saved.FinalContent.StartsWith("Unconfirmed submitted note:") && handler.Calls.GetValueOrDefault("Fidelity") == (verdict == "editorial-malformed" ? 0 : 1),
+                "aggregate rejection retains only an independently supported exact title: " + verdict);
+            var diagnostics = await processing.GetLatestPreparationDiagnosticsAsync(item.Id);
+            Check(diagnostics.Single(d => d.Step == PreparationStep.Headline).Code == PreparationDiagnosticCode.Validated
+                && diagnostics.Single(d => d.Step == (verdict == "editorial-malformed" ? PreparationStep.Editorial : PreparationStep.Fidelity)).Code == (verdict switch {
+                    "supported" => PreparationDiagnosticCode.UnsupportedArticle,
+                    "unsupported" => PreparationDiagnosticCode.UnsupportedTitle,
+                    "malformed" or "editorial-malformed" => PreparationDiagnosticCode.MalformedModelOutput,
+                    _ => PreparationDiagnosticCode.EvidenceMismatch
+                }) && diagnostics.Single(d => d.Step == PreparationStep.TitleRecovery).Code == (verdict == "supported"
+                    ? PreparationDiagnosticCode.RecoveredReviewedTitle : PreparationDiagnosticCode.RecoveredSourceClaim), "closed fidelity and recovery reasons: " + verdict);
+            Check(!diagnostics.Any(d => d.Description.Contains("controlled reviewer", StringComparison.OrdinalIgnoreCase)),
+                "display descriptions never include the reviewer reason");
+            await using var connection = new MySqlConnection(cs); await connection.OpenAsync();
+            await using var tx = await connection.BeginTransactionAsync();
+            var titleDecision = await ReportHeadline.ReadAsync(connection, tx, saved.Id, default);
+            Check(titleDecision is { IncludeTitle: false } && titleDecision.Matches(saved), "the private title stays excluded from listener copy: " + verdict);
+        }
+        pass("aggregate summary rejection preserves an independently supported title only with exact candidate and source evidence");
+
         foreach (var corruption in new[] { "unsupported", "uncertain", "quote", "source", "coverage", "output", "bare" })
             await Reject("Fidelity", (_, data) =>
             {
@@ -235,7 +281,17 @@ static class FidelityTests
                 command.Parameters["@stage"].Value = "Fidelity";
                 Check(Convert.ToInt32(await command.ExecuteScalarAsync()) == 0, "rejected candidate has no reusable fidelity approval");
             }
-            Check((await processing.GetPreparationDiagnosticsAsync(attempt)).Any(d => d.Code == PreparationDiagnosticCode.InvalidResult), "closed invalid-result diagnostic");
+            var diagnostics = await processing.GetPreparationDiagnosticsAsync(attempt);
+            var diagnostic = diagnostics.Single(d => d.Step == Enum.Parse<PreparationStep>(badStep)
+                ? badStep != "Editorial" || d.Code != PreparationDiagnosticCode.Validated
+                : badStep == "Editorial" && d.Step == PreparationStep.Fidelity);
+            Check(diagnostic.Code == (badStep switch {
+                "Extraction" => label == "observed omitted-estimate payload" ? PreparationDiagnosticCode.MalformedModelOutput : PreparationDiagnosticCode.EvidenceMismatch,
+                "Fidelity" => label.EndsWith(" unsupported", StringComparison.Ordinal) || label.EndsWith(" uncertain", StringComparison.Ordinal)
+                    ? PreparationDiagnosticCode.UnsupportedArticle : label.EndsWith(" bare", StringComparison.Ordinal)
+                    ? PreparationDiagnosticCode.MalformedModelOutput : PreparationDiagnosticCode.EvidenceMismatch,
+                _ => PreparationDiagnosticCode.UnsupportedArticle
+            }), "closed failure diagnostic: " + label);
         }
     }
     static void Check(bool condition, string label) { if (!condition) throw new Exception("Fidelity assertion failed: " + label); }

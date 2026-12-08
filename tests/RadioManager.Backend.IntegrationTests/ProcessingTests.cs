@@ -13,7 +13,57 @@ static class ProcessingTests
         var episodes = new EpisodeService(cs);
         await using var sql = new MySqlConnection(cs); await sql.OpenAsync();
         var lease = TimeSpan.FromSeconds(30);
+        await PictureRetryTests.Run(topics, composition, processing, (ok, message) => { Check(ok, message); pass(message); });
         await DuplicateLinkTests.RunAsync(cs, topics, pass);
+        var pictureBytes = Encoding.UTF8.GetBytes("exact retained picture bytes");
+        const string pictureSource = "telegram:-1042:99";
+        var picture = (await topics.CreateAsync(new("Attachment: story.png", "Presenter title", "", "Photo sender", pictureSource,
+            [new("story.png", "image/png", AttachmentKind.OriginalImage, new MemoryStream(pictureBytes))]))).Topic;
+        await using var intakePicture = new MySqlCommand("""
+            INSERT INTO TelegramOrigins VALUES (@source,42,-1042,99,9,'test');
+            INSERT INTO TelegramSubmissionReceipts (BotId,ChatId,MessageId,TopicId) VALUES (42,-1042,99,@id)
+            """, sql);
+        intakePicture.Parameters.AddWithValue("source", pictureSource);
+        intakePicture.Parameters.AddWithValue("id", picture.Id.ToString());
+        await intakePicture.ExecuteNonQueryAsync();
+        var pictureAttempt = (await processing.TryClaimAsync(picture.Id, lease))!;
+        var heldPicture = await processing.RetainPictureAsync(pictureAttempt);
+        var pictureReader = new ProcessingService(cs);
+        var pictureWork = await pictureReader.GetDiagnosticsAsync(picture.Id);
+        Check(heldPicture.Location.Folder == SystemFolder.RawInput && heldPicture.Id == picture.Id && heldPicture.Revision == picture.Revision + 2 &&
+            heldPicture.Title == picture.Title && heldPicture.FinalContent == "" && heldPicture.OriginalContent == picture.OriginalContent &&
+            heldPicture.Source == picture.Source && heldPicture.SourceUniqueId == picture.SourceUniqueId && heldPicture.Attachments.SequenceEqual(picture.Attachments),
+            "picture retention returns the same unprepared Topic, with its saved fields and original metadata");
+        Check(pictureWork is { Stage: ProcessingStage.AwaitingText, AttemptId: null, AttemptNumber: 1, LeaseUntilUtc: null, RetryAtUtc: null, FailureCount: 0, Error: null },
+            "picture retention ends ownership without completing or failing the attempt");
+        await using var pictureReceipt = new MySqlCommand("""
+            SELECT COUNT(*) FROM TelegramSubmissionReceipts WHERE TopicId=@id AND ReadyAttemptId IS NULL
+                AND NOT EXISTS (SELECT 1 FROM ProcessingCompletions WHERE TopicId=@id)
+            """, sql);
+        pictureReceipt.Parameters.AddWithValue("id", picture.Id.ToString());
+        Check(Convert.ToInt32(await pictureReceipt.ExecuteScalarAsync()) == 1, "picture retention leaves the accepted receipt without ready and creates no completion");
+        await Throws<ProcessingOwnershipException>(() => pictureReader.RetainPictureAsync(pictureAttempt));
+        await Fenced(pictureAttempt);
+        var pictureEdit = await topics.SaveAsync(picture.Id, new(heldPicture.Revision, "A written lead added by the presenter.", heldPicture.Title, heldPicture.FinalContent));
+        Check(pictureEdit.Location.Folder == SystemFolder.RawInput && !(await pictureReader.DiscoverEligibleAsync(100)).Contains(picture.Id) &&
+            await pictureReader.TryClaimAsync(picture.Id, lease) is null && await pictureReader.GetDiagnosticsAsync(picture.Id) == pictureWork,
+            "saving text is editorial-only; a reopened picture hold stays quiet until explicitly regenerated");
+        var pictureQueued = await pictureReader.RegenerateAsync(picture.Id, pictureEdit.Revision);
+        Check(pictureQueued.Location.Folder == SystemFolder.AiProcessing && (await pictureReader.DiscoverEligibleAsync(100)).Contains(picture.Id),
+            "ordinary explicit regeneration clears the picture hold");
+        var pictureSuccessor = (await pictureReader.TryClaimAsync(picture.Id, lease))!;
+        await Throws<ProcessingOwnershipException>(() => pictureReader.RetainPictureAsync(pictureAttempt));
+        var preparedPicture = await pictureReader.PublishAsync(pictureSuccessor, new("A written story.", null, PreparationDisposition.Inbox));
+        using (var stream = await topics.OpenAttachmentAsync(preparedPicture.Id, preparedPicture.Attachments.Single().Id))
+        using (var copy = new MemoryStream())
+        {
+            await stream.CopyToAsync(copy);
+            Check(preparedPicture.Location.Folder == SystemFolder.Inbox && preparedPicture.Id == picture.Id && preparedPicture.Title == picture.Title &&
+                preparedPicture.OriginalContent == pictureEdit.OriginalContent && copy.ToArray().SequenceEqual(pictureBytes),
+                "the fresh owner prepares the same Topic and preserves the exact original picture bytes");
+        }
+        pass("picture retention is durable and quiet in MySQL; save and explicit regeneration continue the same Topic");
+
         var unresolved = await New("A repeat without a surviving original");
         var unresolvedAttempt = (await processing.TryClaimAsync(unresolved.Id, lease))!;
         var unresolvedResult = await processing.PublishAsync(unresolvedAttempt, new("Saved copy", null, PreparationDisposition.Duplicates,
@@ -35,7 +85,8 @@ static class ProcessingTests
             intake.Parameters.AddWithValue("id", untitled.Id.ToString());
             await intake.ExecuteNonQueryAsync();
             var attempt = (await processing.TryClaimAsync(untitled.Id, lease))!;
-            var held = await processing.PublishAsync(attempt, new("Retained body.", disposition == PreparationDisposition.Inbox ? null : "\t\u00a0", disposition));
+            var held = await processing.PublishAsync(attempt, new("Retained body.", disposition == PreparationDisposition.Inbox ? null : "\t\u00a0", disposition,
+                DuplicateTargetIds: [unresolved.Id, Guid.NewGuid(), untitled.Id]));
             Check(held.Location.Folder == SystemFolder.AiProcessing, "title gate takes precedence over " + disposition);
             Check(held.Id == untitled.Id && string.IsNullOrWhiteSpace(held.Title) && held.FinalContent == "Retained body." &&
                 held.OriginalContent == untitled.OriginalContent && held.Attachments.SequenceEqual(untitled.Attachments) &&
@@ -55,8 +106,60 @@ static class ProcessingTests
             await using var receipt = new MySqlCommand("SELECT ReadyAttemptId FROM TelegramSubmissionReceipts WHERE TopicId=@id", sql);
             receipt.Parameters.AddWithValue("id", held.Id.ToString());
             Check(await receipt.ExecuteScalarAsync() is DBNull, "title hold does not bind the existing Telegram receipt to a ready attempt");
+            await using var filing = new MySqlCommand("SELECT COUNT(*) FROM PreparationStages WHERE TopicId=@id AND AttemptId=@attempt AND Stage='TitleRecovery'", sql);
+            filing.Parameters.AddWithValue("id", held.Id.ToString());
+            filing.Parameters.AddWithValue("attempt", attempt.AttemptId.ToString());
+            Check(Convert.ToInt32(await filing.ExecuteScalarAsync()) == 1, "a reopened hold retains its filing decision from the exact preparation attempt");
+            await Throws<EditorialConflictException>(() => reopened.ResolveTitleAsync(held.Id, held.Revision - 1, "Stale title"));
+            await Throws<ArgumentException>(() => reopened.ResolveTitleAsync(held.Id, held.Revision, " \t\u00a0"));
+            await Throws<ArgumentException>(() => reopened.ResolveTitleAsync(held.Id, held.Revision, new string('x', 501)));
+            var resolved = await reopened.ResolveTitleAsync(held.Id, held.Revision, "Presenter's headline");
+            await Throws<EditorialConflictException>(() => processing.ResolveTitleAsync(held.Id, held.Revision, "Late replacement"));
+            var saved = (await topics.GetAsync(held.Id))!;
+            Check(saved.Revision == held.Revision + 1 && saved.Revision == resolved.Revision && saved.Location.Folder.ToString() == disposition.ToString() &&
+                saved.Title == "Presenter's headline" && saved.OriginalContent == held.OriginalContent && saved.FinalContent == held.FinalContent && saved.Attachments.SequenceEqual(held.Attachments),
+                "supplying a title preserves the held material and recorded filing: " + disposition);
+            var targets = (await composition.GetDuplicateTargetsAsync(held.Id)).Select(t => t.Id);
+            Check(targets.SequenceEqual(disposition == PreparationDisposition.Inbox ? [] : new[] { unresolved.Id }), "retained filing keeps only the surviving target");
+            var ready = await receipt.ExecuteScalarAsync();
+            Check(Convert.ToInt32(await completed.ExecuteScalarAsync()) == 1 && (disposition == PreparationDisposition.Duplicates ? ready is DBNull : Guid.Parse(ready!.ToString()!) == attempt.AttemptId),
+                "exactly one completion; only Inbox/Review can bind ready");
         }
         pass("processing title gate holds all dispositions with retained copy, no ready completion, and stale writers fenced");
+        pass("supplying a held title files once with the existing comparison and the normal Telegram ready rules");
+
+        var legacyTopic = await New();
+        var oldAttempt = (await processing.TryClaimAsync(legacyTopic.Id, lease))!;
+        var activeRevision = (await topics.GetAsync(legacyTopic.Id))!.Revision;
+        await Throws<EditorialConflictException>(() => processing.ResolveTitleAsync(legacyTopic.Id, activeRevision, "Cannot finish active work"));
+        var firstHold = await processing.PublishAsync(oldAttempt, new("First body.", null, PreparationDisposition.Inbox));
+        await processing.RegenerateTextAndTitleAsync(legacyTopic.Id, firstHold.Revision);
+        var next = (await processing.TryClaimAsync(legacyTopic.Id, lease))!;
+        var privateBody = "Unconfirmed submitted note: “A private submission.”. Supporting details could not be verified.";
+        var nextHold = await processing.PublishAsync(next, new(privateBody, null, PreparationDisposition.Inbox));
+        await Throws<EditorialConflictException>(() => processing.ResolveTitleAsync(legacyTopic.Id, firstHold.Revision, "Wrong attempt"));
+        // A predecessor released its attempt without the new filing envelope. Do not trust an unrelated stage or assume new news.
+        await using (var remove = new MySqlCommand("DELETE FROM PreparationStages WHERE TopicId=@id AND Stage='TitleRecovery'", sql))
+        { remove.Parameters.AddWithValue("id", legacyTopic.Id.ToString()); Check(await remove.ExecuteNonQueryAsync() == 1, "install legacy hold shape"); }
+        var winners = await Task.WhenAll(Enumerable.Range(0, 2).Select(i => Win(() => new ProcessingService(cs).ResolveTitleAsync(legacyTopic.Id, nextHold.Revision, "Internal title " + i))));
+        var oldSaved = (await topics.GetAsync(legacyTopic.Id))!;
+        await using (var tx = await sql.BeginTransactionAsync())
+            Check(winners.Count(w => w) == 1 && oldSaved.Location.Folder == SystemFolder.Review && oldSaved.FinalContent == privateBody &&
+                await ReportHeadline.ReadAsync(sql, tx, legacyTopic.Id, default) is { IncludeTitle: false } provenance && provenance.Matches(oldSaved),
+                "only one presenter completes the earlier hold; ambiguous history goes to Review and a submission title stays private");
+        pass("legacy hold recovery, private headline provenance, active/stale rejection and competing presenters");
+
+        var ambiguous = await New();
+        var ambiguousOwner = (await processing.TryClaimAsync(ambiguous.Id, lease))!;
+        var ambiguousHold = await processing.PublishAsync(ambiguousOwner, new("Saved copy.", null, PreparationDisposition.Inbox));
+        await using (var damage = new MySqlCommand("UPDATE PreparationStages SET ResultJson=@json WHERE TopicId=@id AND Stage='TitleRecovery'", sql))
+        {
+            damage.Parameters.AddWithValue("id", ambiguous.Id.ToString());
+            damage.Parameters.AddWithValue("json", """{"Disposition":1,"Disposition":0,"TargetIds":[]}""");
+            Check(await damage.ExecuteNonQueryAsync() == 1, "install conflicting filing evidence");
+        }
+        Check((await processing.ResolveTitleAsync(ambiguous.Id, ambiguousHold.Revision, "Presenter title")).Location.Folder == SystemFolder.Review,
+            "contradictory filing instructions cannot authorize Inbox even at the right revision");
 
         var preserved = (await topics.CreateAsync(new("exact original\nhttps://example.org/news", "Human title", "", "sender/channel", "processing:original",
             [new("voice.ogg", "audio/ogg", AttachmentKind.OriginalVoice, new MemoryStream(Encoding.UTF8.GetBytes("exact voice")))]))).Topic;

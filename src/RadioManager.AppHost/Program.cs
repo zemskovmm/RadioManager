@@ -17,10 +17,6 @@ try
     var workerEnabled = Enabled("WORKER_ENABLED");
     var telegramEnabled = Enabled("TELEGRAM_ENABLED");
     var vectorEnabled = Enabled("VECTOR_ENABLED");
-    var imageEnabled = workerEnabled && Enabled("IMAGE_ENABLED");
-    var imageEndpoint = imageEnabled ? Need("IMAGE_ENDPOINT") : null;
-    var imageKey = imageEnabled ? Need("IMAGE_KEY") : null;
-    var imageDeployment = imageEnabled ? Need("IMAGE_DEPLOYMENT") : null;
     var voiceEnabled = workerEnabled && Enabled("VOICE_ENABLED");
     var voiceSettings = new[] { "ENDPOINT", "KEY", "MODEL", "FFMPEG" }.ToDictionary(key => key, key => voiceEnabled ? Need("VOICE_" + key) : null);
     // Capture optional settings before removing private inputs from inherited environment.
@@ -83,9 +79,6 @@ try
             worker.WithEnvironment("RADIOMANAGER_VOICE_ENABLED", "true");
             foreach (var setting in voiceSettings) worker.WithEnvironment("RADIOMANAGER_VOICE_" + setting.Key, setting.Value!);
         }
-        if (imageEnabled) worker.WithEnvironment("RADIOMANAGER_IMAGE_ENABLED", "true")
-            .WithEnvironment("RADIOMANAGER_IMAGE_ENDPOINT", imageEndpoint!).WithEnvironment("RADIOMANAGER_IMAGE_KEY", imageKey!)
-            .WithEnvironment("RADIOMANAGER_IMAGE_DEPLOYMENT", imageDeployment!);
         foreach (var setting in vectorSettings.Where(pair => !string.IsNullOrEmpty(pair.Value)))
             worker.WithEnvironment("RADIOMANAGER_VECTOR_" + setting.Key, setting.Value!);
         foreach (var setting in workerSettings.Where(pair => !string.IsNullOrEmpty(pair.Value)))

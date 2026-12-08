@@ -116,10 +116,14 @@ public static class CloudTelegramTests
 
         await Accept(12, 12, photo: photo);
         await Accept(14, 14, "/add_news@radio_test Group lead", Group, "supergroup");
-        await Accept(15, 15, chat: Group, kind: "group", photo: photo, caption: "📻 @radio_test local lead", captionEntities: Mention(3, 11));
+        await Accept(15, 15, chat: Group, kind: "group", photo: photo, caption: "📻 @radio_test local lead\nAttachment: see platypus.jpg", captionEntities: Mention(3, 11));
         await Accept(16, 16, "News from @radio_test", Group, "supergroup", entities: Mention(10, 11));
         await Drain();
         var image = await TopicFor(12);
+        var captioned = await TopicFor(15, Group);
+        var comparison = await new CloudSearchService(workspace).SimilarityCandidatesAsync(image.Id, "platypus", 25);
+        check(comparison.Hits.Any(h => h.Material.TopicId == captioned.Id && h.Material.MatchedFields.Contains("original")),
+            "a verbatim Telegram caption remains written evidence even when its last line resembles a historical JPEG label");
         check(string.IsNullOrEmpty(image.OriginalContent) && image.Location.Folder == SystemFolder.RawInput &&
             image.Attachments is [{ Kind: AttachmentKind.OriginalImage } attachment] && (await ReadBytes(workspace, attachment.Id)).SequenceEqual(telegram.FileBytes) &&
             Thread(telegram, Editor, 12) is [var photoReceipt] && IsReply(photoReceipt, Editor, 12, Accepted, keyboard: false),

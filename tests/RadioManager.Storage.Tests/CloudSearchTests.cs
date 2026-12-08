@@ -1,7 +1,9 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Security.Cryptography;
 using System.Text.Json;
 using RadioManager.Backend;
+using RadioManager.Cloud;
 using RadioManager.Storage;
 
 public static class CloudSearchTests
@@ -200,6 +202,90 @@ public static class CloudSearchTests
         check(azureVector.Length == options.Dimensions && !handler.ContractViolation, "cloud embedding: Azure deployment URL and api-key authentication use the same validated embedding contract");
         handler.ExpectAzure = false;
 
+        const string filename = "Lithium.png", query = "Lithium", museum = "Museum exhibit opens", caption = "Battery mineral supply expands";
+        var imageBytes = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMwqTgAAAJQAW1tNdA6AAAAAElFTkSuQmCC");
+        var topics = new CloudTopicService(workspace);
+        async Task<Topic> WithPicture(string text, string title, string boundName = filename)
+        {
+            using var picture = new MemoryStream(imageBytes);
+            return (await topics.CreateAsync(new(text, title, "", "Field desk", Attachments: [new(boundName, "image/png", AttachmentKind.OriginalImage, picture)]))).Topic;
+        }
+        var lithium = (await topics.CreateAsync(new(query, query, "", "Control"))).Topic;
+        var unrelated = await WithPicture(museum + "\r\n Attachment： lithium.png  ", "Museum");
+        var written = await WithPicture(query + " is in the written caption.\nAttachment: " + filename, "Field report");
+        var captionOnly = await WithPicture(caption + "\nAttachment: " + filename, "Supply report");
+        var otherField = await WithPicture(museum + "\nAttachment: " + filename, query + " bulletin");
+        var comparison = await textOnly.SimilarityCandidatesAsync(lithium.Id, 100);
+        check(comparison.Hits.All(h => h.Material.TopicId != unrelated.Id && h.Material.TopicId != captionOnly.Id)
+            && comparison.Hits.Single(h => h.Material.TopicId == written.Id).Material.MatchedFields.SequenceEqual(["original"])
+            && comparison.Hits.Single(h => h.Material.TopicId == otherField.Id).Material.MatchedFields.SequenceEqual(["title"]),
+            "cloud comparison: prior filename is not evidence; written captions and other fields are");
+        check((await textOnly.SearchAsync(query, 100)).Hits.Any(h => h.Material.TopicId == unrelated.Id && h.Material.MatchedFields.Contains("original")),
+            "cloud search: ordinary lexical search still sees the retained filename");
+        var legacy = await WithPicture(museum + "\nAttachment: " + filename, "Legacy museum", "archive.png");
+        await Drain(rebuilt);
+        comparison = await changedModel.SimilarityCandidatesAsync(lithium.Id, query, 25);
+        check(comparison.Hits.All(h => h.Material.TopicId != unrelated.Id)
+            && comparison.Hits.Any(h => h.Material.TopicId == captionOnly.Id && h.SemanticScore > 0 && h.Material.MatchedFields.Count == 0)
+            && comparison.Hits.Any(h => h.Material.TopicId == written.Id && h.SemanticScore > 0 && h.Material.MatchedFields.Contains("original")),
+            "cloud comparison: cleaned durable vectors preserve caption-based semantic-only and combined evidence");
+        check(comparison.Hits.Any(h => h.Material.TopicId == legacy.Id && h.SemanticScore > 0 && h.Material.MatchedFields.Contains("original")),
+            "cloud comparison: unbound filename-shaped writing stays indexed and searchable");
+        // Seed the same legacy raw-text vector with an actual index run, then bind its actual
+        // picture name without changing the prior vector, original text, or Topic revision.
+        await workspace.MutateAsync((tx, _) =>
+        {
+            CloudRecords.SetTopic(tx, legacy with { Attachments = [legacy.Attachments.Single() with { FileName = filename }] });
+            return Task.FromResult(true);
+        });
+        var fenced = await changedModel.SimilarityCandidatesAsync(lithium.Id, query, 25);
+        check(fenced.Diagnostics.RejectedPoints > 0 && fenced.Hits.All(h => h.Material.TopicId != legacy.Id)
+            && fenced.Hits.Any(h => h.Material.TopicId == captionOnly.Id && h.SemanticScore > 0),
+            "cloud comparison: prior filename-derived chunk is rejected before ranking without hiding unaffected semantic matches");
+        // Equivalent predecessor checkpoint: unchanged authoritative material was marked fully indexed and has no wake.
+        var oldSnapshot = await workspace.ReadAsync();
+        var indexStateKey = "vectorstate:" + options2.IndexName;
+        var generation = (await oldSnapshot.GetAsync<CloudVectorState>(indexStateKey))!.Generation;
+        var oldIdentity = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            Topics = await oldSnapshot.ListAsync<CloudTopicRecord>("topic:"), Episodes = await oldSnapshot.ListAsync<CloudEpisodeRecord>("episode:"),
+            Locations = await oldSnapshot.ListAsync<CloudLocationRecord>("location:"), Current = await CloudRecords.CurrentAsync(oldSnapshot)
+        })));
+        await workspace.MutateAsync((tx, _) =>
+        {
+            tx.Set(CloudReconciler.VectorProgressKey, new CloudVectorProgress(oldIdentity, oldIdentity, true, options2.Identity + ":" + embedding2.SourceIdentity));
+            tx.Delete(CloudReconciler.VectorSignalKey);
+            return Task.FromResult(true);
+        });
+        await new CloudReconciler(workspace).RepairVectorIntentAsync();
+        var woken = await workspace.ReadAsync();
+        var progress = await woken.GetAsync<CloudVectorProgress>(CloudReconciler.VectorProgressKey);
+        check(progress is { Enabled: true } && progress.CompletedContentIdentity != progress.ObservedContentIdentity
+            && await woken.GetAsync<CloudWorkSignal>(CloudReconciler.VectorSignalKey) is { Kind: "vector" },
+            "cloud reconcile: previously completed unchanged workspace receives a bounded vector refresh wake");
+        await Drain(rebuilt);
+        var repopulated = await changedModel.SimilarityCandidatesAsync(lithium.Id, query, 25);
+        check(repopulated.Diagnostics.RejectedPoints == 0 && repopulated.Hits.All(h => h.Material.TopicId != legacy.Id)
+            && (await (await workspace.ReadAsync()).GetAsync<CloudVectorState>(indexStateKey))!.Generation == generation,
+            "cloud index: bounded maintenance replaces the legacy vector without replacing the generation");
+
+        for (var n = 0; n < 101; n++) await WithPicture(museum + "\nAttachment: " + filename, "Museum archive");
+        var beyondRawPage = Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff");
+        await workspace.MutateAsync((tx, _) => { Put(tx, beyondRawPage, "Supply report", "Lithium reserves expand", "Field desk", new(SystemFolder.Inbox, null, null)); return Task.FromResult(true); });
+        handler.Outage = true;
+        comparison = await changedModel.SimilarityCandidatesAsync(lithium.Id, query, 25);
+        handler.Outage = false;
+        var manualCap = await textOnly.SearchAsync(query, 100);
+        check(comparison.Diagnostics.SemanticAvailability == "UnavailableOrIncompatible" && !comparison.Diagnostics.CandidatesBounded
+            && comparison.Hits.Select(h => h.Material.TopicId).Order().SequenceEqual(new Guid?[] { written.Id, otherField.Id, beyondRawPage }.Order())
+            && manualCap.Hits.Count == 100 && manualCap.Hits.All(h => h.Material.TopicId != beyondRawPage),
+            "cloud comparison: over 100 filename-only matches do not crowd out independent lexical fallback");
+        var retained = (await topics.GetAsync(unrelated.Id))!;
+        await using var saved = await topics.OpenAttachmentAsync(unrelated.Id, retained.Attachments.Single().Id);
+        using var copy = new MemoryStream(); await saved.CopyToAsync(copy);
+        check(retained.OriginalContent == unrelated.OriginalContent && retained.Attachments.SequenceEqual(unrelated.Attachments) && copy.ToArray().SequenceEqual(imageBytes),
+            "cloud comparison and reindexing retain authoritative text, metadata and picture bytes");
+
         static void Put(WorkspaceTransaction tx, Guid id, string title, string original, string source, TopicLocation location)
         {
             tx.Set(CloudRecords.TopicKey(id), new CloudTopicRecord(id, original, title, "", source, null, 1, []));
@@ -238,7 +324,8 @@ public static class CloudSearchTests
             var input = root.GetProperty("input").GetString()!;
             if (BeforeReply is { } before) await before(input);
             if (Poison && input.Contains("Poison marker", StringComparison.Ordinal)) return new(HttpStatusCode.ServiceUnavailable);
-            var vector = input.Contains("Glass orchard", StringComparison.OrdinalIgnoreCase) || input.Contains("Submarine beacon", StringComparison.OrdinalIgnoreCase) ? new[] { 0f, 1f, 0f }
+            var vector = input.Contains("lithium", StringComparison.OrdinalIgnoreCase) || input.Contains("Battery mineral supply expands", StringComparison.Ordinal) ? new[] { -1f, 0f, 0f }
+                : input.Contains("Glass orchard", StringComparison.OrdinalIgnoreCase) || input.Contains("Submarine beacon", StringComparison.OrdinalIgnoreCase) ? new[] { 0f, 1f, 0f }
                 : input.Contains("Copper meadow", StringComparison.OrdinalIgnoreCase) || input.Contains("Orbital lantern", StringComparison.OrdinalIgnoreCase) ? new[] { 1f, 0f, 0f } : new[] { 0f, 0f, 1f };
             if (Invalid == "dimensions") vector = [1f];
             if (Invalid == "zero") vector = [0f, 0f, 0f];

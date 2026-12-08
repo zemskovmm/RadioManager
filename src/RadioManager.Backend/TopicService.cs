@@ -162,13 +162,19 @@ public sealed class TopicService(string connectionString, ManagedAttachmentStore
                 reader.IsDBNull(7) ? null : reader.GetGuid(7), reader.IsDBNull(8) ? null : reader.GetInt64(8));
         }
         var files = new List<AttachmentInfo>();
+        var noPhotoFilenameAppended = false;
         await using var metadata = Command(connection, transaction,
-            "SELECT Id,FileName,MediaType,Kind,ByteLength,Sha256 FROM TopicAttachments WHERE TopicId=@id ORDER BY Id", ("id", id.ToString()));
+            $"SELECT Id,FileName,MediaType,Kind,ByteLength,Sha256,{NoPhotoFilenameAppendedSql} FROM TopicAttachments WHERE TopicId=@id ORDER BY Id", ("id", id.ToString()));
         await using (var reader = await metadata.ExecuteReaderAsync(cancellationToken))
             while (await reader.ReadAsync(cancellationToken))
+            {
                 files.Add(new(reader.GetGuid(0), reader.GetString(1), reader.GetString(2), Enum.Parse<AttachmentKind>(reader.GetString(3)), reader.GetInt64(4), reader.GetString(5)));
-        return new(id, original, title, final, source, sourceId, revision, location, files.AsReadOnly());
+                noPhotoFilenameAppended = reader.GetBoolean(6);
+            }
+        return new(id, original, title, final, source, sourceId, revision, location, files.AsReadOnly()) { NoPhotoFilenameAppended = noPhotoFilenameAppended };
     }
+
+    internal const string NoPhotoFilenameAppendedSql = "EXISTS (SELECT 1 FROM TelegramSubmissionReceipts r WHERE r.TopicId=@id AND JSON_EXTRACT(r.SubmissionAddressing,'$.NoPhotoFilenameAppended')=TRUE)";
 
     public async Task<Topic> SaveAsync(Guid id, EditTopic edit, CancellationToken cancellationToken = default)
     {

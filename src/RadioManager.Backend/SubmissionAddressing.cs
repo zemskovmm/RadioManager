@@ -10,6 +10,10 @@ public readonly record struct AddressSpan(int Offset, int Length);
 public sealed record SubmissionAddressing(string OriginalHash, AddressSpan[] Spans)
 {
     public bool HasAmbiguousAddress { get; init; }
+    // Both direct Telegram readers copy the caption and assign image.jpg to the photo;
+    // neither appends a separately named image. Older receipts did not record this fact.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool NoPhotoFilenameAppended { get; init; }
     public static string Key(Guid topicId) => "submission-addressing:" + topicId.ToString("D");
     public static SubmissionAddressing Capture(string original, AddressSpan[] spans) => new(Hash(original), spans);
 

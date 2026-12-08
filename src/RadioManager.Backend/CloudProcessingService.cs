@@ -24,7 +24,8 @@ public sealed partial class CloudProcessingService(AzureWorkspace workspace) : I
             var topic = await CloudRecords.TopicAsync(tx, id, token) ?? throw new KeyNotFoundException("Topic not found.");
             if (topic.Location.Folder is not (SystemFolder.RawInput or SystemFolder.AiProcessing) || topic.FinalContent.Length != 0) return null;
             var previous = await tx.GetAsync<ProcessingDiagnostics>(CloudRecords.ProcessingKey(id), token);
-            if (topic.Location.Folder == SystemFolder.RawInput && previous?.Stage == ProcessingStage.Cancelled) return null;
+            if (previous?.Stage == ProcessingStage.AwaitingText ||
+                topic.Location.Folder == SystemFolder.RawInput && previous?.Stage == ProcessingStage.Cancelled) return null;
             var now = tx.UtcNow;
             if (previous is not null && ((previous.AttemptId is not null && previous.LeaseUntilUtc > tx.UtcNowLowerBound) || previous.RetryAtUtc > tx.UtcNowLowerBound)) return null;
             if (topic.Location.Folder == SystemFolder.RawInput)
@@ -87,6 +88,17 @@ public sealed partial class CloudProcessingService(AzureWorkspace workspace) : I
         }, ct);
     }
 
+    public Task<Topic> RetainPictureAsync(ProcessingAttempt attempt, CancellationToken ct = default)
+        => Owned(attempt, async (tx, topic, work, token) =>
+        {
+            await CloudCompositionService.ApplyMovementAsync(tx, topic, SystemFolder.RawInput, null, token);
+            tx.Set(CloudRecords.ProcessingKey(topic.Id), work with
+            {
+                Stage = ProcessingStage.AwaitingText, AttemptId = null, LeaseUntilUtc = null, RetryAtUtc = null, Error = null, UpdatedAtUtc = tx.UtcNow
+            });
+            return (await CloudRecords.TopicAsync(tx, topic.Id, token))!;
+        }, ct);
+
     public Task<Topic> PublishAsync(ProcessingAttempt attempt, PreparationResult result, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(result);
@@ -94,37 +106,60 @@ public sealed partial class CloudProcessingService(AzureWorkspace workspace) : I
         if (string.IsNullOrWhiteSpace(result.FinalContent)) throw new ArgumentException("A successful preparation requires article content.", nameof(result));
         if (!Enum.IsDefined(result.Disposition)) throw new ArgumentOutOfRangeException(nameof(result));
         ArgumentNullException.ThrowIfNull(attempt);
-        var candidates = DuplicateLinks.Normalize(attempt.TopicId, result.DuplicateTargetIds);
+        var filing = PreparationFiling.From(attempt.TopicId, result);
         return Owned(attempt, async (tx, topic, work, token) =>
         {
             var title = result.ResolveTitle(topic.Title);
-            var targets = title is null || result.Disposition == PreparationDisposition.Inbox ? [] : await CloudDuplicateLinks.ExistingAsync(tx, candidates, token);
-            var location = title is null ? topic.Location : new TopicLocation(result.ResolveFolder(targets.Length), null, null);
-            // Do not call the manual-movement helper: publication completes this attempt instead of cancelling it.
-            var published = topic with
+            var draft = topic with { Title = title, FinalContent = result.FinalContent };
+            if (title is null)
             {
-                Title = title, FinalContent = result.FinalContent, Revision = checked(topic.Revision + 1), Location = location
-            };
-            CloudRecords.SetTopic(tx, published);
-            if (DuplicateLinks.IsRelevant(location.Folder))
-                CloudDuplicateLinks.Write(tx, new(topic.Id, attempt.AttemptId, targets));
-            else CloudDuplicateLinks.Clear(tx, topic.Id);
-            var now = tx.UtcNow;
-            tx.Set(CloudRecords.ProcessingKey(attempt.TopicId), work with
-            {
-                AttemptId = null, LeaseUntilUtc = null, RetryAtUtc = null,
-                Stage = title is null ? ProcessingStage.NeedsTitle : ProcessingStage.Completed,
-                Error = title is null ? null : work.Error, UpdatedAtUtc = now
-            });
-            tx.Delete(PrepareSignalKey(attempt.TopicId));
-            // Non-empty prepared content prevents automatic rediscovery. No completion or delivery signal for a hold.
-            if (title is null) return published;
-            if (string.IsNullOrWhiteSpace(topic.Title) && ReportHeadline.For(topic.Id, title, result.PublicHeadline && !TextPreparationService.IsSubmissionOnly(result.FinalContent)) is { } headline)
-                headline.Save(tx);
-            var completion = CaptureCompletion(tx, attempt, published, now);
-            await BindReadyAsync(tx, completion, token);
-            return published;
+                var held = draft with { Revision = checked(topic.Revision + 1) };
+                CloudRecords.SetTopic(tx, held);
+                CloudDuplicateLinks.Clear(tx, topic.Id);
+                tx.Set(IntermediateKey(topic.Id, PreparationStep.TitleRecovery), new IntermediateRecord(
+                    PreparationFiling.Dependency(attempt, held.Revision), filing.Serialize(), attempt.AttemptId, tx.UtcNow));
+                tx.Set(CloudRecords.ProcessingKey(topic.Id), work with { AttemptId = null, LeaseUntilUtc = null, RetryAtUtc = null,
+                    Stage = ProcessingStage.NeedsTitle, Error = null, UpdatedAtUtc = tx.UtcNow });
+                tx.Delete(PrepareSignalKey(topic.Id));
+                return held; // No completion or delivery signal for a hold.
+            }
+            var headline = string.IsNullOrWhiteSpace(topic.Title) ? ReportHeadline.For(topic.Id, title,
+                result.PublicHeadline && !TextPreparationService.IsSubmissionOnly(result.FinalContent)) : null;
+            return await CompleteAsync(tx, attempt, draft, work, filing, headline, token);
         }, ct);
+    }
+
+    public Task<Topic> ResolveTitleAsync(Guid id, long expectedRevision, string title, CancellationToken ct = default)
+    {
+        PreparationFiling.ValidateTitle(title);
+        return workspace.MutateAsync(async (tx, token) =>
+        {
+            var topic = await CloudRecords.TopicAsync(tx, id, token) ?? throw new KeyNotFoundException("Topic not found.");
+            var work = await tx.GetAsync<ProcessingDiagnostics>(CloudRecords.ProcessingKey(id), token);
+            PreparationFiling.RequireHold(topic, expectedRevision, work is { Stage: ProcessingStage.NeedsTitle, AttemptId: null, LeaseUntilUtc: null, RetryAtUtc: null });
+            var retained = await tx.GetAsync<IntermediateRecord>(IntermediateKey(id, PreparationStep.TitleRecovery), token);
+            var (attempt, filing) = PreparationFiling.Resume(topic, retained?.AttemptId, retained?.DependencyHash, retained?.ResultJson);
+            var previous = await tx.GetAsync<ReportHeadline>(ReportHeadline.Key(id), token);
+            var headline = ReportHeadline.FromEdit(topic, new(expectedRevision, topic.OriginalContent, title, topic.FinalContent), previous);
+            return await CompleteAsync(tx, attempt, topic with { Title = title }, work!, filing, headline, token);
+        }, ct);
+    }
+
+    private static async Task<Topic> CompleteAsync(WorkspaceTransaction tx, ProcessingAttempt attempt, Topic draft, ProcessingDiagnostics work,
+        PreparationFiling filing, ReportHeadline? headline, CancellationToken ct)
+    {
+        var targets = await CloudDuplicateLinks.ExistingAsync(tx, filing.TargetIds, ct);
+        var folder = filing.Folder(targets.Length);
+        var published = draft with { Revision = checked(draft.Revision + 1), Location = new(folder, null, null) };
+        CloudRecords.SetTopic(tx, published);
+        if (DuplicateLinks.IsRelevant(folder)) CloudDuplicateLinks.Write(tx, new(draft.Id, attempt.AttemptId, targets));
+        else CloudDuplicateLinks.Clear(tx, draft.Id);
+        tx.Set(CloudRecords.ProcessingKey(draft.Id), work with { AttemptId = null, LeaseUntilUtc = null, RetryAtUtc = null,
+            Stage = ProcessingStage.Completed, UpdatedAtUtc = tx.UtcNow });
+        tx.Delete(PrepareSignalKey(draft.Id));
+        headline?.Save(tx);
+        await BindReadyAsync(tx, CaptureCompletion(tx, attempt, published, tx.UtcNow), ct);
+        return published;
     }
 
     public async Task<ProcessingDiagnostics?> GetDiagnosticsAsync(Guid id, CancellationToken ct = default)
@@ -150,7 +185,8 @@ public sealed partial class CloudProcessingService(AzureWorkspace workspace) : I
                     ?? throw new InvalidDataException("Committed topic is missing.");
                 if (topic.FinalContent.Length != 0) continue;
                 var work = await tx.GetAsync<ProcessingDiagnostics>(CloudRecords.ProcessingKey(topic.Id), token);
-                if (location.Folder == SystemFolder.RawInput && work?.Stage == ProcessingStage.Cancelled) continue;
+                if (work?.Stage == ProcessingStage.AwaitingText ||
+                    location.Folder == SystemFolder.RawInput && work?.Stage == ProcessingStage.Cancelled) continue;
                 var now = tx.UtcNowLowerBound;
                 if (work is not null && ((work.AttemptId is not null && work.LeaseUntilUtc > now) || work.RetryAtUtc > now)) continue;
                 ids.Add(topic.Id);
