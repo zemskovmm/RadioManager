@@ -39,7 +39,7 @@ public sealed class CloudTopicService(AzureWorkspace workspace) : ITopicService
                 files.Add(new(attachmentId, input.FileName, input.MediaType, input.Kind, stored.ByteLength, stored.Sha256));
             }
             var topic = new Topic(id, request.OriginalContent, request.Title, request.FinalContent, request.Source, sourceId, 1,
-                new(SystemFolder.RawInput, null, null), files.OrderBy(x => x.Id.ToString("D"), StringComparer.Ordinal).ToArray());
+                new(SystemFolder.RawInput, null, null), files.OrderBy(x => x.Id.ToString("D"), StringComparer.Ordinal).ToArray()) { NewsDateUtc = tx.UtcNow };
             CloudRecords.SetTopic(tx, topic);
 
             if (sourceKey is not null) tx.Set(sourceKey, new CloudSourceRecord(sourceId!, id));

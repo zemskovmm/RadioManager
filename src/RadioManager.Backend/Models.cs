@@ -15,6 +15,7 @@ public sealed record AttachmentInfo(Guid Id, string FileName, string MediaType, 
 public sealed record Topic(Guid Id, string OriginalContent, string? Title, string FinalContent, string Source,
     string? SourceUniqueId, long Revision, TopicLocation Location, IReadOnlyList<AttachmentInfo> Attachments)
 {
+    public DateTime? NewsDateUtc { get; init; }
     // Read from the immutable intake receipt, not an editable field or part of the stored Topic record.
     internal bool NoPhotoFilenameAppended { get; init; }
 }

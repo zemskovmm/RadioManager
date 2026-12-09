@@ -3,7 +3,10 @@ using RadioManager.Storage;
 namespace RadioManager.Backend;
 
 public sealed record CloudTopicRecord(Guid Id, string OriginalContent, string? Title, string FinalContent, string Source,
-    string? SourceUniqueId, long Revision, IReadOnlyList<AttachmentInfo> Attachments);
+    string? SourceUniqueId, long Revision, IReadOnlyList<AttachmentInfo> Attachments)
+{
+    public DateTime? NewsDateUtc { get; init; }
+}
 public sealed record CloudLocationRecord(Guid TopicId, SystemFolder? Folder, Guid? EpisodeId, long? EpisodeOrder);
 internal sealed record CloudInboxPosition(Guid TopicId, long Position);
 public sealed record CloudEpisodeRecord(Guid Id, DateOnly? BroadcastDate, string? Theme, bool Aired, long Revision);
@@ -36,7 +39,9 @@ public static class CloudRecords
             topic.Attachments.Any(a => PreparationInput.IsTelegramPhoto(a.Kind, a.MediaType, a.FileName)) &&
             await snapshot.GetAsync<SubmissionAddressing>(SubmissionAddressing.Key(id), ct) is { NoPhotoFilenameAppended: true };
         return new(topic.Id, topic.OriginalContent, topic.Title, topic.FinalContent, topic.Source, topic.SourceUniqueId,
-            topic.Revision, new(location.Folder, location.EpisodeId, location.EpisodeOrder), topic.Attachments) { NoPhotoFilenameAppended = directPhoto };
+            topic.Revision, new(location.Folder, location.EpisodeId, location.EpisodeOrder), topic.Attachments)
+            { NoPhotoFilenameAppended = directPhoto, NewsDateUtc = topic.NewsDateUtc ??
+                (location.Folder == SystemFolder.Inbox ? await InboxOrder.TelegramDateAsync(snapshot, topic, ct) : null) };
     }
     public static async Task<Episode?> EpisodeAsync(WorkspaceSnapshot snapshot, Guid id, CancellationToken ct = default)
     {
@@ -48,7 +53,7 @@ public static class CloudRecords
     public static void SetTopic(WorkspaceTransaction tx, Topic topic)
     {
         tx.Set(TopicKey(topic.Id), new CloudTopicRecord(topic.Id, topic.OriginalContent, topic.Title, topic.FinalContent,
-            topic.Source, topic.SourceUniqueId, topic.Revision, topic.Attachments));
+            topic.Source, topic.SourceUniqueId, topic.Revision, topic.Attachments) { NewsDateUtc = topic.NewsDateUtc });
         tx.Set(LocationKey(topic.Id), new CloudLocationRecord(topic.Id, topic.Location.Folder, topic.Location.EpisodeId, topic.Location.EpisodeOrder));
     }
     public static void Signal(WorkspaceTransaction tx, string kind, string id, DateTime? due = null)

@@ -381,8 +381,19 @@ public static class EditorialTests
             return await first.MoveToFolderAsync(raw.Id, raw.Revision, SystemFolder.Inbox);
         }
 
-        await Arrive("One"); await Arrive("Two"); await Arrive("Three");
+        var stories = new[] { await Arrive("One"), await Arrive("Two"), await Arrive("Three") }.OrderBy(t => t.Id).ToArray();
+        await workspace.MutateAsync((tx, ct) =>
+        {
+            for (int i = 0; i < stories.Length; i++)
+            {
+                var t = stories[i];
+                CloudRecords.SetTopic(tx, t with { NewsDateUtc = new DateTime(2026, 5, i + 1, 0, 0, 0, DateTimeKind.Utc) });
+            }
+            return Task.FromResult(true);
+        });
         var baseline = await Inbox(first);
+        check(baseline.Where(id => stories.Any(t => t.Id == id)).SequenceEqual(stories.Reverse().Select(t => t.Id)),
+            "unranked Inbox stories appear newest news date first, independent of UUID");
         var reverse = baseline.Reverse().ToArray();
         await first.ReorderInboxAsync(baseline, reverse);
         check((await Inbox(second)).SequenceEqual(reverse), "reverse Inbox order is durable across independent Storage clients");
@@ -405,7 +416,7 @@ public static class EditorialTests
         var episode = (await second.GetCurrentAsync()).Current.Episode!;
         await second.RemoveToInboxAsync(moved.Id, moved.Revision, episode.Revision);
         var after = await second.GetFolderAsync(SystemFolder.Inbox);
-        check(after.Select(t => t.Id).SequenceEqual(ranked.Skip(1).Concat(new[] { edited.Id, arrival.Id }.Order())) &&
+        check(after.Select(t => t.Id).SequenceEqual(ranked.Skip(1).Concat(new[] { edited, arrival }.OrderByDescending(t => t.NewsDateUtc).ThenBy(t => t.Id).Select(t => t.Id))) &&
             after.Single(t => t.Id == edited.Id).Title == edited.Title, "return from an episode cannot restore an old Inbox rank or erase edited fields");
     }
 

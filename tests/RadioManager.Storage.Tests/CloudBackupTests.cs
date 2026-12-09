@@ -86,8 +86,8 @@ public static class CloudBackupTests
         {
             await CloudBackup.ExportAsync(workspace, predecessor); predecessor.Position = 0;
             var previous = await Empty(); await CloudBackup.RestoreAsync(previous, predecessor);
-            check((await new CloudCompositionService(previous).GetFolderAsync(SystemFolder.Inbox)).Select(t => t.Id).SequenceEqual(unranked.Order()),
-                "pre-rank Storage archive restores Inbox in UUID order");
+            check((await new CloudCompositionService(previous).GetFolderAsync(SystemFolder.Inbox)).Select(t => t.Id).SequenceEqual(unranked),
+                "unranked Inbox retains its default order after Storage archive restore");
         }
         var savedInbox = unranked.Reverse().ToArray();
         await composition.ReorderInboxAsync(unranked, savedInbox);

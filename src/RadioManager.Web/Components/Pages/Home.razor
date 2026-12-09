@@ -112,7 +112,7 @@
                                     <strong title="@TitleOf(item)">@TitleOf(item)</strong></span>
                                 @if (held) { <small class="card-hold">@TitleHoldStatus</small> }
                                 <span class="excerpt">@Excerpt(item)</span>
-                                <span class="card-meta"><small class="card-source" title="@item.Source">@item.Source</small>@if (item.Attachments.Count > 0) { <small class="card-attachments"><ConsoleIcon Name="paperclip" />@item.Attachments.Count attachment@(item.Attachments.Count == 1 ? "" : "s")</small> }</span>
+                                <span class="card-meta"><CardSource Item="item" Inbox="@(selectedFolder == SystemFolder.Inbox)" />@if (item.Attachments.Count > 0) { <small class="card-attachments"><ConsoleIcon Name="paperclip" />@item.Attachments.Count attachment@(item.Attachments.Count == 1 ? "" : "s")</small> }</span>
                             </button>
                             @if (CanOrder)
                             {

@@ -9,8 +9,15 @@
     <HeadOutlet />
 </head>
 <body>
-    <Routes @rendermode="InteractiveServer" />
+    <Routes InboxLanguage="@InboxLanguage" @rendermode="InteractiveServer" />
     <script src="_framework/blazor.web.js"></script>
     <script src="topic-order.js"></script>
 </body>
 </html>
+
+@code {
+    [CascadingParameter] private HttpContext HttpContext { get; set; } = default!;
+    private string? InboxLanguage => HttpContext.Request.GetTypedHeaders().AcceptLanguage?
+        .Where(x => x.Quality != 0 && x.Value != "*").OrderByDescending(x => x.Quality ?? 1)
+        .FirstOrDefault()?.Value.Value;
+}

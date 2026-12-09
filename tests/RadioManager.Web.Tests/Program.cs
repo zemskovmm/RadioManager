@@ -15,9 +15,11 @@ using Microsoft.Extensions.Hosting;
 using RadioManager.Backend;
 using RadioManager.Web;
 
+if (args is ["--card-source"] or ["--cloud-console"]) await CardSourceTests.RunAsync();
+if (args is ["--card-source"]) return;
 if (args is ["--cloud-console"]) { await CloudConsoleTests.RunAsync(); return; }
 if (args is ["--cloud"]) { await CloudHostTests.RunAsync(); }
-else if (args is not ([] or ["--secured-host"])) throw new ArgumentException("Use --secured-host, --cloud or --cloud-console.");
+else if (args is not ([] or ["--secured-host"])) throw new ArgumentException("Use --secured-host, --cloud, --cloud-console or --card-source.");
 
 // This suite starts its own direct-TLS host independently of the ingress and browser fixtures.
 var connection = Environment.GetEnvironmentVariable("RADIOMANAGER_TEST_STORAGE")

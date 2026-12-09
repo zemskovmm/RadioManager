@@ -222,6 +222,9 @@ public static class CloudTelegramTests
         await Press(83, "review-stale", "rv:" + legacyToken + ":r", legacyMessage);
         await Drain();
         var legacyMoved = (await topics.GetAsync(legacyTopic.Id))!;
+        var inboxNews = await new CloudCompositionService(workspace).GetFolderAsync(SystemFolder.Inbox);
+        check(inboxNews.Single(t => t.Id == legacyTopic.Id).NewsDateUtc == DateTimeOffset.FromUnixTimeSeconds(1_700_000_005).UtcDateTime,
+            "Inbox news date uses the original Telegram message date, not delayed preparation or Review acceptance");
         check(legacyMoved.Revision == legacyRevision + 1 && legacyMoved.Location.Folder == SystemFolder.Inbox && telegram.Callbacks > 0 && telegram.Bodies.Count == beforeSends,
             "authorized legacy Review Accept news moves exactly once; callback replay and stale Reject cannot reverse it or send a third message");
         var renamed = await topics.SaveAsync(subject.Id, new(moved.Revision, moved.OriginalContent, "Later headline", moved.FinalContent));
@@ -699,7 +702,7 @@ public static class CloudTelegramTests
     private static CloudTelegramOptions Options(long bot) => new(bot, "radio_test", "synthetic", () => Users, PublicOrigin);
     private static string Payload(long update, long message, string? text, long chat = Editor, string kind = "private", long sender = Editor,
         object? photo = null, string? caption = null, object? entities = null, object? captionEntities = null, object? reply = null) =>
-        JsonSerializer.Serialize(new { update_id = update, message = new { message_id = message,
+        JsonSerializer.Serialize(new { update_id = update, message = new { message_id = message, date = 1_700_000_000 + message,
             from = new { id = sender, is_bot = false, first_name = "Editor" }, chat = new { id = chat, type = kind }, text, photo, caption,
             entities, caption_entities = captionEntities, reply_to_message = reply } }, Wire);
     private static string Callback(long bot, long update, string id, string data, long report) =>

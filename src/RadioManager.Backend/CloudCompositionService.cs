@@ -57,10 +57,8 @@ public sealed class CloudCompositionService(AzureWorkspace workspace) : IComposi
 
     private static async Task<IReadOnlyList<Topic>> ReadFolderAsync(WorkspaceSnapshot snapshot, IReadOnlyList<CloudLocationRecord> locations, SystemFolder folder, CancellationToken ct)
     {
-        var ids = folder == SystemFolder.Inbox
-            ? (await ReadInboxAsync(snapshot, locations, ct)).Select(x => x.Id)
-            : locations.Where(x => x.Folder == folder).Select(x => x.TopicId).Order();
-        return await ReadTopicsAsync(snapshot, ids.ToArray(), ct);
+        if (folder == SystemFolder.Inbox) return (await ReadInboxAsync(snapshot, locations, ct)).Select(x => x.Topic).ToArray();
+        return await ReadTopicsAsync(snapshot, locations.Where(x => x.Folder == folder).Select(x => x.TopicId).Order().ToArray(), ct);
     }
 
     public Task ReorderInboxAsync(IReadOnlyList<Guid> expectedOrder, IReadOnlyList<Guid> topicIds, CancellationToken cancellationToken = default)
@@ -69,10 +67,10 @@ public sealed class CloudCompositionService(AzureWorkspace workspace) : IComposi
         return workspace.MutateAsync(async (tx, ct) =>
         {
             var current = await ReadInboxAsync(tx, await tx.ListAsync<CloudLocationRecord>("location:", ct), ct);
-            InboxOrder.Validate(current.Select(x => x.Id), expected, ids);
+            InboxOrder.Validate(current.Select(x => x.Topic.Id), expected, ids);
             if (!expected.SequenceEqual(ids))
             {
-                var positions = current.ToDictionary(x => x.Id, x => x.Position);
+                var positions = current.ToDictionary(x => x.Topic.Id, x => x.Position);
                 for (var i = 0; i < ids.Length; i++)
                     if (positions[ids[i]] != i)
                         tx.Set(CloudRecords.InboxPositionKey(ids[i]), new CloudInboxPosition(ids[i], i));
@@ -223,12 +221,13 @@ public sealed class CloudCompositionService(AzureWorkspace workspace) : IComposi
         return await ReadTopicsAsync(snapshot, ids.ToArray(), ct);
     }
 
-    private static async Task<(Guid Id, long? Position)[]> ReadInboxAsync(WorkspaceSnapshot snapshot, IReadOnlyList<CloudLocationRecord> locations, CancellationToken ct)
+    private static async Task<(Topic Topic, long? Position)[]> ReadInboxAsync(WorkspaceSnapshot snapshot, IReadOnlyList<CloudLocationRecord> locations, CancellationToken ct)
     {
         var positions = (await snapshot.ListAsync<CloudInboxPosition>(CloudRecords.InboxPositionPrefix, ct)).ToDictionary(x => x.TopicId, x => (long?)x.Position);
-        return locations.Where(x => x.Folder == SystemFolder.Inbox)
-            .Select(x => (Id: x.TopicId, Position: positions.GetValueOrDefault(x.TopicId)))
-            .OrderBy(x => x.Position is null).ThenBy(x => x.Position).ThenBy(x => x.Id).ToArray();
+        var topics = await ReadTopicsAsync(snapshot, locations.Where(x => x.Folder == SystemFolder.Inbox).Select(x => x.TopicId).ToArray(), ct);
+        return topics.Select(topic => (Topic: topic, Position: positions.GetValueOrDefault(topic.Id)))
+            .OrderBy(x => x.Position is null).ThenBy(x => x.Position)
+            .ThenByDescending(x => x.Topic.NewsDateUtc).ThenBy(x => x.Topic.Id).ToArray();
     }
 
     private static async Task<IReadOnlyList<Topic>> ReadTopicsAsync(WorkspaceSnapshot snapshot, Guid[] ordered, CancellationToken ct)
