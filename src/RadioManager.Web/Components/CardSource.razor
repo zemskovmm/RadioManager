@@ -1,6 +1,5 @@
 @using RadioManager.Backend
 @using System.Globalization
-@using System.Text.RegularExpressions
 
 @if (Inbox)
 {
@@ -9,7 +8,7 @@
     {
         "ru" => "Дата неизвестна", "de" => "Datum unbekannt", _ => "Date unavailable"
     });
-    var name = ShortName(Item.Source);
+    var name = Item.SenderDisplayName;
     <small class="card-source">@(name is null ? date : $"{date} · {name}")</small>
 }
 else
@@ -28,21 +27,5 @@ else
             try { return CultureInfo.GetCultureInfo(InboxLanguage); }
             catch (CultureNotFoundException) { }
         return CultureInfo.CurrentCulture;
-    }
-
-    private static string? ShortName(string source)
-    {
-        var name = source.Trim();
-        const string prefix = "Telegram sender ";
-        if (name.StartsWith(prefix, StringComparison.Ordinal))
-        {
-            var end = name.IndexOf(" (id ", prefix.Length, StringComparison.Ordinal);
-            if (end < 0) return null;
-            name = name[prefix.Length..end].Trim();
-        }
-        // Accept a short human-readable name, never an address, number or provenance record.
-        return name.Length is > 0 and <= 80 && !Guid.TryParse(name, out _) &&
-            !Regex.IsMatch(name, @"\b(telegram|sender|chat|message|internal user|forwarded context|id)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) &&
-            Regex.IsMatch(name, @"\A\p{L}[\p{L}\p{M}]*(?:[ '’-]\p{L}[\p{L}\p{M}]*)*\z", RegexOptions.NonBacktracking) ? name : null;
     }
 }

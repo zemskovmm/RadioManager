@@ -60,7 +60,8 @@ public static class CloudBackup
     {
         if (package.Manifest.Records.Any(x => x.Key == "legacy-catalog" || x.Key!.StartsWith("legacy-sql:", StringComparison.Ordinal)) &&
             !package.Manifest.Records.Any(x => x.Key == "migration-gate")) throw new InvalidDataException("SQL staging archive lacks its required migration gate.");
-        var topics = new Dictionary<Guid, (long Revision, string? Source)>();
+        var topics = new Dictionary<Guid, (long Revision, string? Source, DateTime? InlineDate)>();
+        var newsDates = new Dictionary<Guid, DateTime>();
         var locations = new Dictionary<Guid, CloudLocationRecord>(); var episodes = new Dictionary<Guid, CloudEpisodeRecord>();
         var inboxPositions = new Dictionary<Guid, long>();
         var sources = new Dictionary<string, CloudSourceRecord>(StringComparer.Ordinal); var completions = new List<CloudCompletionRecord>();
@@ -81,11 +82,18 @@ public static class CloudBackup
             {
                 var row = Decode<CloudTopicRecord>(bytes, "Id", "OriginalContent", "Title", "FinalContent", "Source", "SourceUniqueId", "Revision", "Attachments");
                 if (key != CloudRecords.TopicKey(row.Id) || row.Id == Guid.Empty || row.Revision < 1 || row.OriginalContent is null || row.FinalContent is null || row.Source is null || row.Attachments is null ||
-                    row.SourceUniqueId is { Length: 0 or > 512 } || !topics.TryAdd(row.Id, (row.Revision, row.SourceUniqueId))) throw new InvalidDataException("Invalid Topic recovery identity.");
+                    row.SourceUniqueId is { Length: 0 or > 512 } || !topics.TryAdd(row.Id, (row.Revision, row.SourceUniqueId, row.NewsDateUtc))) throw new InvalidDataException("Invalid Topic recovery identity.");
+                if (row.NewsDateUtc is DateTime inline && !new CloudNewsDate(row.Id, inline).IsValid) throw new InvalidDataException("Invalid inline Topic news date.");
                 var attachmentIds = new HashSet<Guid>();
                 foreach (var attachment in row.Attachments)
                     if (attachment.Id == Guid.Empty || !attachmentIds.Add(attachment.Id) || attachment.FileName is null || attachment.MediaType is null || attachment.MediaType.Length > 255 ||
                         !Enum.IsDefined(attachment.Kind) || attachment.ByteLength < 0) throw new InvalidDataException("Invalid Topic attachment metadata.");
+            }
+            else if (key.StartsWith(CloudNewsDate.Prefix, StringComparison.Ordinal))
+            {
+                var row = Decode<CloudNewsDate>(bytes, "TopicId", "NewsDateUtc");
+                if (!row.IsValid || key != CloudNewsDate.Key(row.TopicId) || !newsDates.TryAdd(row.TopicId, row.NewsDateUtc))
+                    throw new InvalidDataException("Invalid Topic news date record.");
             }
             else if (key.StartsWith("location:", StringComparison.Ordinal))
             {
@@ -151,6 +159,9 @@ public static class CloudBackup
             }
         }
         if (!topics.Keys.ToHashSet().SetEquals(locations.Keys)) throw new InvalidDataException("Topic and location recovery counts disagree.");
+        foreach (var (id, date) in newsDates)
+            if (!topics.TryGetValue(id, out var topic) || topic.InlineDate is DateTime inline && inline != date)
+                throw new InvalidDataException("Topic news date recovery reference is inconsistent.");
         if (inboxPositions.Keys.Any(id => locations.GetValueOrDefault(id)?.Folder != SystemFolder.Inbox) ||
             inboxPositions.Values.Distinct().Count() != inboxPositions.Count)
             throw new InvalidDataException("Recovered Inbox membership/order is inconsistent.");

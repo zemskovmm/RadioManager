@@ -30,8 +30,9 @@ public static class CloudTelegramTests
         var processing = new CloudProcessingService(workspace);
 
         Task Accept(long update, long message, string? text = null, long chat = Editor, string kind = "private", long sender = Editor,
-            object? photo = null, string? caption = null, object? entities = null, object? captionEntities = null, object? reply = null)
-            => admission.AcceptAsync(Bot, update, Payload(update, message, text, chat, kind, sender, photo, caption, entities, captionEntities, reply));
+            object? photo = null, string? caption = null, object? entities = null, object? captionEntities = null, object? reply = null,
+            object? from = null, object? forward = null)
+            => admission.AcceptAsync(Bot, update, Payload(update, message, text, chat, kind, sender, photo, caption, entities, captionEntities, reply, from, forward));
         Task Press(long update, string id, string data, long report) => admission.AcceptAsync(Bot, update, Callback(Bot, update, id, data, report));
         async Task<CloudTelegramDelivery?> Receipt(long message, long chat = Editor) => await (await workspace.ReadAsync())
             .GetAsync<CloudTelegramDelivery>(ReceiptKey(Bot, chat, message));
@@ -100,8 +101,9 @@ public static class CloudTelegramTests
         check(sawCommittedQuestion && await Receipt(4) is { State: "Sent", ResponseChatId: Editor, ResponseMessageId: > 0 },
             "the acceptance HTTP boundary sees the committed Topic, original origin and owned receipt before any preparation");
 
-        await Accept(5, 5, "Maybe this");
-        await Accept(2, 2, "/add_news First lead");
+        await Accept(5, 5, "Maybe this", from: new { id = Editor, is_bot = false, first_name = "Éva", last_name = "D’Arcy", username = "nightdesk" });
+        await Accept(2, 2, "/add_news First lead", from: new { id = Editor, is_bot = false, username = "nightdesk" },
+            forward: new { type = "hidden_user", sender_user_name = "Forwarded Person", date = 1_700_000_000 });
         await Accept(2, 2, "/add_news altered delivery");
         await Accept(3, 2, "/add_news altered replay");
         using (var competitor = new CloudTelegramRuntime(workspace, options, client, teamReader))
@@ -223,6 +225,10 @@ public static class CloudTelegramTests
         await Drain();
         var legacyMoved = (await topics.GetAsync(legacyTopic.Id))!;
         var inboxNews = await new CloudCompositionService(workspace).GetFolderAsync(SystemFolder.Inbox);
+        var unnamed = inboxNews.Single(t => t.Id == subject.Id);
+        check(inboxNews.Single(t => t.Id == legacyTopic.Id).SenderDisplayName == "Éva D’Arcy" && unnamed.SenderDisplayName is null &&
+            unnamed.Source.Contains("internal user editor", StringComparison.Ordinal) && unnamed.Source.Contains("Forwarded Person", StringComparison.Ordinal),
+            "Inbox takes the submitting person's display fields, never a username, access mapping or forwarded name; Source remains intact");
         check(inboxNews.Single(t => t.Id == legacyTopic.Id).NewsDateUtc == DateTimeOffset.FromUnixTimeSeconds(1_700_000_005).UtcDateTime,
             "Inbox news date uses the original Telegram message date, not delayed preparation or Review acceptance");
         check(legacyMoved.Revision == legacyRevision + 1 && legacyMoved.Location.Folder == SystemFolder.Inbox && telegram.Callbacks > 0 && telegram.Bodies.Count == beforeSends,
@@ -235,11 +241,14 @@ public static class CloudTelegramTests
             telegram.Bodies.Count == beforeSends, "later preparations and Telegram replay never overwrite or resend the first ready notification");
 
         telegram.LoseNext = true;
-        await Accept(20, 20, "Lost receipt response"); await Drain();
+        await Accept(20, 20, "Lost receipt response", from: new { id = Editor, is_bot = false, first_name = "team@example.test" }); await Drain();
         check(await Receipt(20) is { State: "Uncertain" } && Thread(telegram, Editor, 20).Length == 1,
             "missing acceptance reply is uncertain after one actual HTTP attempt");
         var uncertainSubject = await TopicFor(20);
         var uncertain = await Publish(uncertainSubject, "Lost ready response", PreparationDisposition.Inbox);
+        var privateName = (await topics.GetAsync(uncertainSubject.Id))!;
+        check(privateName.SenderDisplayName is null && privateName.Source.Contains("team@example.test", StringComparison.Ordinal),
+            "an email supplied as a Telegram display name stays in Source, not in the Inbox byline projection");
         telegram.LoseNext = true;
         await Drain();
         using (var restarted = new CloudTelegramRuntime(workspace, options, client, teamReader))
@@ -701,9 +710,10 @@ public static class CloudTelegramTests
 
     private static CloudTelegramOptions Options(long bot) => new(bot, "radio_test", "synthetic", () => Users, PublicOrigin);
     private static string Payload(long update, long message, string? text, long chat = Editor, string kind = "private", long sender = Editor,
-        object? photo = null, string? caption = null, object? entities = null, object? captionEntities = null, object? reply = null) =>
+        object? photo = null, string? caption = null, object? entities = null, object? captionEntities = null, object? reply = null,
+        object? from = null, object? forward = null) =>
         JsonSerializer.Serialize(new { update_id = update, message = new { message_id = message, date = 1_700_000_000 + message,
-            from = new { id = sender, is_bot = false, first_name = "Editor" }, chat = new { id = chat, type = kind }, text, photo, caption,
+            from = from ?? new { id = sender, is_bot = false, first_name = "Editor" }, forward_origin = forward, chat = new { id = chat, type = kind }, text, photo, caption,
             entities, caption_entities = captionEntities, reply_to_message = reply } }, Wire);
     private static string Callback(long bot, long update, string id, string data, long report) =>
         JsonSerializer.Serialize(new { update_id = update, callback_query = new { id, data,

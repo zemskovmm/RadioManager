@@ -19,6 +19,8 @@ public static class CloudBackupTests
         AzureWorkspace NewWorkspace() => AzureWorkspace.FromConnectionString(connection, "b" + Guid.NewGuid().ToString("N")[..24], "radiomanagertests");
         async Task<AzureWorkspace> Empty()
         { var target = NewWorkspace(); await target.InitializeAsync(); return target; }
+        await HistoricalNewsDateTests.RunAsync(await Empty(), await Empty(), check);
+        await HistoricalNewsDateTests.TestWritableArchiveAsync(Empty, check);
         var reportSource = await Empty();
         var reportTopics = new CloudTopicService(reportSource);
         var episodes = new CloudEpisodeService(reportSource);

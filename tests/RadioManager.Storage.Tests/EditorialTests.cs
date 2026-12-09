@@ -381,14 +381,12 @@ public static class EditorialTests
             return await first.MoveToFolderAsync(raw.Id, raw.Revision, SystemFolder.Inbox);
         }
 
-        var stories = new[] { await Arrive("One"), await Arrive("Two"), await Arrive("Three") }.OrderBy(t => t.Id).ToArray();
+        var stories = Enumerable.Range(0, 3).Select(_ => Guid.NewGuid()).Order().Select((id, i) =>
+            new Topic(id, "original", $"Story {i}", "prepared", "source", null, 1, new(SystemFolder.Inbox, null, null), [])
+            { NewsDateUtc = new DateTime(2026, 5, i + 1, 0, 0, 0, DateTimeKind.Utc) }).ToArray();
         await workspace.MutateAsync((tx, ct) =>
         {
-            for (int i = 0; i < stories.Length; i++)
-            {
-                var t = stories[i];
-                CloudRecords.SetTopic(tx, t with { NewsDateUtc = new DateTime(2026, 5, i + 1, 0, 0, 0, DateTimeKind.Utc) });
-            }
+            foreach (var story in stories) CloudRecords.SetTopic(tx, story);
             return Task.FromResult(true);
         });
         var baseline = await Inbox(first);

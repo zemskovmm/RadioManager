@@ -324,6 +324,12 @@ public sealed class WorkspaceTransaction : WorkspaceSnapshot
         if (Manifest.Records.ContainsKey(key)) Changes[key] = null;
         else Changes.Remove(key);
     }
+    // Consult the pinned manifest and this mutation's staged changes; no additional storage read or record version.
+    public void SetIfAbsent<T>(string key, T value) where T : class
+    {
+        if (Changes.TryGetValue(key, out var staged) ? staged is not null : Manifest.Records.ContainsKey(key)) return;
+        Set(key, value);
+    }
     public override IEnumerable<string> Keys(string prefix = "") => base.Keys(prefix).Concat(Changes.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal)))
         .Distinct(StringComparer.Ordinal).Where(k => !Changes.TryGetValue(k, out var value) || value is not null).Order(StringComparer.Ordinal);
     public override Task<T?> GetAsync<T>(string key, CancellationToken ct = default) where T : class

@@ -67,6 +67,9 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     check(await page.locator('#topic-title').inputValue() === 'Cloud editable item' &&
       await page.locator('.location-header h1').innerText() === 'Inbox', 'approved callback selects exactly that lead in Inbox');
     await signal('assert-opened');
+    const bylines = await page.locator('.topic-card .card-source').evaluateAll(nodes => nodes.map(n => [n.textContent.trim(), n.outerHTML]));
+    check(bylines.length === 3 && bylines.every(([text, html]) => text && !html.includes('Fixture presenter')) &&
+      (await page.locator('.topic-meta').innerText()).includes('Fixture presenter'), 'selected and unselected Inbox cards omit free-form Source, including tooltips; the editor retains it');
     check(await page.getByRole('button', {name: /^Reorder /}).count() === 3, 'all three Inbox cards offer drag grips');
     passed.push('Generated lead link: anonymous challenge, denied identity, approved callback and exact hydrated Inbox selection, no stored change');
 

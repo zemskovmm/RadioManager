@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace RadioManager.Backend;
 
 public enum SystemFolder { RawInput, AiProcessing, Inbox, Review, Duplicates, ParsingErrors }
@@ -16,6 +18,23 @@ public sealed record Topic(Guid Id, string OriginalContent, string? Title, strin
     string? SourceUniqueId, long Revision, TopicLocation Location, IReadOnlyList<AttachmentInfo> Attachments)
 {
     public DateTime? NewsDateUtc { get; init; }
+    // Inbox projection of the retained sender's display fields, not the editorial Source.
+    public string? SenderDisplayName
+    {
+        get;
+        init
+        {
+            // Even a display field can contain an address or identifier. Never extract a name from such a value.
+            var name = value?.Trim();
+            const string word = @"\p{L}[\p{L}\p{M}]*";
+            const string initial = @"\p{L}\p{M}*";
+            // Inside a name, dotted initials and St. require a following space. A final dotted initial requires a preceding space.
+            const string spacedPrefix = $@"(?:{word}|(?:{initial}|St)\.) ";
+            field = name is { Length: > 0 and <= 80 } && !Guid.TryParse(name, out _) &&
+                !Regex.IsMatch(name, @"\b(telegram|sender|chat|message|internal user|forwarded context|id)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) &&
+                Regex.IsMatch(name, $@"\A(?:{word}['’-]|{spacedPrefix})*(?:{word}|{spacedPrefix}{initial}\.)\z", RegexOptions.NonBacktracking) ? name : null;
+        }
+    }
     // Read from the immutable intake receipt, not an editable field or part of the stored Topic record.
     internal bool NoPhotoFilenameAppended { get; init; }
 }
