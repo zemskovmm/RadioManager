@@ -94,6 +94,12 @@ public static class CloudSearchTests
         var answer = await radio.AnswerAsync(new("search", "Submarine beacon"));
         check(answer.Contains(target.ToString(), StringComparison.Ordinal) && answer.Contains("semantic coverage is incomplete", StringComparison.Ordinal), "cloud radio query: semantic-only evidence and limitations reach the response");
         check(await radio.AnswerAsync(new("unsupported", null)) == RadioQuery.Guidance, "cloud radio query: unsupported operations retain the closed guidance contract");
+        foreach (var (folder, label) in new[] { (SystemFolder.RawInput, "Raw Input"), (SystemFolder.AiProcessing, "Processing"),
+            (SystemFolder.Inbox, "Inbox"), (SystemFolder.Review, "Review"), (SystemFolder.Duplicates, "Duplicates"), (SystemFolder.ParsingErrors, "Parsing Errors") })
+        {
+            await workspace.MutateAsync((tx, _) => { tx.Set(CloudRecords.LocationKey(target), new CloudLocationRecord(target, folder, null, null)); return Task.FromResult(true); });
+            check((await radio.AnswerAsync(new("locate", target.ToString()))).EndsWith(" — " + label, StringComparison.Ordinal), "locate reports the current presenter folder: " + label);
+        }
         await workspace.MutateAsync((tx, ct) => { tx.Delete(CloudRecords.TopicKey(target)); tx.Delete(CloudRecords.LocationKey(target)); return Task.FromResult(true); });
         check((await changedModel.SearchAsync("Submarine beacon")).Hits.All(h => h.Material.TopicId != target), "cloud search: deleted material immediately rejects orphan vectors");
         await Drain(rebuilt);

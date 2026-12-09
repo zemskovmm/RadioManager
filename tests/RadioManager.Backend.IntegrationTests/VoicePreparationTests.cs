@@ -17,6 +17,12 @@ static class VoicePreparationTests
         var topics = new CloudTopicService(workspace); var processing = new CloudProcessingService(workspace);
         var wav = Wav(16000); var ogg = await Encode("ogg", "libopus"); var mp3 = await Encode("mp3", "libmp3lame"); var mp4 = await Encode("mp4", "aac", ["-movflags", "frag_keyframe+empty_moov"]);
         var regularMp4 = await RegularMp4();
+        var recorded = await New(bytes: wav);
+        // Keep the retained metadata but point it at a blob that never existed in this fixture.
+        var missing = recorded with { Attachments = [recorded.Attachments.Single() with { Id = Guid.NewGuid() }] };
+        await workspace.MutateAsync((tx, _) => { CloudRecords.SetTopic(tx, missing); return Task.FromResult(true); });
+        await Invalid(missing, ProcessingError.VoiceMissing);
+        pass("missing original voice is reported as missing without calling the speech provider");
         foreach (var bytes in new[] { wav, ogg, mp3, mp4, regularMp4 })
         foreach (var caption in new[] { "", "The mayor said the bridge may open Tuesday." })
         {

@@ -282,8 +282,7 @@ public static class CloudProcessingTests
             "cloud processing: future retry notification cannot cause premature claim");
         check(!(await processing.DiscoverEligibleAsync(100)).Contains(retryTopic.Id), "cloud processing: discovery excludes future retry");
         await Fenced(failedAttempt);
-        await Due(retry.RetryAtUtc!.Value);
-        check((await processing.DiscoverEligibleAsync(100)).Contains(retryTopic.Id), "cloud processing: due retry is recoverable without queue delivery");
+        check(await DiscoveredWhenDue(retryTopic.Id, retry.RetryAtUtc!.Value), "cloud processing: due retry is recoverable without queue delivery");
         var retryAttempt = await ClaimWhenDue(retryTopic.Id);
         check(retryAttempt.AttemptId != failedAttempt.AttemptId && (await processing.GetDiagnosticsAsync(retryTopic.Id))!.AttemptNumber == 2,
             "cloud processing: restart recovery issues fresh ownership");
@@ -299,9 +298,9 @@ public static class CloudProcessingTests
 
         var expiredTopic = await New();
         var expired = (await processing.TryClaimAsync(expiredTopic.Id, TimeSpan.FromMilliseconds(1)))!;
-        await Due((await processing.GetDiagnosticsAsync(expiredTopic.Id))!.LeaseUntilUtc!.Value);
+        var deadline = (await processing.GetDiagnosticsAsync(expiredTopic.Id))!.LeaseUntilUtc!.Value;
+        check(await DiscoveredWhenDue(expiredTopic.Id, deadline), "cloud processing: discovery recovers abandoned lease");
         await Fenced(expired);
-        check((await processing.DiscoverEligibleAsync(100)).Contains(expiredTopic.Id), "cloud processing: discovery recovers abandoned lease");
         var recovered = await ClaimWhenDue(expiredTopic.Id);
         check(recovered.AttemptId != expired.AttemptId && (await processing.GetDiagnosticsAsync(expiredTopic.Id))!.AttemptNumber == 2,
             "cloud processing: expired lease cannot be revived by restart");
@@ -368,10 +367,18 @@ public static class CloudProcessingTests
             return await workspace.MutateAsync((tx, _) => { CloudRecords.SetTopic(tx, topic); CloudRecords.Signal(tx, "prepare", id.ToString("D")); return Task.FromResult(topic); });
         }
         async Task<Topic> Read(Guid id) => await CloudRecords.TopicAsync(await workspace.ReadAsync(), id) ?? throw new InvalidOperationException("Missing test topic.");
-        async Task Due(DateTime deadline)
+        async Task<bool> DiscoveredWhenDue(Guid id, DateTime deadline)
         {
-            // Use Storage's clock rather than a guessed wall-clock sleep, including HTTP Date granularity.
-            while ((await workspace.ReadAsync()).UtcNowLowerBound <= deadline) await Task.Delay(100);
+            // A prior read's HTTP Date does not prove that the discovery scan itself saw eligibility.
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            var ct = timeout.Token;
+            try
+            {
+                while ((await workspace.ReadAsync(ct)).UtcNowLowerBound <= deadline || !(await processing.DiscoverEligibleAsync(100, ct)).Contains(id))
+                    await Task.Delay(100, ct);
+                return true;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { return false; }
         }
         async Task<ProcessingAttempt> ClaimWhenDue(Guid id)
         {

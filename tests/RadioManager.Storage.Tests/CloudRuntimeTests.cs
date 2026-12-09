@@ -16,6 +16,16 @@ public static class CloudRuntimeTests
     // The suite runner owns and provisions a disposable real Azurite workspace. No production auth bypass.
     public static async Task RunAsync(AzureWorkspace workspace, Action<bool, string> check)
     {
+        // These cases deliberately leave preparation jobs for a future wake. Keep them out of the shared runtime cases.
+        var connection = Environment.GetEnvironmentVariable("RADIOMANAGER_TEST_STORAGE")
+            ?? throw new InvalidOperationException("Use the isolated Storage fixture.");
+        var receiptWorkspace = AzureWorkspace.FromConnectionString(connection, "runtime-held-receipts", "radiomanagertests");
+        await receiptWorkspace.InitializeAsync();
+        await RetryWithHeldModelAsync(receiptWorkspace, check);
+        var inFlightWorkspace = AzureWorkspace.FromConnectionString(connection, "runtime-inflight-receipt", "radiomanagertests");
+        await inFlightWorkspace.InitializeAsync();
+        await FinishPreparationWithInFlightReceiptAsync(inFlightWorkspace, check);
+
         var env = new Dictionary<string, string?>();
         string? Read(string key) => env.GetValueOrDefault(key);
         check(CloudVectorServices.OptionalFromEnvironment(Read) is null, "cloud runtime: disabled embeddings require no provider configuration");
@@ -366,6 +376,114 @@ public static class CloudRuntimeTests
         }
     }
 
+    private static async Task RetryWithHeldModelAsync(AzureWorkspace workspace, Action<bool, string> check)
+    {
+        const long bot = 981234, chat = 901722;
+        long[] messages = [92001, 92002, 92003];
+        var options = Options(null, bot, modelTimeoutSeconds: 80);
+        await QueueSubmissionsAsync(workspace, options.Telegram, chat, messages);
+
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sends = 0;
+        using var telegram = new TelegramHttp { ResponseStatus = _ => Interlocked.Increment(ref sends) == 1
+            ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.OK };
+        using var telegramHttp = new HttpClient(telegram);
+        using var modelHttp = new HttpClient(new ModelHttp { Before = async token =>
+        {
+            entered.TrySetResult();
+            await release.Task.WaitAsync(token);
+        } });
+        using var worker = new CloudWorker(workspace, options, new() { Telegram = telegramHttp, Preparation = modelHttp });
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(100));
+        var run = worker.RunOnceAsync(stop.Token);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(30), stop.Token);
+            var start = Stopwatch.GetTimestamp();
+            int settled;
+            do
+            {
+                var snapshot = await workspace.ReadAsync(stop.Token);
+                var rows = await snapshot.ListAsync<CloudTelegramDelivery>($"telegram-send:{bot}:", stop.Token);
+                settled = messages.Count(id => rows.Any(r => r.Id == CloudTelegramRecords.AcceptedId(bot, chat, id)
+                    && r is { Kind: "accepted", State: "Sent", ResponseChatId: chat }));
+                if (settled < messages.Length) await Task.Delay(200, stop.Token);
+            } while (settled < messages.Length && Stopwatch.GetElapsedTime(start) < TimeSpan.FromSeconds(40));
+            var attempts = telegram.Attempts;
+            var rejections = attempts.Count(a => a.Status == HttpStatusCode.ServiceUnavailable);
+            check(!run.IsCompleted && settled == messages.Length && rejections == 1 && attempts.Length == messages.Length + 1 &&
+                messages.All(id => attempts.Count(a => a.Status == HttpStatusCode.OK &&
+                    IsReply(a.Body, chat, id, "Submission accepted.")) == 1),
+                $"cloud runtime: 503 receipts settle once before the held preparation is released (settled {settled}/{messages.Length}, 503s {rejections})");
+            check(attempts[0].Status == HttpStatusCode.ServiceUnavailable && attempts.Zip(attempts.Skip(1)).All(pair =>
+                Stopwatch.GetElapsedTime(pair.First.Started, pair.Second.Started) >=
+                    TimeSpan.FromSeconds(pair.First.Status == HttpStatusCode.ServiceUnavailable ? 5 : 1)),
+                "cloud runtime: concurrent receipts honor the bot-wide rejection deadline and ordinary send spacing");
+        }
+        finally { release.TrySetResult(); await run; }
+    }
+
+    private static async Task FinishPreparationWithInFlightReceiptAsync(AzureWorkspace workspace, Action<bool, string> check)
+    {
+        const long bot = 981235, chat = 901723;
+        var options = Options(null, bot, modelTimeoutSeconds: 80);
+        await QueueSubmissionsAsync(workspace, options.Telegram, chat, [92011, 92012, 92013]);
+
+        var modelStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseModel = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sendStarted = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseSend = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sends = 0;
+        using var telegram = new TelegramHttp
+        {
+            ResponseStatus = _ => Interlocked.Increment(ref sends) == 1 ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.OK,
+            BeforeResponse = async (body, token) =>
+            {
+                if (sends == 2) throw new HttpRequestException("Synthetic loss of an already-issued send response.");
+                if (sends != 3) return;
+                sendStarted.TrySetResult(body.GetProperty("reply_parameters").GetProperty("message_id").GetInt64());
+                await releaseSend.Task.WaitAsync(token);
+            }
+        };
+        using var telegramHttp = new HttpClient(telegram);
+        using var modelHttp = new HttpClient(new ModelHttp { Before = async token =>
+        {
+            modelStarted.TrySetResult();
+            await releaseModel.Task.WaitAsync(token);
+        } });
+        using var worker = new CloudWorker(workspace, options, new() { Telegram = telegramHttp, Preparation = modelHttp });
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+        var run = worker.RunOnceAsync(stop.Token);
+        string ReceiptKey(long id) => CloudTelegramRecords.DeliveryKey(bot, CloudTelegramRecords.AcceptedId(bot, chat, id));
+        try
+        {
+            await modelStarted.Task.WaitAsync(TimeSpan.FromSeconds(20), stop.Token);
+            var sending = await sendStarted.Task.WaitAsync(TimeSpan.FromSeconds(20), stop.Token);
+            var lost = telegram.Attempts[1].Body.GetProperty("reply_parameters").GetProperty("message_id").GetInt64();
+            releaseModel.TrySetResult();
+            while (!(await (await workspace.ReadAsync(stop.Token)).ListAsync<CloudCompletionRecord>("completion:", stop.Token)).Any())
+                await Task.Delay(100, stop.Token);
+            // Leave time for the dispatch task to return after publishing completion. The send is still held.
+            await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(1), stop.Token));
+            var snapshot = await workspace.ReadAsync(stop.Token);
+            check(!run.IsCompleted && await snapshot.GetAsync<CloudTelegramDelivery>(ReceiptKey(sending), stop.Token) is { State: "Sending" },
+                "cloud runtime: successful preparation does not cancel or bypass an in-flight receipt send");
+            releaseSend.TrySetResult();
+            var completed = await run;
+            snapshot = await workspace.ReadAsync(stop.Token);
+            check(completed == QueueRunResult.Completed &&
+                await snapshot.GetAsync<CloudTelegramDelivery>(ReceiptKey(sending), stop.Token) is { State: "Sent", ResponseChatId: chat },
+                "cloud runtime: the worker joins and settles the in-flight receipt before acknowledging its wake");
+            check(await snapshot.GetAsync<CloudTelegramDelivery>(ReceiptKey(lost), stop.Token) is
+                { State: "Uncertain", Diagnostic: "remote-outcome-unknown", ResponseMessageId: null } &&
+                !snapshot.Keys("signal:telegram:" + ReceiptKey(lost)).Any() && telegram.Attempts.Count(a =>
+                    IsReply(a.Body, chat, lost, "Submission accepted.")) == 1,
+                "cloud runtime: a lost response during preparation is quarantined and never blindly retried in the final drain");
+        }
+        finally { releaseModel.TrySetResult(); releaseSend.TrySetResult(); await run; }
+    }
+
     private static async Task ReceiptsWhilePreparingAsync(AzureWorkspace workspace, Action<bool, string> check)
     {
         const long bot = 12346, chat = 721;
@@ -488,6 +606,7 @@ public static class CloudRuntimeTests
     {
         public bool ThrottleNext;
         public Func<JsonElement, HttpStatusCode>? ResponseStatus;
+        public Func<JsonElement, CancellationToken, Task>? BeforeResponse;
         private readonly ConcurrentQueue<SendAttempt> attempts = new();
         public SendAttempt[] Attempts => attempts.ToArray();
         public int Calls => attempts.Count;
@@ -500,6 +619,7 @@ public static class CloudRuntimeTests
             var status = ThrottleNext ? HttpStatusCode.TooManyRequests : ResponseStatus?.Invoke(body) ?? HttpStatusCode.OK;
             attempts.Enqueue(new(body, status, started));
             ThrottleNext = false;
+            if (BeforeResponse is not null) await BeforeResponse(body, ct);
             if (status == HttpStatusCode.TooManyRequests)
             {
                 var throttle = Json(new { ok = false, error_code = 429, parameters = new { retry_after = 60 } });

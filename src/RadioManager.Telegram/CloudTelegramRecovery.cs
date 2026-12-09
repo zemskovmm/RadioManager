@@ -38,6 +38,29 @@ public static class CloudTelegramRecovery
         return due;
     }
     private sealed record LegacyReady(Guid AttemptId);
+    // An unreadable identity makes the provenance of a same-second tie unknown. It must not
+    // block unrelated sources whose first completion is unambiguous. Never rewrite the archive.
+    private static async Task<HashSet<Guid>?> ArchivedAttemptIdsAsync(WorkspaceSnapshot snapshot, CancellationToken ct)
+    {
+        var ids = new HashSet<Guid>();
+        foreach (var key in snapshot.Keys("legacy-sql:ProcessingCompletions:"))
+        {
+            using var row = await snapshot.GetAsync<JsonDocument>(key, ct);
+            if (row?.RootElement is not { ValueKind: JsonValueKind.Object } record ||
+                !record.TryGetProperty("Cells", out var cells) || cells.ValueKind != JsonValueKind.Array) return null;
+            Guid? attempt = null;
+            foreach (var cell in cells.EnumerateArray())
+            {
+                if (cell.ValueKind != JsonValueKind.Object || !cell.TryGetProperty("Name", out var name) || name.ValueKind != JsonValueKind.String) return null;
+                if (!name.ValueEquals("AttemptId")) continue;
+                if (attempt.HasValue || !cell.TryGetProperty("Value", out var value) || value.ValueKind != JsonValueKind.String ||
+                    value.GetString() is not { Length: 36 } text || !Guid.TryParseExact(text, "D", out var id) || id == Guid.Empty) return null;
+                attempt = id;
+            }
+            if (attempt is not Guid known || !ids.Add(known)) return null;
+        }
+        return ids;
+    }
     private static string LegacyReadyKey(CloudTelegramOrigin origin) => "telegram-legacy-ready:" + CloudTelegramRecords.Hash(origin.SourceUniqueId);
     private const string CompletionSignalPrefix = "signal:delivery:";
     private static bool IsReady(CloudCompletionRecord completion) => completion.AttemptId != Guid.Empty && completion.TopicId != Guid.Empty &&
@@ -146,7 +169,7 @@ public static class CloudTelegramRecovery
             var spent = sends.Where(s => s.Kind == "completion" && s.State is "Sending" or "Sent" or "Uncertain" or "Denied")
                 .Select(s => (s.BotId, s.Id)).ToHashSet();
             var history = await snapshot.ListAsync<CloudCompletionRecord>("completion:", ct);
-            HashSet<Guid>? imported = null;
+            Task<HashSet<Guid>?>? archivedAttempts = null;
             static long Second(CloudCompletionRecord c) => c.CreatedAtUtc.Ticks / TimeSpan.TicksPerSecond;
             foreach (var group in history.Where(c => c.SourceUniqueId is { } source && legacySources.ContainsKey(source) && IsReady(c))
                          .GroupBy(c => c.SourceUniqueId!, StringComparer.Ordinal))
@@ -156,16 +179,20 @@ public static class CloudTelegramRecovery
                     group.Any(c => spent.Contains((legacySources[group.Key], c.AttemptId.ToString("D"))))) continue;
                 var second = group.Min(Second);
                 var first = group.Where(c => Second(c) == second).ToArray();
+                HashSet<Guid>? imported = null;
                 if (first.Length > 1)
                 {
                     // Imported records preserve microsecond chronology. Their Inbox revisions were filled from the
                     // Topic at import, not captured at completion. The archive identifies those attempts.
-                    imported ??= (await snapshot.ListAsync<CloudLegacyRow>("legacy-sql:ProcessingCompletions:", ct))
-                        .Select(row => row.Id("AttemptId")).ToHashSet();
+                    archivedAttempts ??= ArchivedAttemptIdsAsync(snapshot, ct);
+                    imported = await archivedAttempts;
+                    if (imported is null) continue;
                     if (first.All(c => imported.Contains(c.AttemptId)))
                     {
                         var earliest = first.Min(c => c.CreatedAtUtc);
                         first = first.Where(c => c.CreatedAtUtc == earliest).ToArray();
+                        // Equal archive timestamps do not prove which report was first, even for two Review revisions.
+                        if (first.Length != 1) continue;
                     }
                 }
                 if (first.Length == 1) firstLegacy[group.Key] = first[0].AttemptId;

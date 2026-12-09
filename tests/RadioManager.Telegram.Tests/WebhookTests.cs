@@ -199,6 +199,23 @@ internal static class WebhookTests
         }
         object Mention(string text) => new { type = "mention", offset = text.IndexOf('@'), length = "@test_bot".Length };
         bool Ignored(JsonElement message) => TelegramMessageEligibility.IgnoreGroupMessage(message, botId, "test_bot");
+        foreach (var (original, expected, safe) in new[]
+        {
+            ("The shortlist is @river_news, @test_bot.", "The shortlist is @river_news, @test_bot.", true),
+            ("@test_bot, @river_news are the finalists.", "@test_bot, @river_news are the finalists.", true),
+            ("The council heard, @test_bot.", "The council heard, @test_bot.", false),
+            ("The bridge remains closed, @test_bot.", "The bridge remains closed.", true),
+            ("@test_bot: According to @river_news the ferry may reopen.", "According to @river_news the ferry may reopen.", true),
+            ("@test_bot reports the ferry reopened.", "@test_bot reports the ferry reopened.", true),
+            ("@test_bot: Reports from the harbor confirm the ferry reopened.", "Reports from the harbor confirm the ferry reopened.", true)
+        })
+        {
+            var message = Message(original, caption: true, image: true, entities: new[] {
+                new { type = "mention", offset = original.IndexOf("@test_bot", StringComparison.Ordinal), length = "@test_bot".Length } });
+            var addressing = TelegramMessageEligibility.HeadlineAddressing(message, botId, "test_bot", original)!;
+            Check(!Ignored(message) && addressing.NoPhotoFilenameAppended && addressing.WithoutAddress(original, out var eligible) == expected && eligible == safe,
+                "caption keeps story participants distinct from the addressee: " + original);
+        }
         // Deterministic gate cases extracted from MentionTests. No authorization, inference or Storage claims.
         var ignored = new List<(string Label, JsonElement Message)>
         {

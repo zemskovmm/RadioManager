@@ -60,19 +60,34 @@ public sealed class CloudWorker : IDisposable
         try
         {
             await Stage(token => telegram.DrainAsync(token, waitForPacing: true), TimeSpan.FromSeconds(120), CloudDiagnostic.TelegramUnavailable, ct);
-            await Stage(async token =>
-            {
-                // If the bounded pass ran out of time with sendable receipts, return to
-                // delivery rather than parking this single worker behind a slow model call.
-                // A remote throttle or retry deadline does not block editorial work.
-                if (!await telegram.HasPendingReceiptsAsync(token)) await dispatcher.DispatchAsync(token);
-            }, TimeSpan.FromSeconds(600), CloudDiagnostic.PreparationUnavailable, ct);
+            await Stage(PrepareAndDeliverReceiptsAsync, TimeSpan.FromSeconds(600), CloudDiagnostic.PreparationUnavailable, ct);
             await Stage(telegram.DrainAsync, TimeSpan.FromSeconds(120), CloudDiagnostic.TelegramUnavailable, ct);
         }
         finally { await vectorBatch; }
         ct.ThrowIfCancellationRequested();
         // Acknowledgement is last: remaining intake, retry, completion and vector intents retain a future wake.
         await new CloudReconciler(workspace).ReconcileAsync(ct, scheduleFuture: true);
+    }
+
+    private async Task PrepareAndDeliverReceiptsAsync(CancellationToken ct)
+    {
+        using var scheduling = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        await Task.WhenAll(PrepareAsync(), DeliverReceiptsAsync());
+
+        async Task PrepareAsync()
+        {
+            try { await dispatcher.DispatchAsync(ct); }
+            finally { await scheduling.CancelAsync(); }
+        }
+
+        async Task DeliverReceiptsAsync()
+        {
+            // Preparation completion stops scheduling, not an already claimed send. Join its
+            // original send/settlement path under the stage budget before the final Telegram drain.
+            try { await telegram.DrainReceiptsDuringPreparationAsync(scheduling.Token, ct); }
+            catch (OperationCanceledException) when (scheduling.IsCancellationRequested) { }
+            catch (Exception) when (!ct.IsCancellationRequested) { diagnostic(CloudDiagnostic.TelegramUnavailable); }
+        }
     }
 
     private async Task Stage(Func<CancellationToken, Task> action, TimeSpan budget, CloudDiagnostic failure, CancellationToken ct)

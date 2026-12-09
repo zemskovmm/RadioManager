@@ -228,7 +228,16 @@ public sealed partial class AzureWorkspace
     }
 
     public async Task<Stream> OpenAttachmentAsync(Guid id, CancellationToken ct = default)
-        => (await attachments.GetBlobClient(workspace + "/" + id.ToString("N") + ".blob").DownloadStreamingAsync(cancellationToken: ct)).Value.Content;
+    {
+        try
+        {
+            return (await attachments.GetBlobClient(workspace + "/" + id.ToString("N") + ".blob").DownloadStreamingAsync(cancellationToken: ct)).Value.Content;
+        }
+        catch (RequestFailedException e) when (e.Status == 404 && e.ErrorCode == BlobErrorCode.BlobNotFound.ToString())
+        {
+            throw new FileNotFoundException("Attachment not found in storage.", e);
+        }
+    }
 
     internal async Task<byte[]> ReadRecordAsync(string version, CancellationToken ct)
     {

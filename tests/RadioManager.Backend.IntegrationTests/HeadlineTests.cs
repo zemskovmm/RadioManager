@@ -126,7 +126,11 @@ static class HeadlineTests
         var libraryNotes = string.Join(' ', Enumerable.Repeat("The county library maintains historical maps for readers.", 8));
         var busConflict = "The bus authority no longer publishes schedules for residents.\n\nFor context, the bus authority publishes local timetables for residents. " + libraryNotes;
         Check(busConflict.Length > 500, "contradictory reference-style context exceeds the title limit");
+        const string disputedFare = "The ferry will be free. Operators say it may cost $5.";
+        const string disputedAdmission = "Festival entry is complimentary. Organizers report it might cost 8 euros.";
         foreach (var (submission, expected) in new (string, string?)[] {
+            (disputedFare, disputedFare),
+            (disputedAdmission + " Operators meet Monday.", disputedAdmission),
             (noteWithVideoCheck, standalone),
             (anotherHeading + "\n\n" + string.Join("\n\n", videoParagraphs), anotherHeading),
             (guideHeading + "\n\n" + string.Join("\n\n", Enumerable.Repeat(guideBody, 7)) + "\n\n" + guideAside, guideHeading),

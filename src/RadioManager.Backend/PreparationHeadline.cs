@@ -11,11 +11,13 @@ internal static class PreparationHeadline
     private const string TrailingMetadata = @"(?<=[.!?][""”’]?)(?: +(?:https?://\S+|@[A-Za-z0-9_]+))+$";
     // Recognize detachable background, not all possible qualifications. An unknown
     // continuation (e.g. “Weather permitting.”) stays with the claim, or we abstain.
-    private const string Schedule = @"(?:(?:\p{Lu}\p{L}+|The \p{L}+) (?:will meet|meets?)|(?:A further|Another|The next) (?:notice|update|bulletin) (?:is due|will follow)) (?:on )?(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|tomorrow)";
+    private const string Day = @"(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|tomorrow)";
+    private const string Schedule = @"(?:(?:\p{Lu}\p{L}+|The \p{L}+) (?:will meet|meets?)|(?:A further|Another|The next) (?:notice|update|bulletin) (?:is due|will follow)) (?:on )?" + Day;
     private const string Measure = @"(?:costs?|serves?|seats?|holds?|covers?)";
     private const string ReportedMeasure = @"(?:The )?\p{L}+(?: \p{L}+)? (?:said|says?|reported|reports?|estimated|estimates?) (?:that )?it (?:may |might |could |will )?" + Measure +
-        @" \p{Sc}?\d[\d,]*(?:\.\d+)?(?: (?:thousand|million|billion))?(?: \p{L}+){0,2}(?:, but (?:that|the) (?:estimate|figure) is (?:not confirmed|unconfirmed))?";
-    private const string BackgroundTail = @"(?<=[.!?])(?: +(?:" + Schedule + "|" + ReportedMeasure + @")\.)+$";
+        @" \p{Sc}?\d[\d,]*(?:\.\d+)?(?: (?:thousand|million|billion))?(?: (?:dollars?|euros?|pounds?|residents?|people|visitors?|passengers?|seats?))?(?:, but (?:that|the) (?:estimate|figure) is (?:not confirmed|unconfirmed))?";
+    private const string PlainOpening = @"\A(?:[\p{L}’'-]+ ){1,12}(?:opened|reopened|opens|reopens) (?:an?|the) [\p{L}’'-]+(?: (?:on )?" + Day + @")?\.\z";
+    private const string OpeningQualifier = @"\b(?:no|not|never|free|complimentary|price|fees?|fares?|charges?|paid|zero|capacity|budget|estimate|may|might|could|if|unless|until|after|before|while|without|said|says?|reports?|reported|claims?|claimed|alleged|" + Measure + @")\b";
     private const string Abbreviation = @"\b(?:\p{L}|Mr|Mrs|Ms|Dr|Prof|St|Mt|Rep|Sen|Gov|Rev|vs|etc|No|Fig|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec)\.$";
     private const string HeadingLine = @"^\p{Lu}[\p{L}\p{M}'’\-]*(?: \p{L}[\p{L}\p{M}'’\-]*){1,9}$";
     private const string DependentEnding = @"\b(?:and|or|but|to|of|from|if|unless|because|и|или|но|для|при|если|что|по словам)[.!?]?$";
@@ -72,12 +74,15 @@ internal static class PreparationHeadline
             // Without a heading or independent review, don't discard source prose to fit.
             // Even a paragraph marked “For context” can qualify or contradict the first.
             if (text.Length > TitleLimit) continue;
-            if (!separateParagraph && Regex.Match(text, BackgroundTail, RegexOptions.CultureInvariant) is { Success: true } tail)
+            if (!separateParagraph)
             {
-                var lead = text[..tail.Index];
-                // Don't detach a new figure from a lead that is itself about a figure.
-                if (!Regex.IsMatch(lead, Abbreviation, CaseInsensitive) &&
-                    !(Regex.IsMatch(tail.Value, ReportedMeasure) && Regex.IsMatch(lead, @"\d|\p{Sc}|\b(?:" + Measure + @"|price|capacity|estimate|budget)\b", CaseInsensitive))) text = lead;
+                var schedule = Regex.Match(text, @"(?<=[.!?])(?: +" + Schedule + @"\.)+\z", RegexOptions.CultureInvariant);
+                if (schedule.Success && !Regex.IsMatch(text.AsSpan(0, schedule.Index), Abbreviation, CaseInsensitive)) text = text[..schedule.Index];
+                // Figures can contradict a claim without digits (e.g. “entry is complimentary”).
+                // Detach them only from an independent opening event, never from an unknown claim.
+                var figures = Regex.Match(text, @"(?<=[.!?])(?: +" + ReportedMeasure + @"\.)+\z", RegexOptions.CultureInvariant);
+                if (figures.Success && Regex.IsMatch(text.AsSpan(0, figures.Index), PlainOpening, CaseInsensitive)
+                    && !Regex.IsMatch(text.AsSpan(0, figures.Index), OpeningQualifier, CaseInsensitive)) text = text[..figures.Index];
             }
             if (IsNewsTitle(text, topic.Attachments, rejectTrailingMetadata: !telegram) && text[^1] is not (',' or ':' or ';' or '…')
                 && !text.EndsWith("...", StringComparison.Ordinal) && !Regex.IsMatch(text, DependentEnding, CaseInsensitive)

@@ -338,6 +338,7 @@ public static class CloudTelegramTests
         await RevocationAndBindingAsync(workspace, runtime, telegram, teamEditor, webEditor, check);
         await RecoveryCoverageAsync(workspace, check);
         await LegacyReadyChronologyAsync(workspace, check);
+        await MalformedLegacyAttemptsAsync(check);
     }
 
     private static async Task RevocationAndBindingAsync(AzureWorkspace workspace, CloudTelegramRuntime runtime, TelegramHttp telegram,
@@ -629,23 +630,25 @@ public static class CloudTelegramTests
         var histories = new[]
         {
             // The archived format keeps microseconds but gives Inbox the Topic's import-time revision, not the completion revision.
-            (Message: 610L, Imported: true, FirstAt: stamp.AddMilliseconds(100), LaterAt: stamp.AddMilliseconds(200), FirstRevision: 9L, FirstPending: true),
-            (Message: 611L, Imported: true, FirstAt: stamp, LaterAt: stamp, FirstRevision: 9L, FirstPending: true),
+            (Message: 610L, Imported: true, FirstFolder: SystemFolder.Inbox, FirstAt: stamp.AddMicroseconds(100), LaterAt: stamp.AddMicroseconds(101), FirstRevision: 9L, FirstPending: true),
+            (Message: 611L, Imported: true, FirstFolder: SystemFolder.Inbox, FirstAt: stamp, LaterAt: stamp, FirstRevision: 9L, FirstPending: true),
             // A native cloud server time is only precise to the second; its saved revisions are authoritative within that second.
-            (Message: 612L, Imported: false, FirstAt: stamp.AddMilliseconds(200), LaterAt: stamp.AddMilliseconds(100), FirstRevision: 1L, FirstPending: true),
-            (Message: 613L, Imported: true, FirstAt: stamp, LaterAt: stamp.AddSeconds(1), FirstRevision: 9L, FirstPending: false)
+            (Message: 612L, Imported: false, FirstFolder: SystemFolder.Inbox, FirstAt: stamp.AddMilliseconds(200), LaterAt: stamp.AddMilliseconds(100), FirstRevision: 1L, FirstPending: true),
+            (Message: 613L, Imported: true, FirstFolder: SystemFolder.Inbox, FirstAt: stamp, LaterAt: stamp.AddSeconds(1), FirstRevision: 9L, FirstPending: false),
+            (Message: 614L, Imported: true, FirstFolder: SystemFolder.Review, FirstAt: stamp, LaterAt: stamp, FirstRevision: 1L, FirstPending: true)
         };
         var seeded = await workspace.MutateAsync((tx, _) =>
         {
             var result = new Dictionary<long, (Guid TopicId, CloudCompletionRecord First, CloudCompletionRecord Later)>();
-            foreach (var (message, imported, firstAt, laterAt, firstRevision, firstPending) in histories)
+            foreach (var (message, imported, firstFolder, firstAt, laterAt, firstRevision, firstPending) in histories)
             {
                 var topic = Guid.NewGuid(); var source = Source(Editor, message);
                 CloudRecords.SetTopic(tx, new Topic(topic, "Original lead", "Currently edited title", "Prepared", "Telegram", source, 9,
                     new(SystemFolder.Review, null, null), []));
                 tx.Set("source:" + CloudTelegramRecords.Hash(source), new CloudSourceRecord(source, topic));
                 tx.Set(CloudTelegramRecords.OriginKey(source), new CloudTelegramOrigin(source, bot, Editor, message, Editor, "editor"));
-                var first = new CloudCompletionRecord(Guid.NewGuid(), topic, source, "First saved headline", SystemFolder.Inbox, firstAt, null, firstRevision);
+                var first = new CloudCompletionRecord(Guid.NewGuid(), topic, source, "First saved headline", firstFolder, firstAt,
+                    firstFolder == SystemFolder.Review ? Guid.NewGuid().ToString("N") : null, firstRevision);
                 var later = new CloudCompletionRecord(Guid.NewGuid(), topic, source, "Later Review headline", SystemFolder.Review, laterAt, reviewToken, 3);
                 result.Add(message, (topic, first, later));
                 foreach (var row in new[] { first, later })
@@ -688,7 +691,8 @@ public static class CloudTelegramTests
             (610L, true, "restart sends the earlier imported Inbox report, not the newer Review with a lower saved revision"),
             (611L, false, "tied imported Inbox and Review snapshots cannot authorize a reply using a synthetic revision"),
             (612L, true, "native cloud ready snapshots within one second retain the order of actual revisions"),
-            (613L, false, "restart cannot substitute a pending later report for an earlier snapshot without send intent")
+            (613L, false, "restart cannot substitute a pending later report for an earlier snapshot without send intent"),
+            (614L, false, "exact archived Review timestamp ties do not authorize a report even with distinct revisions and tokens")
         })
         {
             var (topic, first, later) = seeded[message];
@@ -698,7 +702,8 @@ public static class CloudTelegramTests
             check((expectedReply ? bodies is [var body] && IsReply(body, Editor, message,
                         $"First saved headline\nFinal location: Inbox\nOpen lead: https://console.example.test/?topic={topic:D}", keyboard: false) &&
                     await snapshot.GetAsync<CloudTelegramDelivery>(firstKey) is { State: "Sent", Text: "First saved headline\nFinal location: Inbox" }
-                    : bodies.Length == 0 && await snapshot.GetAsync<CloudTelegramDelivery>(firstKey) is null or { State: "Rejected" }) &&
+                    : bodies.Length == 0 && await snapshot.GetAsync<CloudTelegramDelivery>(firstKey) is null or { State: "Rejected" } &&
+                      !snapshot.Keys("telegram-legacy-ready:" + CloudTelegramRecords.Hash(first.SourceUniqueId!)).Any()) &&
                 await snapshot.GetAsync<CloudTelegramDelivery>(laterKey) is { State: "Rejected" } &&
                 await snapshot.GetAsync<CloudCompletionRecord>(CloudRecords.CompletionKey(first.AttemptId)) == first &&
                 await snapshot.GetAsync<CloudCompletionRecord>(CloudRecords.CompletionKey(later.AttemptId)) == later &&
@@ -706,6 +711,68 @@ public static class CloudTelegramTests
                 !snapshot.Keys(Signal(firstKey)).Any() && !snapshot.Keys(Signal(laterKey)).Any(), label);
         }
         check(telegram.Bodies.Count == 2 && !HasTelegramWake(snapshot, bot), "legacy chronology recovery admits only the two proven first reports across repeated restart");
+    }
+
+    private static async Task MalformedLegacyAttemptsAsync(Action<bool, string> check)
+    {
+        const long bot = 905, ambiguous = 620, independent = 621;
+        const string archiveKey = "legacy-sql:ProcessingCompletions:000000000001";
+        var storage = Environment.GetEnvironmentVariable("RADIOMANAGER_TEST_STORAGE") ?? throw new InvalidOperationException("Use the isolated Storage fixture.");
+        async Task<AzureWorkspace> Empty()
+        {
+            var workspace = AzureWorkspace.FromConnectionString(storage, "history" + Guid.NewGuid().ToString("N")[..16], "radiomanagertests");
+            await workspace.InitializeAsync(); return workspace;
+        }
+        var source = await Empty();
+        var attempts = await source.MutateAsync((tx, _) =>
+        {
+            tx.Set("migration-gate", new CloudMigrationGate(true, []));
+            var tied = new List<Guid>();
+            foreach (var message in new[] { ambiguous, independent })
+            {
+                var topic = Guid.NewGuid(); var id = Source(Editor, message);
+                CloudRecords.SetTopic(tx, new Topic(topic, "Retained original", "Edited", "Prepared", "Telegram", id, 3, new(SystemFolder.Inbox, null, null), []));
+                tx.Set("source:" + CloudTelegramRecords.Hash(id), new CloudSourceRecord(id, topic));
+                tx.Set(CloudTelegramRecords.OriginKey(id), new CloudTelegramOrigin(id, bot, Editor, message, Editor, "editor"));
+                var stamp = new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+                for (var revision = 1; revision <= (message == ambiguous ? 2 : 1); revision++)
+                {
+                    var attempt = Guid.NewGuid();
+                    tx.Set(CloudRecords.CompletionKey(attempt), new CloudCompletionRecord(attempt, topic, id, "Saved", SystemFolder.Inbox, stamp, null, revision));
+                    CloudRecords.Signal(tx, "delivery", attempt.ToString("D"));
+                    if (message == ambiguous) tied.Add(attempt);
+                }
+            }
+            return Task.FromResult(tied);
+        });
+        var idCell = new { Name = "AttemptId", Value = attempts[0].ToString("D") };
+        foreach (var (label, cells) in new (string, object?)[]
+        {
+            ("empty GUID", new[] { new { Name = "AttemptId", Value = Guid.Empty.ToString("D") } }),
+            ("missing cell", Array.Empty<object>()), ("duplicate cells", new[] { idCell, idCell }), ("absent cells", null),
+            ("null value", new[] { new { Name = "AttemptId", Value = (string?)null } }),
+            ("non-D GUID", new[] { new { Name = "AttemptId", Value = attempts[0].ToString("N") } }),
+            ("padded GUID", new[] { new { Name = "AttemptId", Value = " " + Guid.NewGuid().ToString("D") } }),
+            ("wrong JSON type", new[] { new { Name = "AttemptId", Value = 123 } })
+        })
+        {
+            var historical = new { Table = "ProcessingCompletions", Ordinal = 1, Cells = cells };
+            await source.MutateAsync((tx, _) => { tx.Set(archiveKey, historical); return Task.FromResult(true); });
+            await using var archive = WorkspaceArchive.PrivateTemporaryFile();
+            await CloudBackup.ExportAsync(source, archive); archive.Position = 0;
+            var restored = await Empty(); await CloudBackup.RestoreAsync(restored, archive);
+            using var telegram = new TelegramHttp(); using var client = new HttpClient(telegram);
+            using (var worker = new CloudTelegramRuntime(restored, Options(bot), client)) await worker.DrainAsync(default, waitForPacing: true);
+            var settled = await restored.ReadAsync();
+            using (var restart = new CloudTelegramRuntime(restored, Options(bot), client)) await restart.DrainAsync();
+            using var evidence = await settled.GetAsync<JsonDocument>(archiveKey);
+            check(telegram.Bodies.ToArray() is [var body] && RepliesTo(body, Editor, independent) &&
+                attempts.All(id => !settled.Keys(CloudTelegramRecords.DeliveryKey(bot, id.ToString("D"))).Any()) &&
+                !settled.Keys("telegram-legacy-ready:" + CloudTelegramRecords.Hash(Source(Editor, ambiguous))).Any() &&
+                !settled.Keys($"telegram-send:{bot}:accepted~").Any() && !settled.Keys("signal:delivery:").Any() && !HasTelegramWake(settled, bot) &&
+                evidence?.RootElement.GetRawText() == JsonSerializer.Serialize(historical) && (await restored.ReadAsync()).Generation == settled.Generation,
+                "malformed archived attempt (" + label + ") withholds ambiguous replay, preserves evidence and allows independent recovery");
+        }
     }
 
     private static CloudTelegramOptions Options(long bot) => new(bot, "radio_test", "synthetic", () => Users, PublicOrigin);
