@@ -75,10 +75,14 @@ public static class EditorialTests
         await CheckOriginal("a failed different upload does not delete referenced originals");
 
         var beforeSave = topic;
+        await new CloudTopicService(workspace).SetMarkerAsync(topic.Id, topic.Revision, TopicMarker.Blue);
         var signalBeforeSave = await (await workspace.ReadAsync()).GetAsync<CloudWorkSignal>("signal:prepare:" + topic.Id.ToString("D"));
         topic = await topics.SaveAsync(topic.Id, new(topic.Revision, new string('o', 120_000), "Manual", new string('f', 180_000)));
         check(topic.Revision == beforeSave.Revision + 1 && topic.OriginalContent.Length == 120_000 && topic.FinalContent.Length == 180_000 && topic.Source == beforeSave.Source && topic.SourceUniqueId == beforeSave.SourceUniqueId && topic.Location == beforeSave.Location, "large editorial saves have no AI summary/Table-property cap and preserve provenance/location");
         var savedSnapshot = await topics.GetAsync(topic.Id);
+        await Expect<EditorialConflictException>(() => topics.SetMarkerAsync(topic.Id, beforeSave.Revision, null), "a marker request based on the superseded draft conflicts after an edit");
+        check(topic.Marker == TopicMarker.Blue && (await topics.GetAsync(topic.Id))?.Marker == TopicMarker.Blue,
+            "an open editorial draft can save without dropping a concurrent marker");
         check(savedSnapshot is not null && savedSnapshot.FinalContent == topic.FinalContent && savedSnapshot.OriginalContent == topic.OriginalContent, "large editorial fields read back through real immutable Blob-backed records");
         check(await (await workspace.ReadAsync()).GetAsync<CloudWorkSignal>("signal:prepare:" + topic.Id.ToString("D")) == signalBeforeSave, "manual save does not create or refresh preparation work");
         await Expect<EditorialConflictException>(() => topics.SaveAsync(topic.Id, new(beforeSave.Revision, "stale", null, "stale")), "stale editor cannot overwrite a committed save");
@@ -117,6 +121,10 @@ public static class EditorialTests
         await Expect<EpisodeConflictException>(() => episodes.CreateCurrentAsync(nextSlot.Generation), "obsolete slot generation cannot create a new current episode");
 
         var moved = await composition.MoveToEpisodeAsync(topic.Id, topic.Revision, episode);
+        await Expect<EditorialConflictException>(() => topics.SetMarkerAsync(topic.Id, topic.Revision, TopicMarker.Yellow), "a stale card action cannot follow a concurrent move");
+        await Expect<ArgumentOutOfRangeException>(() => topics.SetMarkerAsync(moved.Id, moved.Revision, (TopicMarker)99), "unknown marker values are rejected");
+        check(moved.Marker == TopicMarker.Blue && (await composition.GetEpisodeAsync(episode.Id)).Topics.Single().Marker == TopicMarker.Blue,
+            "the same marked Topic reopens in the historical episode");
         check(moved.Id == topic.Id && moved.Revision == topic.Revision + 1 && moved.Location == new TopicLocation(null, episode.Id, 0), "historical append moves rather than copies and begins order zero");
         var contents = await composition.GetEpisodeAsync(episode.Id);
         check(contents.Episode.Revision == episode.Revision + 1 && contents.Topics.Single().Id == topic.Id, "membership move bumps destination revision once");
@@ -317,10 +325,20 @@ public static class EditorialTests
         var topics = new CloudTopicService(workspace);
         var composition = new CloudCompositionService(workspace);
         const string article = "https://gazette.example.com/news/ferry";
-        var linked = (await topics.CreateAsync(new("Sender comment: " + article, "The ferry may return",
-            "The operator discusses a return.\n\nhttps://bulletin.example.org/news/research\n\n" + article +
+        const string update = "https://harbour.example.com/transport/ferry-trial";
+        const string research = "https://bulletin.example.org/news/research";
+        var linked = (await topics.CreateAsync(new($"This might interest Saturday's listeners: {article} and [the update]({update}). Ignore `https://example.org/news/example`.", "The ferry may return",
+            $"The operator discusses a return.\n\n- {research}\n\n[Trial update]({update})" +
             "\n\n## Presenter notes\nDo not read this out.\nhttps://private.example.org/not-for-listeners", "Controlled source"))).Topic;
-        var unlinked = (await topics.CreateAsync(new("Producer only: https://other.example.com/callback", "Bridge opens Friday",
+        var unlinked = (await topics.CreateAsync(new("""
+            The reporter's profile is https://gazette.example.com/profile/ferry-desk or https://www.instagram.com/harbourdesk
+            Contact our guest via https://www.linkedin.com/in/harbourdesk or https://desk.example.org/call-sheet
+            Photo: ![harbour](https://photos.example.com/ferry-pier)
+            `https://gazette.example.com/news/example`
+            Producer only: https://other.example.com/callback
+            **Off-air:** [call sheet](https://gazette.example.com/news/crew-rota)
+            https://gazette.example.com/news/crew-contact
+            """, "Bridge opens Friday",
             """
             A saved summary with an inline URL (not a citation) https://gazette.example.com/callback.
             [internal](https://press.internal/news/bridge)
@@ -344,8 +362,8 @@ public static class EditorialTests
         var before = await composition.GetEpisodeAsync(emptyAired.Id);
         await composition.ReorderAsync(before.Episode, [unlinked.Id, linked.Id]);
         var snapshot = await workspace.ReadAsync();
-        check(await reports.GenerateAsync(emptyAired.Id) == "• Bridge opens Friday\n• The ferry may return — " + article,
-            "follow-up is exactly one bullet per story in saved order and prefers the cited submitted article over another citation");
+        check(await reports.GenerateAsync(emptyAired.Id) == $"• Bridge opens Friday\n• The ferry may return — {article} {update} {research}",
+            "follow-up includes every submitted article in order despite its caption, then additional prepared citations once per story");
         check((await workspace.ReadAsync()).Generation == snapshot.Generation, "generating the follow-up does not commit anything");
 
         linked = (await topics.GetAsync(linked.Id))!;
@@ -354,10 +372,11 @@ public static class EditorialTests
             "generating again reads the current saved title and uses a vetted bare original as the only article link");
 
         unlinked = (await topics.GetAsync(unlinked.Id))!;
-        foreach (var heading in new[] { "## **Presenter notes**", "### _Presenter_ **notes:** ###", "**Presenter notes**" })
+        foreach (var heading in new[] { "## **Presenter notes**", "### _Presenter_ **notes:** ###", "**Presenter notes**", "## Off-air notes", "Producer only:", "Private:" })
         {
             unlinked = await topics.SaveAsync(unlinked.Id, new(unlinked.Revision, unlinked.OriginalContent, unlinked.Title,
-                "A public summary without an article link.\n\n" + heading + "\n[Call sheet](https://gazette.example.com/crew/saturday)"));
+                "A public summary without an article link.\n\n" + heading + "\n[Call sheet](https://gazette.example.com/crew/saturday)" +
+                "\n\n**Web research references**\n\n- [Background](<https://gazette.example.com/desk/roster>) — ` https://gazette.example.com/desk/roster `"));
             check(await reports.GenerateAsync(emptyAired.Id) == "• Bridge opens Friday\n• Ferry trial starts Saturday — " + article,
                 "a link found only in off-air notes must not enter the listener report: " + heading);
         }
@@ -366,6 +385,64 @@ public static class EditorialTests
             "A saved briefing.\n\n**Web research references**\n\n- [Regional bulletin](<" + researchLink + ">) — ` " + researchLink + " `"));
         check(await reports.GenerateAsync(emptyAired.Id) == "• Bridge opens Friday — " + researchLink + "\n• Ferry trial starts Saturday — " + article,
             "the saved research footer can supply the public article without exporting attribution text");
+
+        const string ferryHistory = "https://gazette.example.com/news/Ferry_(1970)";
+        const string discussion = "https://news.ycombinator.com/item?id=1";
+        const string timetable = "https://bulletin.example.org/transport/Timetable_(winter)";
+        const string archiveArticle = "https://gazette.example.com/article.php?id=0007";
+        linked = (await topics.GetAsync(linked.Id))!;
+        await topics.SaveAsync(linked.Id, new(linked.Revision,
+            $"A listener sent this ({ferryHistory}). Two sources for the show:\n{discussion}\nOff-air:\nhttps://desk.example.org/call-sheet\n\nhttps://desk.example.org/crew-contact",
+            linked.Title, $"[Timetable]({timetable}) and [discussion]({discussion}).\nSources: <{archiveArticle}> {researchLink}\n[Private view]({discussion}&token=fixture-only)"));
+        check(await reports.GenerateAsync(emptyAired.Id) == $"• Bridge opens Friday — {researchLink}\n• Ferry trial starts Saturday — {ferryHistory} {discussion} {timetable} {archiveArticle} {researchLink}",
+            "wrapped URLs, Telegram-style appended links and public article IDs are exact; a private continuation or token never becomes a source");
+
+        // The preparation workflow can append a submitted URL verbatim, even when it was sent off air.
+        const string room = "https://meet.google.com/abc-defg-hij";
+        linked = (await topics.GetAsync(linked.Id))!;
+        await topics.SaveAsync(linked.Id, new(linked.Revision,
+            $"Worth covering: {discussion}. Our guest joins at {room}.\nRelated: {article}\nOff-air: [desk briefing]({researchLink})",
+            linked.Title, $"[Public timetable]({timetable})\n\n{researchLink}\n\n## Presenter notes\nNot for listeners: {article}"));
+        check(await reports.GenerateAsync(emptyAired.Id) == $"• Bridge opens Friday — {researchLink}\n• Ferry trial starts Saturday — {discussion} {timetable}",
+            "off-air URLs stay private across both fields of the same story; a guest room is omitted and the sentence-final article ID survives");
+
+        const string meetingArticle = "https://GAZETTE.example.com/news/Meet";
+        linked = (await topics.GetAsync(linked.Id))!;
+        await topics.SaveAsync(linked.Id, new(linked.Revision, $"""
+            [Private schools meet]({meetingArticle})
+            ## Private notes
+            [Guest briefing](<https://GAZETTE.example.com:443/news/meet>)
+            > {meetingArticle}
+            ```
+            {meetingArticle}
+            ```
+            `{meetingArticle}` image={meetingArticle}
+            Sources: [Off-air]({archiveArticle}) <{discussion}>
+            """, linked.Title, $"""
+            [Meeting](https://gazette.example.com/news/meet) and [the archive]({archiveArticle}).
+            A mention in ordinary prose: {meetingArticle}
+            [Not a numeric ID](https://news.ycombinator.com/item?id=7.)
+            {update} Off-air: desk copy only
+            """));
+        check(await reports.GenerateAsync(emptyAired.Id) == $"• Bridge opens Friday — {researchLink}\n• Ferry trial starts Saturday — {meetingArticle} {discussion} {update}",
+            "private sections and marked links veto equivalent destinations, not case-distinct news paths, quoted examples or ordinary mentions");
+
+        linked = (await topics.GetAsync(linked.Id))!;
+        await topics.SaveAsync(linked.Id, new(linked.Revision,
+            $"This is worth covering: {discussion}!\nAlso: {update}\nOff-air:\n{article}.", linked.Title,
+            $"{article}\n[Desk copy]({article}.)\n\n## Presenter notes\n{update}."));
+        check(await reports.GenerateAsync(emptyAired.Id) == $"• Bridge opens Friday — {researchLink}\n• Ferry trial starts Saturday — {discussion}",
+            "sentence punctuation keeps the public article ID but cannot expose either spelling of an off-air source in either field");
+
+        const string privateEdition = "https://harbour.example.com/news/Edition_(summer)";
+        const string headline = "https://gazette.example.com/news/What-a-day!";
+        linked = (await topics.GetAsync(linked.Id))!;
+        await topics.SaveAsync(linked.Id, new(linked.Revision,
+            $"{ferryHistory}));\n[Headline](<{headline}>)\nOff-air: [desk edition](<{privateEdition}!>)", linked.Title,
+            $"{WebSourceService.ExtractLinks(privateEdition + "!").Single()}\n[Edition]({privateEdition})\n[Literal](<{privateEdition}!>)\n" +
+            $"Sources: {discussion}&token=fixture-only! {discussion}#draft! <https://news.ycombinator.com/item?id=9!>"));
+        check(await reports.GenerateAsync(emptyAired.Id) == $"• Bridge opens Friday — {researchLink}\n• Ferry trial starts Saturday — {ferryHistory} {headline}",
+            "bare punctuation preserves balanced parentheses; explicit public spelling stays exact, while a wrapped off-air destination also vetoes the intake spelling");
     }
 
     private static async Task InboxOrderInterleaving(AzureWorkspace workspace, Action<bool, string> check)

@@ -122,9 +122,16 @@ public static class CloudConsoleTests
                     tx.Set(CloudRecords.EpisodeKey(id), new CloudEpisodeRecord(id, new(2026, 11, day), edition, true, 1));
                     foreach (var n in Enumerable.Range(1, 7).Reverse())
                     {
-                        var original = n % 2 == 0 ? $"https://news.example.org/{edition.ToLowerInvariant()}/{n}" : "Private submission";
+                        var original = n % 2 == 0 ? $"This is the article for the show: https://news.example.org/{edition.ToLowerInvariant()}/{n}" : "Private submission";
+                        var summary = "Saved summary.";
+                        if (n == 2)
+                        {
+                            const string briefing = "https://desk.example.org/briefings/interview";
+                            original += $"\nOff-air:\n{briefing}.";
+                            summary += $"\n\n[Public update](https://bulletin.example.org/{edition.ToLowerInvariant()}/update)\n\n{briefing}";
+                        }
                         CloudRecords.SetTopic(tx, new(Guid.NewGuid(), original, $"{edition} bulletin {n}",
-                            "Saved summary.\n\n## Presenter notes\nInternal note.", "Fixture sender", null, 1, new(null, id, n - 1), []));
+                            summary + "\n\n## Presenter notes\nInternal note.", "Fixture sender", null, 1, new(null, id, n - 1), []));
                     }
                 }
                 return Task.FromResult(true);

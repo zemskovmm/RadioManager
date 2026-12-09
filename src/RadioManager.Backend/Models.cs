@@ -2,7 +2,8 @@ using System.Text.RegularExpressions;
 
 namespace RadioManager.Backend;
 
-public enum SystemFolder { RawInput, AiProcessing, Inbox, Review, Duplicates, ParsingErrors }
+public enum SystemFolder { RawInput, AiProcessing, Inbox, Review, Duplicates, ParsingErrors, Rejected }
+public enum TopicMarker { Red, Orange, Yellow, Green, Blue, Indigo, Violet }
 public static class SystemFolderLabels
 {
     public static string DisplayName(this SystemFolder folder) => folder switch
@@ -18,7 +19,8 @@ public sealed record Topic(Guid Id, string OriginalContent, string? Title, strin
     string? SourceUniqueId, long Revision, TopicLocation Location, IReadOnlyList<AttachmentInfo> Attachments)
 {
     public DateTime? NewsDateUtc { get; init; }
-    // Inbox projection of the retained sender's display fields, not the editorial Source.
+    public TopicMarker? Marker { get; init; }
+    // Workspace card projection of the retained sender's display fields, not the editorial Source.
     public string? SenderDisplayName
     {
         get;

@@ -4,25 +4,57 @@ namespace RadioManager.Backend;
 
 internal static partial class ReportArticleLink
 {
-    internal static string? Find(Topic topic)
+    internal static IEnumerable<string> FindAll(Topic topic)
     {
-        var citations = Citations(topic.FinalContent).ToArray();
-        if (citations.Length == 0)
+        // Preparation can repeat a submitted URL. Read both fields' explicit restrictions before emitting either.
+        var withheldOrEmitted = new HashSet<Uri>();
+        var publicLinks = new List<Uri>();
+        foreach (var (literal, bare, restricted) in Citations(topic.OriginalContent, submitted: true).Concat(Citations(topic.FinalContent)))
         {
-            // Without editorial corroboration the whole original must be a standalone article URL.
-            // A URL embedded in a private message, caption, or callback note is not enough.
-            var bare = topic.OriginalContent.Trim();
-            return IsPublicArticleCandidate(bare) ? bare : null;
+            var intake = WebSourceService.TrimLinkPunctuation(literal);
+            var prose = BareSpelling(literal, intake);
+            if (restricted)
+            {
+                // Only a veto gets aliases. Preparation may append the intake spelling even for a Markdown destination.
+                Withhold(literal);
+                if (prose != literal) Withhold(prose);
+                if (intake != prose) Withhold(intake);
+            }
+            else if (ArticleUri(bare ? prose : literal) is { } url) publicLinks.Add(url);
         }
 
-        var submitted = WebSourceService.ExtractLinks(topic.OriginalContent);
-        return citations.FirstOrDefault(citation => submitted.Contains(citation, StringComparer.Ordinal)) ?? citations[0];
+        foreach (var url in publicLinks)
+            if (withheldOrEmitted.Add(url)) yield return url.OriginalString;
+
+        void Withhold(string spelling) { if (ArticleUri(spelling) is { } url) withheldOrEmitted.Add(url); }
     }
 
-    private static IEnumerable<string> Citations(string markdown)
+    private static string BareSpelling(string literal, string intake)
+    {
+        if (intake.Length == literal.Length) return literal;
+        var end = intake.Length;
+        if (literal.AsSpan(end).Contains(')'))
+        {
+            // In Ferry_(1970)). the first ')' belongs to the URL, even though intake stripped both.
+            var depth = 0;
+            for (var i = 0; i < literal.Length; i++)
+                if (literal[i] == '(') depth++;
+                else if (literal[i] == ')' && depth > 0) { depth--; if (i >= end) end = i + 1; }
+        }
+        // A final '?' can end a sentence. Never drop a nonempty query to manufacture a public path.
+        var query = literal.IndexOf('?');
+        if (query >= end && query < literal.Length - 1) return literal;
+        return end == intake.Length ? intake : literal[..end];
+    }
+
+    private enum OffAir { None, Paragraph, Section, Remainder }
+    private enum Footer { Body, Entries, Ended }
+
+    private static IEnumerable<(string Literal, bool Bare, bool Restricted)> Citations(string markdown, bool submitted = false)
     {
         string? fence = null;
-        var researchFooter = false;
+        var footer = Footer.Body;
+        var offAir = OffAir.None;
         foreach (var raw in markdown.ReplaceLineEndings("\n").Split('\n'))
         {
             var line = raw.Trim();
@@ -36,52 +68,153 @@ internal static partial class ReportArticleLink
                 fence = line[..line.TakeWhile(c => c == line[0]).Count()];
                 continue;
             }
-            if (PresenterNotesHeading().IsMatch(line)) yield break;
             if (raw.StartsWith('\t') || raw.StartsWith("    ", StringComparison.Ordinal) || line.StartsWith('>')) continue;
-            if (line == ResearchReferences.FooterHeading.Trim()) { researchFooter = true; continue; }
-            if (researchFooter && line.Length != 0 && !line.StartsWith("- ", StringComparison.Ordinal)) yield break;
-            if (IsPublicArticleCandidate(line)) yield return line;
-            // The generated editorial body uses bare links or Markdown citations. The provider
-            // footer also has inert originals: only read its clickable citation or legacy bare entry.
-            if (researchFooter || !line.Contains('`'))
-                foreach (Match match in Citation().Matches(line))
-                    if (IsPublicArticleCandidate(match.Groups["url"].Value)) yield return match.Groups["url"].Value;
-            if (researchFooter && line.StartsWith("- ", StringComparison.Ordinal) && line.LastIndexOf(" — ", StringComparison.Ordinal) is var separator && separator >= 0)
+            if (line.Length == 0) { if (offAir == OffAir.Paragraph) offAir = OffAir.None; continue; }
+            if (line == ResearchReferences.FooterHeading.Trim())
             {
-                var url = line[(separator + 3)..];
-                if (IsPublicArticleCandidate(url)) yield return url;
+                if (offAir != OffAir.None) offAir = OffAir.Remainder;
+                if (footer != Footer.Ended || offAir != OffAir.None) footer = Footer.Entries;
+                continue;
+            }
+            if (footer == Footer.Entries)
+            {
+                if (line.StartsWith("- ", StringComparison.Ordinal))
+                {
+                    // A provider entry includes attribution; its title and inert original are not editorial labels.
+                    if (line.Contains(" — ", StringComparison.Ordinal))
+                    {
+                        if (FooterLink(line) is { } citation) yield return (citation, false, offAir != OffAir.None);
+                        continue;
+                    }
+                }
+                else footer = Footer.Ended; // Later prose is not a citation, but can still explicitly restrict a URL.
+            }
+            var heading = OffAirNotesHeading().Match(line);
+            if (heading.Success)
+            {
+                if (offAir != OffAir.Remainder) offAir = heading.Groups["privateSection"].Success ? OffAir.Section : OffAir.Remainder;
+                continue;
+            }
+            if (line.StartsWith("- ", StringComparison.Ordinal) || line.StartsWith("* ", StringComparison.Ordinal)) line = line[2..].TrimStart();
+            if (line.Contains('`')) line = InlineCode().Replace(line, " ").Trim();
+            var sourceLabel = SourceLabel().Match(line);
+            if (sourceLabel.Success)
+            {
+                if (offAir != OffAir.Remainder) offAir = OffAir.None;
+                line = line[sourceLabel.Length..];
+            }
+            var token = LinkToken().Match(line);
+            while (token.Success)
+            {
+                if (token.Groups["directive"].Success)
+                {
+                    var start = token.Index + token.Length;
+                    // A caption's text_link destinations may follow its label on separate lines.
+                    if (offAir is OffAir.None or OffAir.Paragraph)
+                        offAir = line.AsSpan(start).Trim(" \t*_~#").IsEmpty ? OffAir.Section : OffAir.Paragraph;
+                    // Start a new token boundary even when the URL directly follows the colon.
+                    token = LinkToken().Match(line, start, line.Length - start);
+                    continue;
+                }
+                var next = token.NextMatch();
+                var restricted = offAir != OffAir.None || token.Groups["privateCaption"].Success;
+                if (restricted || footer == Footer.Body)
+                {
+                    // A standalone prepared URL is a citation, including before an inline private aside.
+                    var standalone = token.Index == 0 && token.Groups["bare"].Success && (token.Length == line.Length ||
+                        next.Groups["directive"].Success && line.AsSpan(token.Length, next.Index - token.Length).IsWhiteSpace());
+                    if (TokenDestination(token, standalone || restricted || submitted || sourceLabel.Success) is { } url)
+                        yield return (url, token.Groups["bare"].Success, restricted);
+                }
+                token = next;
             }
         }
     }
 
-    private static bool IsPublicArticleCandidate(string value)
+    private static string? TokenDestination(Match match, bool allowBare)
+    {
+        if (match.Groups["discard"].Success) return null; // An image or escaped Markdown link.
+        if (match.Groups["url"] is { Success: true } url) return url.Value;
+        if (!allowBare) return null;
+        return match.Groups["wrapped"] is { Success: true } wrapped ? wrapped.Value : match.Groups["bare"].Value;
+    }
+
+    private static string? FooterLink(string line)
+    {
+        // Read a legacy bare entry or the primary clickable citation, never the inert original or attribution.
+        var separator = line.LastIndexOf(" — ", StringComparison.Ordinal);
+        if (separator < 2) return null;
+        var legacy = line[(separator + 3)..];
+        if (ArticleUri(legacy) is not null) return legacy;
+        var citation = line[2..separator];
+        if (citation.StartsWith('['))
+        {
+            var match = LinkToken().Match(citation);
+            if (match.Length == citation.Length) return TokenDestination(match, allowBare: false);
+        }
+        return legacy.StartsWith('`') ? null : legacy;
+    }
+
+    private static Uri? ArticleUri(string value)
     {
         // Offline vetting only: don't export opaque queries/fragments (which can carry private
         // access tokens), non-public destinations, protected app routes or direct media.
-        if (!value.StartsWith("https://", StringComparison.OrdinalIgnoreCase) && !value.StartsWith("http://", StringComparison.OrdinalIgnoreCase)) return false;
-        if (value.Any(c => char.IsWhiteSpace(c) || char.IsControl(c) || c is '<' or '>' or '\\' or '`' or '"' or '?' or '#')
-            || !Uri.TryCreate(value, UriKind.Absolute, out var uri) || !uri.IsWellFormedOriginalString()) return false;
+        if (!value.StartsWith("https://", StringComparison.OrdinalIgnoreCase) && !value.StartsWith("http://", StringComparison.OrdinalIgnoreCase)) return null;
+        if (value.Any(c => char.IsWhiteSpace(c) || char.IsControl(c) || c is '<' or '>' or '\\' or '`' or '"' or '#')
+            || !Uri.TryCreate(value, UriKind.Absolute, out var uri) || !uri.IsWellFormedOriginalString()) return null;
 
         try
         {
-            if (!WebSourceService.SafeUri(uri) || NonArticleHost().IsMatch(uri.IdnHost.TrimEnd('.'))) return false;
+            var host = uri.IdnHost.TrimEnd('.');
+            if (!WebSourceService.SafeUri(uri) || NonArticleHost().IsMatch(host)) return null;
             var path = Uri.UnescapeDataString(uri.AbsolutePath);
+            if (SocialHost().IsMatch(host) && path.Trim('/').Split('/') is [_] or ["in" or "company" or "people", _]) return null;
+            var query = value.IndexOf('?');
+            if (query >= 0)
+            {
+                // Reject the whole URL rather than constructing a different link by deleting parameters.
+                var articleEndpoint = ArticleEndpoint().IsMatch(path) || host.Equals("news.ycombinator.com", StringComparison.OrdinalIgnoreCase) && path == "/item";
+                if (!articleEndpoint || !NumericArticleId().IsMatch(value.AsSpan(query))) return null;
+            }
             return path.Trim('/').Length > 0 && !path.Any(c => char.IsControl(c) || c is '%' or '\\' or '?' or '#')
-                && !NonArticlePath().IsMatch(path);
+                && !NonArticlePath().IsMatch(path) ? uri : null;
         }
-        catch (UriFormatException) { return false; }
+        catch (UriFormatException) { return null; }
     }
 
+    [GeneratedRegex(@"\A\?id=[0-9]{1,19}\z", RegexOptions.CultureInvariant)]
+    private static partial Regex NumericArticleId();
+
+    [GeneratedRegex(@"/(?:article|story|news)(?:\.(?:php|aspx?))?/?\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ArticleEndpoint();
+
     // The notes label can stand alone or be a heading; Markdown emphasis doesn't make its links public.
-    [GeneratedRegex(@"^[#*_`~\s]*presenter[*_`~]*\s+[*_`~]*notes[#*_`~:\s]*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex PresenterNotesHeading();
+    private const string PrivateSection = @"private(?: callback| notes?| links?)?";
+    [GeneratedRegex(@"^[#*_`~\s]*(?:(?<privateSection>" + PrivateSection + @")|presenter[*_`~]*\s+[*_`~]*notes|(?:off[ -]air|(?:producer|presenter)[ -]only)(?:[*_`~]*\s+[*_`~]*notes?)?)[#*_`~:：\s]*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex OffAirNotesHeading();
 
-    [GeneratedRegex("""(?<![!\\])\[[^\[\]]+\]\((?:<(?<url>https?://[^\s<>]+)>|(?<url>https?://[^\s()<>]+))\)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex Citation();
+    [GeneratedRegex(@"(?<!\\)(?<ticks>`+).*?(?:\k<ticks>(?!`)|\z)", RegexOptions.CultureInvariant)]
+    private static partial Regex InlineCode();
 
-    [GeneratedRegex(@"(?:^|\.)(?:blob\.core\.windows\.net|dfs\.core\.windows\.net|file\.core\.windows\.net|drive\.google\.com|dropbox\.com|sharepoint\.com|t\.me|telegram\.me|youtu\.be|youtube\.com|vimeo\.com|soundcloud\.com)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^(?:sources?|articles?)\s*[:：]\s*", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex SourceLabel();
+
+    private const string NoteLabel = @"(?:presenter notes|(?:producer|presenter)[ -]only|off[ -]air(?: notes?)?|" + PrivateSection + @"|call[ -]?back|call[ -]sheet|attachments?)";
+    private const string Directive = @"(?<directive>(?<!\S)[#*_~]*" + NoteLabel + @"[*_~]*\s*[:：])";
+    private const string Caption = @"\[(?<privateCaption>\s*[*_~]*" + NoteLabel + @"[*_~]*\s*(?=[:：]|\]))?(?:\\.|[^\[\]\\])*\]";
+
+    // A closing parenthesis in a destination belongs to the URL only if it closes one of its own.
+    private const string BalancedUrl = """https?://(?>[^\s()<>`"\\]+|(?<depth>\()|(?<-depth>\)))+(?(depth)(?!))""";
+    [GeneratedRegex("""(?<discard>[!\\])?""" + Caption + """\((?:<(?<url>https?://[^\s<>]+)>|(?<url>""" + BalancedUrl + """))\)""" +
+        """|(?<!\S)(?:<(?<url>https?://[^\s<>]+)>|\((?<wrapped>""" + BalancedUrl + """)\)|(?<quote>['"])(?<wrapped>https?://[^\s<>]+?)\k<quote>|(?<bare>https?://[^\s<>"`]+))|""" + Directive, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex LinkToken();
+
+    [GeneratedRegex(@"(?:^|\.)(?:blob\.core\.windows\.net|dfs\.core\.windows\.net|file\.core\.windows\.net|docs\.google\.com|drive\.google\.com|meet\.google\.com|dropbox\.com|sharepoint\.com|api\.telegram\.org|t\.me|telegram\.me|instagram\.com|tiktok\.com|youtu\.be|youtube\.com|vimeo\.com|soundcloud\.com)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex NonArticleHost();
 
-    [GeneratedRegex(@"/(?:admin|api|attachments?|audio|auth|downloads?|embed|images|internal|login|media|private|settings|signin(?:-google)?|streams?|uploads?|videos?|watch)(?:/|$)|\.(?:aac|avif|flac|gif|heic|ico|jpe?g|m3u8?|m4[av]|mkv|mov|mp[34]|og[agv]|opus|png|svg|tiff?|wav|web[mp])/?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?:^|\.)(?:facebook|linkedin|twitter|x)\.com$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex SocialHost();
+
+    [GeneratedRegex(@"/(?:admin|api|attachments?|audio|auth|callback|call[-_]?sheets?|contacts?|downloads?|embed|images|internal|login|media|off-air|private|profiles?|settings|signin(?:-google)?|streams?|uploads?|users?|videos?|watch)(?:/|$)|^/@[^/]+/?$|\.(?:aac|avif|docx?|flac|gif|heic|ico|jpe?g|m3u8?|m4[av]|mkv|mov|mp[34]|og[agv]|opus|pdf|png|svg|tiff?|wav|web[mp]|zip)/?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex NonArticlePath();
 }

@@ -43,8 +43,10 @@ public sealed class WebSourceService
         ArgumentNullException.ThrowIfNull(material);
         // Keep exact submitted URLs separately from Uri normalization and fetch outcomes.
         return Regex.Matches(material, @"https?://[^\s<>""\u0000-\u001f]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)
-            .Select(m => m.Value.TrimEnd('.', ',', ';', '!', '?', ')', ']', '}')).Where(s => s.Length > 0).Distinct(StringComparer.Ordinal).ToArray();
+            .Select(m => TrimLinkPunctuation(m.Value)).Where(s => s.Length > 0).Distinct(StringComparer.Ordinal).ToArray();
     }
+
+    internal static string TrimLinkPunctuation(string value) => value.TrimEnd('.', ',', ';', '!', '?', ')', ']', '}');
 
     public async Task<WebSourceResult> FetchAsync(string originalUrl, CancellationToken cancellationToken = default)
     {

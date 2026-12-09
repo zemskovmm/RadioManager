@@ -1,7 +1,7 @@
 @using RadioManager.Backend
 @using System.Globalization
 
-@if (Inbox)
+@if (Item.Location.Folder.HasValue)
 {
     var culture = BylineCulture();
     var date = Item.NewsDateUtc?.ToString("M", culture) ?? (culture.TwoLetterISOLanguageName switch
@@ -18,7 +18,7 @@ else
 
 @code {
     [Parameter, EditorRequired] public Topic Item { get; set; } = default!;
-    [Parameter] public bool Inbox { get; set; }
+
     [CascadingParameter(Name = "InboxLanguage")] public string? InboxLanguage { get; set; }
 
     private CultureInfo BylineCulture()

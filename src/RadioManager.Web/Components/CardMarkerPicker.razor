@@ -1,0 +1,27 @@
+@using RadioManager.Backend
+
+<button type="button" class="card-marker-toggle" popovertarget="@PaletteId" aria-label="@($"Color marker for {Title}")"
+        title="@($"Color marker: {Value?.ToString() ?? "None"}")" disabled="@Disabled"><ConsoleIcon Name="more" /></button>
+<div id="@PaletteId" class="marker-palette" popover="auto" role="group" aria-label="Card color">
+    <div class="marker-caption">Card color <span>@(Value?.ToString() ?? "None")</span></div>
+    <div class="marker-swatches">
+        @foreach (var color in Colors)
+        {
+            <button type="button" class="marker-swatch" data-marker="@color" aria-label="@color" title="@color"
+                    aria-pressed="@(Value == color ? "true" : "false")" disabled="@Disabled" popovertarget="@PaletteId" popovertargetaction="hide"
+                    @onclick="() => OnChange.InvokeAsync(color)">@if (Value == color) { <ConsoleIcon Name="review" /> }</button>
+        }
+    </div>
+    <button type="button" class="marker-clear" disabled="@(Disabled || Value is null)" popovertarget="@PaletteId" popovertargetaction="hide"
+            @onclick="() => OnChange.InvokeAsync((TopicMarker?)null)">Clear marker</button>
+</div>
+
+@code {
+    private static readonly TopicMarker[] Colors = Enum.GetValues<TopicMarker>();
+    [Parameter] public Guid TopicId { get; set; }
+    [Parameter, EditorRequired] public string Title { get; set; } = "";
+    [Parameter] public TopicMarker? Value { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public EventCallback<TopicMarker?> OnChange { get; set; }
+    private string PaletteId => $"card-marker-{TopicId:N}";
+}

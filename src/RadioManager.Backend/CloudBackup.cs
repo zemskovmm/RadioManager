@@ -61,6 +61,7 @@ public static class CloudBackup
         if (package.Manifest.Records.Any(x => x.Key == "legacy-catalog" || x.Key!.StartsWith("legacy-sql:", StringComparison.Ordinal)) &&
             !package.Manifest.Records.Any(x => x.Key == "migration-gate")) throw new InvalidDataException("SQL staging archive lacks its required migration gate.");
         var topics = new Dictionary<Guid, (long Revision, string? Source, DateTime? InlineDate)>();
+        var markedTopics = new HashSet<Guid>();
         var newsDates = new Dictionary<Guid, DateTime>();
         var locations = new Dictionary<Guid, CloudLocationRecord>(); var episodes = new Dictionary<Guid, CloudEpisodeRecord>();
         var inboxPositions = new Dictionary<Guid, long>();
@@ -94,6 +95,12 @@ public static class CloudBackup
                 var row = Decode<CloudNewsDate>(bytes, "TopicId", "NewsDateUtc");
                 if (!row.IsValid || key != CloudNewsDate.Key(row.TopicId) || !newsDates.TryAdd(row.TopicId, row.NewsDateUtc))
                     throw new InvalidDataException("Invalid Topic news date record.");
+            }
+            else if (key.StartsWith(CloudTopicMarker.Prefix, StringComparison.Ordinal))
+            {
+                var row = Decode<CloudTopicMarker>(bytes, "TopicId", "Marker");
+                if (!row.IsValid || key != CloudTopicMarker.Key(row.TopicId) || !markedTopics.Add(row.TopicId))
+                    throw new InvalidDataException("Invalid Topic marker record.");
             }
             else if (key.StartsWith("location:", StringComparison.Ordinal))
             {
@@ -159,6 +166,7 @@ public static class CloudBackup
             }
         }
         if (!topics.Keys.ToHashSet().SetEquals(locations.Keys)) throw new InvalidDataException("Topic and location recovery counts disagree.");
+        if (markedTopics.Any(id => !topics.ContainsKey(id))) throw new InvalidDataException("Topic marker recovery reference is missing.");
         foreach (var (id, date) in newsDates)
             if (!topics.TryGetValue(id, out var topic) || topic.InlineDate is DateTime inline && inline != date)
                 throw new InvalidDataException("Topic news date recovery reference is inconsistent.");

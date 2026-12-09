@@ -71,6 +71,8 @@ public static class HistoricalNewsDateTests
         var restored = await Task.WhenAll(ids[8..].Select(id => service.GetAsync(id)));
         check(restored.Select(t => t!.NewsDateUtc).SequenceEqual(wipDates),
             "non-null WIP Telegram inline dates require the retained message date both in Inbox and in Review");
+        check(restored.All(t => t!.SenderDisplayName == "Presenter"),
+            "the same retained sender is shown in Review and Inbox, even when the news date is unknown");
         check(inbox.Select(t => t.Id).SequenceEqual(new[] { ids[1], ids[0], ids[8] }.Concat(ids[2..8]).Append(ids[9])) &&
             inbox.All(t => t.Revision == 7) && (await target.ReadAsync()).Generation == before,
             "historical Inbox dates order known stories first with a stable undated tail and no read-time writes");

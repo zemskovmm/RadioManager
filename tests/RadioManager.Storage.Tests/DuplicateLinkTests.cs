@@ -11,10 +11,20 @@ static class DuplicateLinkTests
         var target = (await topics.CreateAsync(new("First lead", "Target title", "", "Controlled source"))).Topic;
         var subject = (await topics.CreateAsync(new("Similar lead", null, "", "Controlled source"))).Topic;
         var attempt = (await processing.TryClaimAsync(subject.Id, TimeSpan.FromMinutes(2)))!;
+        var active = (await topics.GetAsync(subject.Id))!;
+        var work = await processing.GetDiagnosticsAsync(subject.Id);
+        var marked = await topics.SetMarkerAsync(active.Id, active.Revision, TopicMarker.Indigo);
+        check(marked.Marker == TopicMarker.Indigo && marked.Revision == active.Revision && marked.Location == active.Location &&
+            marked.OriginalContent == active.OriginalContent && marked.FinalContent == active.FinalContent && marked.Title == active.Title &&
+            await processing.GetDiagnosticsAsync(subject.Id) == work,
+            "marking a Processing card keeps the original attempt, lease, location, revision and text");
         var review = await processing.PublishAsync(attempt, new("Prepared copy", "Prepared title", PreparationDisposition.Review,
             DuplicateTargetIds: [target.Id, subject.Id, Guid.NewGuid(), target.Id]));
         var reopened = AzureWorkspace.FromConnectionString(connection, workspace.Name, "radiomanagertests");
         var composition = new CloudCompositionService(reopened);
+        check(review.Marker == TopicMarker.Indigo && (await composition.GetFolderAsync(SystemFolder.Review)).Single(t => t.Id == subject.Id).Marker == TopicMarker.Indigo &&
+            (await new CloudTopicService(reopened).GetAsync(target.Id))?.Marker is null,
+            "the original attempt publishes normally and only its marked card reopens with the chosen color");
         check(review.Location.Folder == SystemFolder.Review && (await composition.GetDuplicateTargetsAsync(review.Id)).Select(t => t.Id).SequenceEqual([target.Id]),
             "duplicate links: reopened Review shows only the existing, non-self target of the committed attempt");
 
@@ -60,8 +70,11 @@ static class DuplicateLinkTests
         check((await composition.GetDuplicateTargetsAsync(oldMove.Id)).Count == 0,
             "duplicate links: a historical move without an original cannot confirm a Review suggestion");
         var oldRepeat = await Legacy(PreparationDisposition.Duplicates, [new(target.Id.ToString(), "ClearRepeat", false, "Same news")]);
-        check((await composition.GetDuplicateTargetsAsync(oldRepeat.Id)).Single().Id == target.Id,
-            "duplicate links: an original recorded in the historical automatic repeat is still available");
+        await topics.SetMarkerAsync(oldRepeat.Id, oldRepeat.Revision, TopicMarker.Red);
+        await topics.SetMarkerAsync(oldRepeat.Id, oldRepeat.Revision, null);
+        check((await topics.GetAsync(oldRepeat.Id)) is { Marker: null } cleared && cleared.Revision == oldRepeat.Revision &&
+            (await composition.GetDuplicateTargetsAsync(oldRepeat.Id)).Single().Id == target.Id,
+            "duplicate links: marking and clearing a historical automatic repeat preserve its revision-bound original");
 
         var ambiguous = await Legacy(PreparationDisposition.Review, [new(target.Id.ToString(), "Uncertain", false, "Possible repeat"),
             new(other.Id.ToString(), "Uncertain", false, "Another possible repeat")]);

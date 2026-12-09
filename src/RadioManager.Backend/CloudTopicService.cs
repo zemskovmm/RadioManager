@@ -79,6 +79,22 @@ public sealed class CloudTopicService(AzureWorkspace workspace) : ITopicService
         }, cancellationToken);
     }
 
+    public Task<Topic> SetMarkerAsync(Guid id, long expectedRevision, TopicMarker? marker, CancellationToken ct = default)
+    {
+        if (marker.HasValue && !Enum.IsDefined(marker.Value)) throw new ArgumentOutOfRangeException(nameof(marker));
+        return workspace.MutateAsync(async (tx, token) =>
+        {
+            var topic = await CloudRecords.TopicAsync(tx, id, token) ?? throw new KeyNotFoundException("Topic not found.");
+            if (topic.Revision != expectedRevision) throw new EditorialConflictException();
+            if (topic.Marker == marker) return topic;
+            // A tint must not invalidate an active title hold, duplicate decision or Telegram action.
+            var key = CloudTopicMarker.Key(id);
+            if (marker is TopicMarker color) tx.Set(key, new CloudTopicMarker(id, color));
+            else tx.Delete(key);
+            return topic with { Marker = marker };
+        }, ct);
+    }
+
     public async Task<Stream> OpenAttachmentAsync(Guid topicId, Guid attachmentId, CancellationToken cancellationToken = default)
     {
         var topic = await GetAsync(topicId, cancellationToken);

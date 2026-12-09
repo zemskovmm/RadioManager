@@ -15,21 +15,32 @@
     <aside class="navigation" aria-label="Workspace navigation">
         <div class="brand"><span class="brand-mark"><ConsoleIcon Name="radio" /></span><span>Radio Manager</span></div>
         <div class="nav-heading">Workspace</div>
-        @foreach (var folder in Enum.GetValues<SystemFolder>())
-        {
-            <button aria-label="@folder.DisplayName()" aria-describedby="folder-count-@folder" class="nav-row @(selectedFolder == folder ? "active" : "")" disabled="@NavigationLocked" @onclick="() => OpenFolder(folder)">
-                <ConsoleIcon Name="@FolderIcon(folder)" Class="nav-icon" />
-                <span class="nav-copy"><span>@folder.DisplayName()</span><small>@FolderDescription(folder)</small></span>
-                @if (folderCounts is not null)
-                { <span class="folder-count" id="folder-count-@folder">@folderCounts.GetValueOrDefault(folder)<span class="sr-only"> stories</span></span> }
-            </button>
-        }
-        <div class="nav-heading episodes-heading">Episodes</div>
-        <button aria-label="Current episode" class="nav-row episode @(currentSelected ? "active" : "")" disabled="@NavigationLocked" @onclick="OpenCurrent"><ConsoleIcon Name="play" Class="nav-icon" /><span class="nav-copy"><span>Current episode</span><small>Your programme in progress</small></span></button>
-        <div class="episode-history">
-            @foreach (var episode in history)
+        <div class="workspace-folders" id="workspace-folders">
+            @foreach (var folder in SystemFolders)
             {
-                <button class="nav-row episode historical @(selectedEpisode?.Id == episode.Id && !currentSelected ? "active" : "")" disabled="@NavigationLocked" @onclick="() => OpenHistory(episode.Id)"><ConsoleIcon Name="history" Class="nav-icon" /><span class="nav-copy"><span>@EpisodeName(episode)</span><small title="@episode.Theme">@episode.Theme</small></span></button>
+                if (!moreFolders && folder is not (SystemFolder.RawInput or SystemFolder.AiProcessing or SystemFolder.Inbox)) continue;
+                <button aria-label="@folder.DisplayName()" aria-describedby="folder-count-@folder" class="nav-row @(selectedFolder == folder ? "active" : "")" disabled="@NavigationLocked" @onclick="() => OpenFolder(folder)">
+                    <ConsoleIcon Name="@FolderIcon(folder)" Class="nav-icon" />
+                    <span class="nav-copy"><span>@folder.DisplayName()</span><small>@FolderDescription(folder)</small></span>
+                    @if (folderCounts is not null)
+                    { <span class="folder-count" id="folder-count-@folder">@folderCounts.GetValueOrDefault(folder)<span class="sr-only"> stories</span></span> }
+                </button>
+            }
+        </div>
+        <button type="button" class="folder-toggle nav-disclosure" aria-controls="workspace-folders" aria-expanded="@(moreFolders ? "true" : "false")" @onclick="() => moreFolders = !moreFolders">
+            <ConsoleIcon Name="chevron" />@(moreFolders ? "Fewer folders" : "More folders")
+        </button>
+        <button type="button" class="nav-heading episodes-heading nav-disclosure" aria-label="Episodes" aria-controls="episode-history" aria-expanded="@(showHistory ? "true" : "false")" @onclick="() => showHistory = !showHistory">
+            <ConsoleIcon Name="chevron" />Episodes
+        </button>
+        <button aria-label="Current episode" class="nav-row episode @(currentSelected ? "active" : "")" disabled="@NavigationLocked" @onclick="OpenCurrent"><ConsoleIcon Name="play" Class="nav-icon" /><span class="nav-copy"><span>Current episode</span><small>Your programme in progress</small></span></button>
+        <div class="episode-history" id="episode-history" hidden="@(!showHistory)">
+            @if (showHistory)
+            {
+                @foreach (var episode in history)
+                {
+                    <button class="nav-row episode historical @(selectedEpisode?.Id == episode.Id && !currentSelected ? "active" : "")" disabled="@NavigationLocked" @onclick="() => OpenHistory(episode.Id)"><ConsoleIcon Name="history" Class="nav-icon" /><span class="nav-copy"><span>@EpisodeName(episode)</span><small title="@episode.Theme">@episode.Theme</small></span></button>
+                }
             }
         </div>
         <section class="settings" aria-label="Settings">
@@ -106,14 +117,15 @@
                         var item = feed[index];
                         var held = HasTitleHoldShape(item);
                         <div class="feed-item" @key="item.Id"><div class="card-tile">
-                            <button data-topic-id="@item.Id" class="topic-card @(selected?.Id == item.Id ? "selected" : "")" disabled="@NavigationLocked" @onclick="() => Select(item.Id)">
+                            <button data-topic-id="@item.Id" data-marker="@item.Marker" class="topic-card @(selected?.Id == item.Id ? "selected" : "")" disabled="@NavigationLocked" @onclick="() => Select(item.Id)">
                                 <span class="card-heading"><ConsoleIcon Name="@(held ? "warning" : selectedFolder == SystemFolder.AiProcessing ? "processing" : "file")" Class="@(held ? "held-icon" : null)" />
-                                    @if (selectedFolder == SystemFolder.Inbox) { <span class="inbox-position" title="Inbox position">@(index + 1)</span> }
+                                    @if (selectedFolder is { } cardFolder) { <span class="card-position" title="@($"{cardFolder.DisplayName()} position")">@(index + 1)</span> }
                                     <strong title="@TitleOf(item)">@TitleOf(item)</strong></span>
                                 @if (held) { <small class="card-hold">@TitleHoldStatus</small> }
                                 <span class="excerpt">@Excerpt(item)</span>
-                                <span class="card-meta"><CardSource Item="item" Inbox="@(selectedFolder == SystemFolder.Inbox)" />@if (item.Attachments.Count > 0) { <small class="card-attachments"><ConsoleIcon Name="paperclip" />@item.Attachments.Count attachment@(item.Attachments.Count == 1 ? "" : "s")</small> }</span>
+                                <span class="card-meta"><CardSource Item="item" />@if (item.Attachments.Count > 0) { <small class="card-attachments"><ConsoleIcon Name="paperclip" />@item.Attachments.Count attachment@(item.Attachments.Count == 1 ? "" : "s")</small> }</span>
                             </button>
+                            <CardMarkerPicker TopicId="item.Id" Title="@TitleOf(item)" Value="item.Marker" Disabled="NavigationLocked" OnChange="color => SetMarker(item, color)" />
                             @if (CanOrder)
                             {
                                 <button class="card-grip" aria-label="Reorder @TitleOf(item)" aria-keyshortcuts="ArrowUp ArrowDown" title="Drag to reorder, or use the up and down arrow keys" aria-disabled="@((NavigationLocked || feed.Count < 2) ? "true" : "false")"><ConsoleIcon Name="grip" /></button>
@@ -156,13 +168,15 @@
 
                                     @if (selected.Location.Folder == SystemFolder.Review) { <button disabled="@ActionsLocked" @onclick="AcceptNews">Accept news</button><button disabled="@ActionsLocked" @onclick="RejectDuplicate">Reject as duplicate</button> }
                                     @if (selected.Location.Folder == SystemFolder.ParsingErrors) { <button disabled="@ActionsLocked" @onclick="RetryAi">Retry AI</button> }
+                                    @if (selected.Location.Folder is SystemFolder.Inbox or SystemFolder.Duplicates or SystemFolder.ParsingErrors)
+                                    { <button disabled="@ActionsLocked" @onclick="MoveToRejected">Move to Rejected</button> }
                                     @if (selected.Location.Folder == SystemFolder.AiProcessing) { <button disabled="@ActionsLocked" @onclick="StopAi">@(HeldForTitle ? "Move to Raw Input" : "Stop AI")</button> }
                                     else { <button disabled="@ActionsLocked" @onclick="Regenerate">Regenerate: clear FinalContent and start AI</button> }
                                     <div class="move-controls">
                                         <label for="move-destination">Move to</label>
                                         <select id="move-destination" @bind="destination" disabled="@ActionsLocked">
                                             <option value="">Choose destination</option>
-                                            @foreach (var folder in Enum.GetValues<SystemFolder>()) { <option value="folder:@folder" disabled="@(folder == SystemFolder.Inbox && string.IsNullOrWhiteSpace(selected.Title))">@folder.DisplayName()</option> }
+                                            @foreach (var folder in SystemFolders) { <option value="folder:@folder" disabled="@(folder == SystemFolder.Inbox && string.IsNullOrWhiteSpace(selected.Title))">@folder.DisplayName()</option> }
                                             <option value="current" disabled="@string.IsNullOrWhiteSpace(selected.Title)">Current episode</option>
                                             @foreach (var episode in history) { <option value="episode:@episode.Id">@EpisodeName(episode) · @episode.Id.ToString()[..8]</option> }
                                         </select>
@@ -359,6 +373,8 @@
     }
     private IReadOnlyList<Topic> feed = [];
     private IReadOnlyList<Episode> history = [];
+    private static readonly SystemFolder[] SystemFolders = Enum.GetValues<SystemFolder>();
+    private bool moreFolders, showHistory;
     private CurrentEpisode current = new(0, null);
     private Episode? selectedEpisode;
     private SystemFolder? selectedFolder;
@@ -433,8 +449,8 @@
     private string LocationHeading => selectedFolder is SystemFolder f ? f.DisplayName() : currentSelected ? "Current episode" : selectedEpisode is null ? "Episode" : EpisodeName(selectedEpisode);
     private IReadOnlyList<string> SourceLinks => selected is null ? [] : WebSourceService.ExtractLinks(selected.OriginalContent + "\n" + selected.FinalContent).Where(SafeMarkdown.IsExternal).ToArray();
 
-    private static string FolderIcon(SystemFolder f) => f switch { SystemFolder.RawInput => "raw-input", SystemFolder.AiProcessing => "processing", SystemFolder.Inbox => "inbox", SystemFolder.Review => "review", SystemFolder.Duplicates => "duplicates", _ => "warning" };
-    private static string FolderDescription(SystemFolder f) => f switch { SystemFolder.RawInput => "Waiting for preparation", SystemFolder.AiProcessing => "Active work and title holds", SystemFolder.Inbox => "Ready for your programme", SystemFolder.Review => "Possible duplicates to review", SystemFolder.Duplicates => "Retained duplicate material", _ => "Processing needs attention" };
+    private static string FolderIcon(SystemFolder f) => f switch { SystemFolder.RawInput => "raw-input", SystemFolder.AiProcessing => "processing", SystemFolder.Inbox => "inbox", SystemFolder.Review => "review", SystemFolder.Duplicates => "duplicates", SystemFolder.Rejected => "rejected", _ => "warning" };
+    private static string FolderDescription(SystemFolder f) => f switch { SystemFolder.RawInput => "Waiting for preparation", SystemFolder.AiProcessing => "Active work and title holds", SystemFolder.Inbox => "Ready for your programme", SystemFolder.Review => "Possible duplicates to review", SystemFolder.Duplicates => "Retained duplicate material", SystemFolder.Rejected => "Set aside by a presenter", _ => "Processing needs attention" };
     private static string DiagnosticTone(ProcessingDiagnostics? info) => info?.Stage switch { ProcessingStage.Failed => "status-error", ProcessingStage.Completed => "status-success", ProcessingStage.Retrying or ProcessingStage.NeedsTitle => "status-warning", ProcessingStage.Cancelled or ProcessingStage.AwaitingText or null => "status-neutral", _ => "status-active" };
     private static string DiagnosticIcon(ProcessingDiagnostics? info) => info?.Stage switch { ProcessingStage.Completed => "review", ProcessingStage.Failed or ProcessingStage.NeedsTitle => "warning", ProcessingStage.Cancelled or ProcessingStage.Retrying => "history", ProcessingStage.AwaitingText or null => "info", _ => "processing" };
     private static string DiagnosticHeading(ProcessingStage stage) => stage switch { ProcessingStage.Waiting => "Waiting for preparation", ProcessingStage.Acquired => "Processing started", ProcessingStage.Extracting => "Extracting source material", ProcessingStage.Preparing => "Preparing material", ProcessingStage.SimilarityReview => "Checking for similar topics", ProcessingStage.Retrying => "Waiting to retry", ProcessingStage.NeedsTitle => "Previous attempt needed a title", ProcessingStage.AwaitingText => "Previous attempt retained the picture without preparing a story", ProcessingStage.Completed => "Preparation completed", ProcessingStage.Failed => "Processing needs attention", ProcessingStage.Cancelled => "Processing cancelled", _ => stage.ToString() };
@@ -608,6 +624,23 @@
         catch { message = "Reordering could not be confirmed. Refresh to check the result."; }
         finally { saving = false; }
     }
+    private async Task SetMarker(Topic item, TopicMarker? color)
+    {
+        if (NavigationLocked || item.Marker == color) return;
+        saving = true; message = "";
+        try
+        {
+            if (!await CanWrite()) return;
+            var updated = await Topics.SetMarkerAsync(item.Id, item.Revision, color);
+            feed = feed.Select(t => t.Id == item.Id ? updated : t).ToArray();
+            if (selected?.Id == item.Id && selected.Revision == item.Revision) selected = updated;
+            message = color is null ? "Card marker cleared." : $"{color} marker saved.";
+        }
+        catch (Exception ex) when (ex is EditorialConflictException or KeyNotFoundException)
+        { message = "The story changed elsewhere. Refresh before marking it."; }
+        catch { message = "The marker change could not be confirmed. Refresh to check it."; }
+        finally { saving = false; }
+    }
     private async Task Remove(Topic item)
     {
         if (NavigationLocked || selectedEpisode is null) return;
@@ -623,6 +656,7 @@
         selectedEpisode?.Id == topic.Location.EpisodeId ? selectedEpisode.Revision : throw new EpisodeConflictException();
     private Task AddToCurrent() => Act((t, source) => Composition.AppendToCurrentAsync(t.Id, t.Revision, current, source));
     private Task AcceptNews() => Act((t, source) => Composition.MoveToFolderAsync(t.Id, t.Revision, SystemFolder.Inbox, source));
+    private Task MoveToRejected() => Act((t, source) => Composition.MoveToFolderAsync(t.Id, t.Revision, SystemFolder.Rejected, source), "Story moved to Rejected.");
     private Task RejectDuplicate() => BeginFiling(SystemFolder.Duplicates, confirmSoleCandidate: true);
     private Task BeginFiling(SystemFolder folder, bool confirmSoleCandidate = false)
     {

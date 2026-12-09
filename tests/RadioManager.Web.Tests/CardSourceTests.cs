@@ -28,18 +28,19 @@ internal static class CardSourceTests
             await Check(attribution, date, "en-GB", "11 November", displayName: unsafeName);
         foreach (var name in new[] { "J. Smith", "Anne St. John", "Anne J.", "J. R." })
             await Check(attribution, date, "en-GB", $"11 November · {name}", displayName: name);
-        await Check(attribution, date, "en-GB", attribution, inbox: false);
-        Console.WriteLine("Inbox card source rendering passed (localized dates, legacy date, private metadata, non-Inbox source).");
+        foreach (var folder in Enum.GetValues<SystemFolder>())
+            await Check(attribution, date, "en-GB", "11 November · Demon Smart", folder: folder, displayName: "Demon Smart");
+        await Check(attribution, date, "en-GB", attribution, folder: null);
+        Console.WriteLine("Card bylines passed in every workspace folder (localized dates, safe names, missing data); episode source preserved.");
 
-        Task Check(string source, DateTime? newsDate, string culture, string expected, bool inbox = true, string? displayName = null) => renderer.Dispatcher.InvokeAsync(async () =>
+        Task Check(string source, DateTime? newsDate, string culture, string expected, SystemFolder? folder = SystemFolder.Inbox, string? displayName = null) => renderer.Dispatcher.InvokeAsync(async () =>
         {
-            var topic = new Topic(Guid.Empty, "", null, "", source, null, 1, new(SystemFolder.Inbox, null, null), [])
+            var topic = new Topic(Guid.Empty, "", null, "", source, null, 1, new(folder, folder is null ? Guid.NewGuid() : null, null), [])
                 { NewsDateUtc = newsDate, SenderDisplayName = displayName };
             RenderFragment card = builder =>
             {
                 builder.OpenComponent<CardSource>(0);
                 builder.AddComponentParameter(1, nameof(CardSource.Item), topic);
-                builder.AddComponentParameter(2, nameof(CardSource.Inbox), inbox);
                 builder.CloseComponent();
             };
             var root = await renderer.RenderComponentAsync<CascadingValue<string>>(ParameterView.FromDictionary(new Dictionary<string, object?>
@@ -47,7 +48,7 @@ internal static class CardSourceTests
                 ["Name"] = "InboxLanguage", ["Value"] = culture, ["ChildContent"] = card
             }));
             var html = WebUtility.HtmlDecode(root.ToHtmlString());
-            var wanted = inbox ? $"<small class=\"card-source\">{expected}</small>" : $"<small class=\"card-source\" title=\"{source}\">{expected}</small>";
+            var wanted = folder.HasValue ? $"<small class=\"card-source\">{expected}</small>" : $"<small class=\"card-source\" title=\"{source}\">{expected}</small>";
             if (html != wanted) throw new InvalidOperationException($"Expected {wanted}; rendered {html}");
         });
     }

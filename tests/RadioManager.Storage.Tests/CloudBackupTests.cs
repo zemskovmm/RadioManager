@@ -202,6 +202,7 @@ public static class CloudBackupTests
             (await new CloudCompositionService(heldTarget).GetDuplicateTargetsAsync(held.Id)).Single().Id == originalTopic.Id &&
             (await (await heldTarget.ReadAsync()).GetAsync<CloudCompletionRecord>(CloudRecords.CompletionKey(owner.AttemptId)))?.TopicRevision == resolved.Revision,
             "restored title hold files the retained draft with the original comparison and attempt");
+        await TopicMarkerBackupTests.RunAsync(Empty, check);
     }
 
     private static async Task Reject(Func<Task> operation)

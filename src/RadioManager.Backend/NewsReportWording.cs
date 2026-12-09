@@ -35,8 +35,8 @@ internal static class ListenerFollowUp
         return string.Join('\n', topics.Select(topic =>
         {
             var title = topic.Title!.Trim().ReplaceLineEndings(" ");
-            var link = ReportArticleLink.Find(topic);
-            return link is null ? "• " + title : "• " + title + " — " + link;
+            var links = string.Join(' ', ReportArticleLink.FindAll(topic));
+            return links.Length == 0 ? "• " + title : "• " + title + " — " + links;
         }));
     }
 }

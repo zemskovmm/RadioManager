@@ -16,6 +16,13 @@ internal sealed record CloudNewsDate(Guid TopicId, DateTime NewsDateUtc)
     internal static string Key(Guid id) => Prefix + id.ToString("D");
     internal bool IsValid => TopicId != Guid.Empty && NewsDateUtc.Kind == DateTimeKind.Utc && NewsDateUtc != default;
 }
+// Presentation-only: never write this record from an editorial save, move or preparation attempt.
+internal sealed record CloudTopicMarker(Guid TopicId, [property: JsonRequired] TopicMarker Marker)
+{
+    internal const string Prefix = "topic-marker:";
+    internal static string Key(Guid id) => Prefix + id.ToString("D");
+    internal bool IsValid => TopicId != Guid.Empty && Enum.IsDefined(Marker);
+}
 public sealed record CloudLocationRecord(Guid TopicId, SystemFolder? Folder, Guid? EpisodeId, long? EpisodeOrder);
 internal sealed record CloudInboxPosition(Guid TopicId, long Position);
 public sealed record CloudEpisodeRecord(Guid Id, DateOnly? BroadcastDate, string? Theme, bool Aired, long Revision);
@@ -44,17 +51,19 @@ public static class CloudRecords
         var topic = await snapshot.GetAsync<CloudTopicRecord>(TopicKey(id), ct);
         if (topic is null) return null;
         var location = await snapshot.GetAsync<CloudLocationRecord>(LocationKey(id), ct) ?? throw new InvalidDataException("Committed topic location is missing.");
+        var marker = await snapshot.GetAsync<CloudTopicMarker>(CloudTopicMarker.Key(id), ct);
+        if (marker is not null && (marker.TopicId != id || !marker.IsValid)) throw new InvalidDataException("Invalid committed Topic marker.");
         var telegram = topic.SourceUniqueId?.StartsWith("telegram:", StringComparison.Ordinal) == true;
         var directPhoto = telegram && topic.Attachments.Any(a => PreparationInput.IsTelegramPhoto(a.Kind, a.MediaType, a.FileName)) &&
             await snapshot.GetAsync<SubmissionAddressing>(SubmissionAddressing.Key(id), ct) is { NoPhotoFilenameAppended: true };
-        var inbox = location.Folder == SystemFolder.Inbox;
+        var workspaceCard = location.Folder.HasValue;
         // A WIP Telegram inline date may be worker or migration time. Resolve it from the message even outside Inbox.
         var storedDate = topic.NewsDateUtc is null ? await snapshot.GetAsync<CloudNewsDate>(CloudNewsDate.Key(id), ct) : null;
-        var byline = telegram && (inbox || storedDate is null) ? await InboxOrder.TelegramBylineAsync(snapshot, topic, ct) : default;
+        var byline = telegram && (workspaceCard || storedDate is null) ? await InboxOrder.TelegramBylineAsync(snapshot, topic, ct) : default;
         var date = storedDate?.NewsDateUtc ?? (telegram ? byline.Date : topic.NewsDateUtc);
         return new(topic.Id, topic.OriginalContent, topic.Title, topic.FinalContent, topic.Source, topic.SourceUniqueId,
             topic.Revision, new(location.Folder, location.EpisodeId, location.EpisodeOrder), topic.Attachments)
-            { NoPhotoFilenameAppended = directPhoto, NewsDateUtc = date, SenderDisplayName = inbox ? byline.SenderName : null };
+            { Marker = marker?.Marker, NoPhotoFilenameAppended = directPhoto, NewsDateUtc = date, SenderDisplayName = workspaceCard ? byline.SenderName : null };
     }
     public static async Task<Episode?> EpisodeAsync(WorkspaceSnapshot snapshot, Guid id, CancellationToken ct = default)
     {

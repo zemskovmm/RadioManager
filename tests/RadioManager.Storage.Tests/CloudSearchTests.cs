@@ -95,7 +95,8 @@ public static class CloudSearchTests
         check(answer.Contains(target.ToString(), StringComparison.Ordinal) && answer.Contains("semantic coverage is incomplete", StringComparison.Ordinal), "cloud radio query: semantic-only evidence and limitations reach the response");
         check(await radio.AnswerAsync(new("unsupported", null)) == RadioQuery.Guidance, "cloud radio query: unsupported operations retain the closed guidance contract");
         foreach (var (folder, label) in new[] { (SystemFolder.RawInput, "Raw Input"), (SystemFolder.AiProcessing, "Processing"),
-            (SystemFolder.Inbox, "Inbox"), (SystemFolder.Review, "Review"), (SystemFolder.Duplicates, "Duplicates"), (SystemFolder.ParsingErrors, "Parsing Errors") })
+            (SystemFolder.Inbox, "Inbox"), (SystemFolder.Review, "Review"), (SystemFolder.Duplicates, "Duplicates"), (SystemFolder.ParsingErrors, "Parsing Errors"),
+            (SystemFolder.Rejected, "Rejected") })
         {
             await workspace.MutateAsync((tx, _) => { tx.Set(CloudRecords.LocationKey(target), new CloudLocationRecord(target, folder, null, null)); return Task.FromResult(true); });
             check((await radio.AnswerAsync(new("locate", target.ToString()))).EndsWith(" — " + label, StringComparison.Ordinal), "locate reports the current presenter folder: " + label);

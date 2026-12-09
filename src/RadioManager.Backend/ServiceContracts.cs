@@ -7,6 +7,7 @@ public interface ITopicService
     Task<Topic?> GetAsync(Guid id, CancellationToken cancellationToken = default);
     Task<(Topic? Topic, SubmissionAddressing? Addressing)> GetForPreparationAsync(Guid topicId, CancellationToken ct = default);
     Task<Topic> SaveAsync(Guid id, EditTopic edit, CancellationToken cancellationToken = default);
+    Task<Topic> SetMarkerAsync(Guid id, long expectedRevision, TopicMarker? marker, CancellationToken ct = default);
     Task<Stream> OpenAttachmentAsync(Guid topicId, Guid attachmentId, CancellationToken cancellationToken = default);
 }
 

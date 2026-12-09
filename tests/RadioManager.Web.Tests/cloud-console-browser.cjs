@@ -67,6 +67,50 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     check(await page.locator('#topic-title').inputValue() === 'Cloud editable item' &&
       await page.locator('.location-header h1').innerText() === 'Inbox', 'approved callback selects exactly that lead in Inbox');
     await signal('assert-opened');
+    const markedCard = page.locator('.topic-card:not(.selected)').first();
+    const markedId = await markedCard.getAttribute('data-topic-id');
+    const markedTitle = await markedCard.locator('.card-heading strong').innerText();
+    const rainbow = ['Red', 'Orange', 'Yellow', 'Green', 'Blue', 'Indigo', 'Violet'];
+    const markerControl = id => row(page, id).getByRole('button', {name: /^Color marker for /});
+    const palette = page.getByRole('group', {name: 'Card color', exact: true});
+    check(await markerControl(markedId).count() === 1, 'an unselected news card has its own color control');
+    async function setMarker(id, color) {
+      await markerControl(id).click();
+      await palette.getByRole('button', {name: color ?? 'Clear marker', exact: true}).click();
+      await page.waitForFunction(({id, color}) => {
+        const c = document.querySelector(`.topic-card[data-topic-id="${id}"]`);
+        return c && !c.disabled && (c.dataset.marker ?? null) === color;
+      }, {id, color});
+    }
+    const faceColor = id => row(page, id).locator('.topic-card').evaluate(c => getComputedStyle(c).backgroundColor);
+    const surfaces = new Set([await faceColor(markedId)]);
+    for (const color of rainbow) { await setMarker(markedId, color); surfaces.add(await faceColor(markedId)); }
+    check(surfaces.size === 8 && await linkedCard.isVisible() && await linkedCard.getAttribute('data-marker') === null, 'seven choices tint only the chosen card and leave the open editor alone');
+    await markerControl(markedId).click();
+    const swatches = palette.locator('.marker-swatches');
+    check(await swatches.getByRole('button', {pressed: true}).getAttribute('aria-label') === 'Violet' && await swatches.locator('button[aria-pressed="false"]').count() === 6, 'the palette names all seven choices and identifies the current marker');
+    await page.screenshot({path: path.join(f.evidence, 'card-marker.png')});
+    await page.keyboard.press('Escape');
+    await palette.waitFor({state: 'hidden'});
+    const folderNames = () => page.locator('.navigation .nav-row:not(.episode):visible').evaluateAll(rows => rows.map(r => r.getAttribute('aria-label')));
+    const more = page.getByRole('button', {name: 'More folders', exact: true});
+    const fewer = page.getByRole('button', {name: 'Fewer folders', exact: true});
+    const historyToggle = page.getByRole('button', {name: 'Episodes', exact: true});
+    const historicalRows = page.locator('.navigation .historical:visible');
+    const currentRow = page.getByRole('button', {name: 'Current episode', exact: true});
+    check((await folderNames()).join() === 'Raw Input,Processing,Inbox' && await historicalRows.count() === 0 && await currentRow.isVisible(), 'default sidebar shows just the three primary folders and the current episode');
+    await more.click();
+    await fewer.waitFor();
+    check((await folderNames()).join() === 'Raw Input,Processing,Inbox,Review,Duplicates,Parsing Errors,Rejected' && await historicalRows.count() === 0, 'More folders reveals every secondary folder without opening episode history');
+    await historyToggle.click();
+    await historicalRows.first().waitFor();
+    await fewer.click();
+    await more.waitFor();
+    check((await folderNames()).length === 3 && await historicalRows.count() === 3, 'hiding the extra folders does not collapse episode history');
+    await historyToggle.click();
+    await historicalRows.first().waitFor({state: 'hidden'});
+    check(await currentRow.isVisible() && await linkedCard.isVisible(), 'collapsing Episodes leaves the current episode and selection accessible');
+    passed.push('Independent folder and episode disclosures keep the three primary folders and current episode visible');
     const bylines = await page.locator('.topic-card .card-source').evaluateAll(nodes => nodes.map(n => [n.textContent.trim(), n.outerHTML]));
     check(bylines.length === 3 && bylines.every(([text, html]) => text && !html.includes('Fixture presenter')) &&
       (await page.locator('.topic-meta').innerText()).includes('Fixture presenter'), 'selected and unselected Inbox cards omit free-form Source, including tooltips; the editor retains it');
@@ -81,7 +125,11 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     await page.locator('#topic-title').fill('Keep this lead draft');
     await page.locator('#final-content').fill('Unfinished editor notes');
     await page.getByRole('button', {name: 'Discard changes', exact: true}).waitFor();
-    check(await add.isDisabled() && await regenerate.count() === 0, 'adding cannot discard a dirty lead and regeneration is not offered');
+    check(await add.isDisabled() && await markerControl(markedId).isDisabled() && await regenerate.count() === 0, 'adding and marking cannot discard a dirty lead and regeneration is not offered');
+    await more.click(); await fewer.click(); await historyToggle.click(); await historicalRows.first().waitFor();
+    await historyToggle.click(); await historicalRows.first().waitFor({state: 'hidden'});
+    check(await linkedCard.isVisible() && await page.locator('#topic-title').inputValue() === 'Keep this lead draft' &&
+      await page.locator('#final-content').inputValue() === 'Unfinished editor notes', 'sidebar disclosures leave an unsaved draft intact');
     await page.evaluate(url => Blazor.navigateTo(url), f.reviewUrl);
     await page.getByRole('status').filter({hasText: 'Finish the current action or discard edits'}).waitFor();
     check(page.url() === leadUrl && await linkedCard.count() === 1 && await page.locator('#topic-title').inputValue() === 'Keep this lead draft' &&
@@ -113,6 +161,7 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     passed.push('Interactive query change preserves draft and selection; malformed/missing links never substitute; plain root still opens Current episode');
 
     async function location(name) {
+      if (['Review', 'Duplicates', 'Parsing Errors', 'Rejected'].includes(name) && await more.isVisible()) await more.click();
       await page.getByRole('button', {name, exact: true}).click();
       await page.waitForFunction(name => document.querySelector('.location-header h1')?.textContent === name && document.querySelector('.feed')?.getAttribute('aria-busy') === 'false', name);
     }
@@ -137,7 +186,13 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
       if (!(await menu.evaluate(element => element.open))) await menu.locator('summary').click();
     }
     const ids = () => page.locator('.topic-card').evaluateAll(elements => elements.map(e => e.dataset.topicId));
+    async function checkFolderCards(name) {
+      const cards = await page.locator('.topic-card').evaluateAll(nodes => nodes.map(c => ({n: c.querySelector('.card-position')?.textContent,
+        byline: c.querySelector('.card-source')?.textContent, rawTooltip: c.querySelector('.card-source')?.hasAttribute('title')})));
+      check(cards.length && cards.every(({n, byline, rawTooltip}, i) => Number(n) === i + 1 && byline && !rawTooltip && !/Fixture|@|\b\d{4}\b/.test(byline)), name + ' shows numbered cards and a date/safe-sender byline');
+    }
     await location('Review'); await select(f.review, 'Cloud review item');
+    await checkFolderCards('Review');
     check((await page.locator('.topic-meta').innerText()).includes('Review'), 'interactive folder/Topic selection reads Cloud location');
     check(await page.locator('.diagnostic-error').count() === 0, 'a successful retry does not display its old failure as a current error');
     await page.getByText('Workflow diagnostics', {exact: true}).click();
@@ -159,6 +214,7 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     await picker.getByRole('button', {name: /Link to Archive cloud item/}).click();
     const original = page.getByRole('region', {name: 'Duplicate of', exact: true}).getByRole('link', {name: /Archive cloud item/});
     await original.waitFor();
+    await checkFolderCards('Duplicates');
     check(await original.getAttribute('href') === '/?topic=' + f.archive && await page.getByRole('region', {name: 'Duplicate of', exact: true}).getByRole('link').count() === 1 && await page.locator('.location-header h1').innerText() === 'Duplicates', 'rejection keeps only the chosen original on the Duplicate');
     passed.push('Review compares the recorded candidate in a separate tab and rejection retains the original link');
     await search('semanticneedle');
@@ -174,8 +230,9 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     passed.push('Independent semantic-only archive result and textual search during embedding outage');
 
     await location('Inbox'); await select(f.topic, 'Cloud editable item');
+    await checkFolderCards('Inbox');
     const inbox = await ids();
-    const positions = p => p.locator('.topic-card .inbox-position').allTextContents();
+    const positions = p => p.locator('.topic-card .card-position').allTextContents();
     check(inbox.length === 3 && (await positions(page)).join() === '1,2,3', 'three Inbox stories have contiguous visible positions');
     const keyboardGrip = row(page, inbox[1]).getByRole('button', {name: /^Reorder /});
     await keyboardGrip.press('ArrowUp'); await waitOrder(page, [inbox[1], inbox[0], inbox[2]]);
@@ -281,12 +338,15 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     await page.screenshot({path: path.join(f.evidence, 'episode-news-report.png'), fullPage: true});
     await page.getByRole('button', {name: 'Close report', exact: true}).click();
     const generate = page.getByRole('button', {name: 'Generate news report', exact: true});
+    check(await historicalRows.count() === 0, 'airing and opening a historical report do not silently expand the sidebar');
+    await historyToggle.click();
     for (const [date, edition] of [[/02 Nov 2026/, 'Harbour'], [/03 Nov 2026/, 'Valley']]) {
       await page.getByRole('button', {name: date}).click();
       const firstStory = page.locator('.topic-card').filter({hasText: `${edition} bulletin 1`});
       await firstStory.waitFor();
       const bullets = Array.from({length: 7}, (_, i) => `• ${edition} bulletin ${i + 1}` +
         (i % 2 === 1 ? ` — https://news.example.org/${edition.toLowerCase()}/${i + 1}` : ''));
+      bullets[1] += ` https://bulletin.example.org/${edition.toLowerCase()}/update`;
       await generate.click(); await checkCopy(bullets.join('\n'));
       await page.getByRole('button', {name: 'Close report', exact: true}).click();
       if (edition === 'Valley') {
@@ -311,7 +371,10 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
       (await ids()).join(',') === [f.topic, f.running].join(','), 'same generated link resolves renamed Topic in its current historical location');
     passed.push('Same generated link selects the renamed Topic after Inbox-to-historical move');
     passed.push('Airing shortcut opens a copyable, ordered news report for the correct episode');
+    await setMarker(f.topic, 'Orange');
+    const episodeTint = await faceColor(f.topic);
     await select(f.running, 'Cloud running order item');
+    check(await faceColor(f.topic) === episodeTint, 'an episode card keeps its tint independently of blue selection');
     const episodeCard = row(page, f.topic);
     const doc = await episodeCard.locator('.card-heading svg').boundingBox();
     const ret = episodeCard.getByRole('button', {name: 'Return Other presenter title to Inbox', exact: true});
@@ -378,6 +441,30 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     check(await afterMove.locator('.location-header h1').innerText() === 'Inbox' && await afterMove.locator('#topic-title').inputValue() === 'Archive cloud item', 'the already-displayed Duplicate link follows the original into its new folder');
     await afterMove.close();
 
+    async function reject(id, previous) {
+      await actions();
+      await page.getByRole('button', {name: 'Move to Rejected', exact: true}).click();
+      await page.getByText('Story moved to Rejected.', {exact: true}).waitFor();
+      check(await page.locator('.location-header h1').innerText() === 'Rejected' && await page.locator(`.topic-card.selected[data-topic-id="${id}"]`).isVisible(), previous + ' moves the same story into Rejected');
+      await checkFolderCards('Rejected');
+    }
+    await reject(f.review, 'Duplicates');
+    await location('Inbox'); await select(markedId, markedTitle);
+    await reject(markedId, 'Inbox');
+    await page.goto(new URL('/?topic=' + markedId, f.origin).href);
+    await row(page, markedId).locator('.topic-card.selected[data-marker="Violet"]').waitFor();
+    await more.click();
+    check(await count('Rejected') === 2, 'both rejected stories and the saved tint survive reopening');
+    await actions(); await page.locator('#move-destination').selectOption('folder:ParsingErrors');
+    await page.getByRole('button', {name: 'Move', exact: true}).click();
+    await page.getByText('Action completed. The view has been refreshed.', {exact: true}).waitFor();
+    await checkFolderCards('Parsing Errors');
+    check(await count('Rejected') === 1 && await count('Parsing Errors') === 1, 'filing updates both counts');
+    await reject(markedId, 'Parsing Errors');
+    await setMarker(markedId, null);
+    check(await count('Rejected') === 2 && await count('Parsing Errors') === 0, 'rejecting a parsing error is a move, not a retry');
+    passed.push('Seven distinct card tints persist across moves and reload; Inbox, Duplicates and Parsing Errors each file stories in Rejected');
+
     await signal('retain-picture');
     const picture = JSON.parse(fs.readFileSync(path.join(f.evidence, 'retain-picture-data')));
     const pictureUrl = new URL('/?topic=' + picture.id, f.origin).href;
@@ -388,6 +475,7 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     await pictureCard.waitFor();
     const pictureHelp = page.getByText('Picture saved. Add text in Original material, save, then regenerate to prepare a story.', {exact: true});
     await pictureHelp.waitFor();
+    await checkFolderCards('Raw Input');
     const previewPicture = page.locator(`img[src="${picturePath}"]`);
     await previewPicture.waitFor();
     await page.waitForFunction(path => [...document.images].some(img => img.getAttribute('src') === path && img.complete && img.naturalWidth > 0), picturePath);
@@ -424,6 +512,9 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     await pictureCard.waitFor();
     check(await page.locator('.location-header h1').innerText() === 'Processing' && await pictureHelp.count() === 0, 'normal regeneration moves the same story into Processing and withdraws the waiting-text guidance');
     await signal('assert-picture-regenerated');
+    await checkFolderCards('Processing');
+    await setMarker(picture.id, 'Green');
+    check(await page.locator('#final-content').isDisabled(), 'marking a Processing card leaves its text read-only');
     passed.push('Picture retention: protected original renders in Raw Input; previous and current guidance differ; Save is quiet until explicit regeneration');
 
     await page.getByRole('button', {name: 'Sign out', exact: true}).click();

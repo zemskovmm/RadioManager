@@ -37,9 +37,10 @@ internal static class CloudReviewLeaseTests
             new BlobClientOptions { Transport = new HttpClientTransport(http) });
         var review = new CloudTelegramReviewService(observed, 900);
         var action = new TelegramReviewAction(900, "bounded-review", 42, 900, 71, 88, reviewToken, true);
+        await topics.SetMarkerAsync(subject.Id, subject.Revision, TopicMarker.Orange);
         var result = await review.DecideAsync(action, _ => "editor");
-        check(result.Outcome == "accepted" && (await topics.GetAsync(subject.Id))!.Location.Folder == SystemFolder.Inbox,
-            "cloud Review: pinned history resolves an authorized exact report and moves once");
+        check(result.Outcome == "accepted" && await topics.GetAsync(subject.Id) is { Location.Folder: SystemFolder.Inbox, Marker: TopicMarker.Orange },
+            "cloud Review: marking does not invalidate the Telegram review action; the decision moves the same marked card");
         check(probe.RecordReadsUnderLease == 1 && probe.RecordReadsOutsideLease >= 8,
             "cloud Review: historical completion payloads are read outside the write lease, with one exact revalidation inside");
         probe.Reset();

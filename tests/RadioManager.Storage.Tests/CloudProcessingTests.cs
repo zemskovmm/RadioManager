@@ -146,17 +146,19 @@ public static class CloudProcessingTests
             {
                 await Throws<ArgumentException>(() => service.ResolveTitleAsync(held.Id, held.Revision, "\t\u00a0"));
                 await Throws<EditorialConflictException>(() => service.ResolveTitleAsync(held.Id, held.Revision - 1, "Stale title"));
+                await new CloudTopicService(reopened).SetMarkerAsync(held.Id, held.Revision, TopicMarker.Green);
                 await service.ResolveTitleAsync(held.Id, held.Revision, "Presenter's headline");
                 await Throws<EditorialConflictException>(() => processing.ResolveTitleAsync(held.Id, held.Revision, "Replay"));
                 var settled = await reopened.ReadAsync();
                 var filed = (await CloudRecords.TopicAsync(settled, held.Id))!;
                 var captured = await settled.GetAsync<CloudCompletionRecord>(CloudRecords.CompletionKey(attempt.AttemptId));
                 var ready = await settled.GetAsync<CloudTelegramDelivery>(receiptKey);
-                check(filed.Location.Folder.ToString() == disposition.ToString() && filed.Revision == held.Revision + 1 && filed.Title == "Presenter's headline" &&
+                check(filed.Marker == TopicMarker.Green && filed.Location.Folder.ToString() == disposition.ToString() && filed.Revision == held.Revision + 1 && filed.Title == "Presenter's headline" &&
                     filed.FinalContent == held.FinalContent && filed.OriginalContent == held.OriginalContent && filed.Attachments.SequenceEqual(held.Attachments) &&
                     captured?.TopicRevision == filed.Revision && captured.Title == filed.Title, "cloud processing: supplied title completes the retained story once: " + disposition);
                 check((await composition.GetDuplicateTargetsAsync(filed.Id)).Select(t => t.Id).SequenceEqual(disposition == PreparationDisposition.Inbox ? [] : new[] { unresolved.Id }) &&
                     ready?.ReadyAttemptId == (disposition == PreparationDisposition.Inbox ? attempt.AttemptId : (Guid?)null), "cloud processing: exact comparison and first ready rules survive title supply: " + disposition);
+                await SetAside(filed, attempt);
             }
         }
         var oldHold = await New();
@@ -270,7 +272,7 @@ public static class CloudProcessingTests
         var preparedRaw = await New(null, final: "Already prepared.");
         check(await processing.TryClaimAsync(preparedRaw.Id, lease) is null, "cloud processing: prepared Raw Input is not implicitly regenerated");
 
-        var retryTopic = await New();
+        var retryTopic = await New(attachments: [attachment]);
         var failedAttempt = (await processing.TryClaimAsync(retryTopic.Id, lease))!;
         await processing.RecordFailureAsync(failedAttempt, ProcessingError.ModelUnavailable, false, TimeSpan.FromSeconds(5));
         var retry = (await processing.GetDiagnosticsAsync(retryTopic.Id))!;
@@ -294,6 +296,8 @@ public static class CloudProcessingTests
             && terminalCompletion?.FinalFolder == SystemFolder.ParsingErrors && terminalCompletion.TopicRevision == terminal.Revision && terminalCompletion.ReviewToken is null,
             "cloud processing: terminal failure atomically records diagnostics and completion");
         await Fenced(retryAttempt);
+        var rejectedError = await SetAside(terminal, retryAttempt);
+        terminal = await composition.MoveToFolderAsync(rejectedError.Id, rejectedError.Revision, SystemFolder.ParsingErrors);
         check((await processing.RetryAsync(terminal.Id, terminal.Revision)).Location.Folder == SystemFolder.RawInput, "cloud processing: explicit terminal retry returns to Raw Input");
 
         var expiredTopic = await New();
@@ -358,6 +362,29 @@ public static class CloudProcessingTests
         await Throws<ArgumentException>(() => processing.RecordRetrievalDiagnosticAsync(recovered, new("raw-provider-text", false, false, false, 0)));
         await Throws<ArgumentException>(() => processing.PublishAsync(recovered, new(" ", null, PreparationDisposition.Inbox)));
         check(true, "cloud processing: closed vocabularies, lease bounds and intermediate envelope validation");
+
+        async Task<Topic> SetAside(Topic filed, ProcessingAttempt attempt)
+        {
+            var from = filed.Location.Folder!.Value;
+            var before = (await composition.GetFolderOverviewAsync(null)).Counts;
+            var diagnostic = await processing.GetDiagnosticsAsync(filed.Id);
+            var completionKey = CloudRecords.CompletionKey(attempt.AttemptId);
+            var decision = await (await workspace.ReadAsync()).GetAsync<CloudCompletionRecord>(completionKey);
+            await composition.MoveToFolderAsync(filed.Id, filed.Revision, SystemFolder.Rejected);
+            var after = await composition.GetFolderOverviewAsync(SystemFolder.Rejected);
+            var saved = after.SelectedTopics.Single(t => t.Id == filed.Id);
+            await using var bytes = await pictureTopics.OpenAttachmentAsync(saved.Id, attachment.Id);
+            using var copy = new MemoryStream(); await bytes.CopyToAsync(copy);
+            check(after.Counts.GetValueOrDefault(from) == before[from] - 1 && after.Counts[SystemFolder.Rejected] == before.GetValueOrDefault(SystemFolder.Rejected) + 1 &&
+                saved.Location.Folder == SystemFolder.Rejected && saved.Title == filed.Title && saved.OriginalContent == filed.OriginalContent &&
+                saved.FinalContent == filed.FinalContent && saved.Marker == filed.Marker && saved.Attachments.SequenceEqual(filed.Attachments) && copy.ToArray().SequenceEqual(voice),
+                $"manual filing from {from} to Rejected updates both counts and preserves the story and its physical original");
+            var snapshot = await workspace.ReadAsync();
+            check(await processing.GetDiagnosticsAsync(saved.Id) == diagnostic && await snapshot.GetAsync<CloudCompletionRecord>(completionKey) == decision &&
+                !snapshot.Keys($"signal:prepare:{saved.Id:D}").Any() && await processing.TryClaimAsync(saved.Id, lease) is null,
+                $"moving from {from} to Rejected neither changes the recorded processing decision nor retries preparation");
+            return saved;
+        }
 
         async Task<Topic> New(string? title = null, IReadOnlyList<AttachmentInfo>? attachments = null, string final = "")
         {
