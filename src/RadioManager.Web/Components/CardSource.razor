@@ -1,23 +1,17 @@
-@using RadioManager.Backend
 @using System.Globalization
 
-@if (Item.Location.Folder.HasValue)
-{
+@{
     var culture = BylineCulture();
-    var date = Item.NewsDateUtc?.ToString("M", culture) ?? (culture.TwoLetterISOLanguageName switch
+    var date = NewsDateUtc?.ToString("M", culture) ?? (culture.TwoLetterISOLanguageName switch
     {
         "ru" => "Дата неизвестна", "de" => "Datum unbekannt", _ => "Date unavailable"
     });
-    var name = Item.SenderDisplayName;
-    <small class="card-source">@(name is null ? date : $"{date} · {name}")</small>
 }
-else
-{
-    <small class="card-source" title="@Item.Source">@Item.Source</small>
-}
+<small class="card-source">@(Sender is null ? date : $"{date} · {Sender}")</small>
 
 @code {
-    [Parameter, EditorRequired] public Topic Item { get; set; } = default!;
+    [Parameter] public DateTime? NewsDateUtc { get; set; }
+    [Parameter] public string? Sender { get; set; }
 
     [CascadingParameter(Name = "InboxLanguage")] public string? InboxLanguage { get; set; }
 

@@ -28,7 +28,7 @@ internal static class ListenerFollowUp
     {
         var needsTitle = new List<int>();
         for (var i = 0; i < topics.Count; i++)
-            if (string.IsNullOrWhiteSpace(topics[i].Title))
+            if (!ReportArticleLink.IsPublicTitle(topics[i]))
                 needsTitle.Add(i + 1);
         if (needsTitle.Count != 0) throw new ReportTitlesNeededException(needsTitle);
 

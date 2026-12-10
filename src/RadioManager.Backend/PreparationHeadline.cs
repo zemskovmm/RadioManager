@@ -30,10 +30,26 @@ internal static class PreparationHeadline
     private const string ReaderAside = @"^(?:если у [^,.!?;]+\b(?:сомнен\w*|вопрос\w*)\b[^,.!?;]*,[^,.!?;]*\b(?:можно|может|могут|сможет|достаточно)\b|if (?:you|readers?) have (?:any )?(?:questions|doubts)\b[^,.!?;]*, (?:you|they) (?:can|may)\b)";
     private const string CompleteEnding = @"[.!?][""”’»]?$";
     private const RegexOptions CaseInsensitive = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+    private const string CoverItem = @"(?:article|story|piece|link)";
+    private const string CoverLead = @"(?:please |(?:can|could|should|shall|would) (?:we|you) )?(?:cover|put|include|use|discuss|read|take a look at) " +
+        @"(?:(?:this|that|it)(?: " + CoverItem + @")?|the linked " + CoverItem + @")\b";
+
+    // Conservative offline distinction: an unambiguous instruction to the show is not a news claim.
+    // Never discard an additional sentence, a qualification, or substantive prose as a sender request.
+    internal static bool IsCoverRequest(string text)
+    {
+        const string slot = @"(?:in |on |for )?(?:the |our )?(?:next |upcoming |this )?(?:show|week|episode|edition)";
+        return Regex.IsMatch(Regex.Replace(text.Trim(), @"\s+", " "),
+            @"\A(?:fyi|for (?:the |our )?(?:next )?(?:show|episode)|" + CoverLead + @"(?: (?:" + slot + @"|(?:on |this |next )?" + Day + @"))?)[?!.]*\z",
+            CaseInsensitive | RegexOptions.NonBacktracking);
+    }
 
     internal static bool IsNewsTitle(string? value, IReadOnlyList<AttachmentInfo> attachments, bool rejectTrailingMetadata = true) =>
         !string.IsNullOrWhiteSpace(value) && value.Length <= TitleLimit && !Regex.IsMatch(value, @"[\p{Cc}\p{Zl}\p{Zp}]")
-        && !IsMetadata(value.Trim(), attachments) && (!rejectTrailingMetadata || !Regex.IsMatch(value.TrimEnd(), TrailingMetadata, CaseInsensitive))
+        && !IsMetadata(value.Trim(), attachments) && !ReportArticleLink.HasOffAirNote(value)
+        // A qualified request is not permission to choose the page, nor is the request itself news.
+        && !Regex.IsMatch(Regex.Replace(value.Trim(), @"\s+", " "), @"\A" + CoverLead, CaseInsensitive | RegexOptions.NonBacktracking)
+        && (!rejectTrailingMetadata || !Regex.IsMatch(value.TrimEnd(), TrailingMetadata, CaseInsensitive))
         && WebSourceService.ExtractLinks(value).Count == 0;
 
     internal static (string? Title, PreparationDiagnosticCode Code) Fallback(Topic topic, IReadOnlyList<PreparationSource> sources, string submission)
@@ -84,6 +100,9 @@ internal static class PreparationHeadline
                 if (figures.Success && Regex.IsMatch(text.AsSpan(0, figures.Index), PlainOpening, CaseInsensitive)
                     && !Regex.IsMatch(text.AsSpan(0, figures.Index), OpeningQualifier, CaseInsensitive)) text = text[..figures.Index];
             }
+            // A period inside a question (Dr. Chen, 2.5) is not an answer. Check
+            // the actual candidate, not any scheduling detail removed above.
+            if (Regex.IsMatch(text, @"[?？؟][?!！？؟]*[\p{Pf}\p{Pe}""']*\z", RegexOptions.NonBacktracking)) continue;
             if (IsNewsTitle(text, topic.Attachments, rejectTrailingMetadata: !telegram) && text[^1] is not (',' or ':' or ';' or '…')
                 && !text.EndsWith("...", StringComparison.Ordinal) && !Regex.IsMatch(text, DependentEnding, CaseInsensitive)
                 && text.Count(c => c is '"' or '“' or '”' or '«' or '»') % 2 == 0)

@@ -46,6 +46,7 @@ static class HeadlineTests
             await Exercise("Alderwick opens library", opening, false, corruption: corruption);
         await Exercise("Unconfirmed: Alderwick opens library", opening, false);
         await Exercise("Review: Alderwick opens library", opening, false);
+        await Exercise("**Producer notes:** Alderwick opens library", opening, false);
         await Exercise("Unconfirmed lead", opening, false);
         await Exercise("Unconfirmed title", opening, false);
         await Exercise("Alderwick opens\nlibrary", opening, false);
@@ -69,17 +70,22 @@ static class HeadlineTests
         {
             var result = await PreparationTests.Service(workspace, http).PrepareAsync(attempt);
             var persisted = (await topics.GetAsync(correction.Id))!;
-            Check(result.PublishedTopic is not null && CorrectionFixture.HasExpectedCorrection(persisted.FinalContent.Replace("Unconfirmed lead: ", "", StringComparison.Ordinal))
-                && !CorrectionFixture.HasExpectedCorrection(CorrectionFixture.CorrectionOriginal)
+            Check(result.PublishedTopic is not null && persisted.FinalContent == CorrectionFixture.CorrectionOriginal
                 && persisted.OriginalContent == CorrectionFixture.CorrectionOriginal && persisted.Title == "Bridge opening"
-                && !handler.Calls.ContainsKey("Headline") && handler.Calls["Fidelity"] == 1, "actual correction smoke requires expected clean prose, retains original and human title");
+                && !handler.Calls.ContainsKey("Headline") && !handler.Calls.ContainsKey("Editorial") && !handler.Calls.ContainsKey("Fidelity"),
+                "written wording and human title are not model editing assignments");
         }
-        pass("controlled correction smoke article actually fixes councel/say/open; unchanged erroneous input fails expected-wording assertion; Storage originals and human title exact");
+        pass("spelling, grammar and a human title survive written preparation verbatim without a writer or model verdict");
 
         const string subject = "Riverside bridge may reopen on Friday.";
         const string submitted = "/add_news@radio_test " + subject + "\n@radio_test";
         var prior = (await topics.CreateAsync(new(subject, "Earlier Riverside bridge report", subject, "fixture"))).Topic;
-        var lead = (await topics.CreateAsync(new(submitted, null, "", "fixture"))).Topic;
+        var lead = (await topics.CreateAsync(new(submitted, null, "", "fixture", "telegram:-1042:19"))).Topic;
+        await workspace.MutateAsync((tx, _) => {
+            tx.Set(SubmissionAddressing.Key(lead.Id), SubmissionAddressing.Capture(submitted,
+                [new(0, submitted.IndexOf(' ')), new(submitted.LastIndexOf('@'), "@radio_test".Length)]));
+            return Task.FromResult(true);
+        });
         using (var handler = new ControlledModel { Relationship = "Uncertain", Override = (step, _) => step == "Extraction" ? "{}" : null })
         using (var http = new HttpClient(handler))
         using (var preparer = PreparationTests.Service(workspace, http))
@@ -90,8 +96,7 @@ static class HeadlineTests
                 && handler.Calls.Count == 2 && handler.Calls["Extraction"] == 1 && handler.Calls["Similarity"] == 1
                 && handler.SimilarityInput.Contains(prior.Id.ToString()), "fallback takes the ordinary similarity path to Review");
             Check(saved.Title == subject && saved.OriginalContent == submitted
-                && saved.FinalContent.StartsWith("Unconfirmed submitted note:"), "Review title is just the news; the body retains its caveat");
-            SourceFidelity.Summary(saved.FinalContent);
+                && saved.FinalContent == subject, "Review title is just the news and the body loses only verified addressing");
             Check(ListenerFollowUp.Format([saved]) == "• " + subject, "use the saved title without appending the caveat or submission addressing");
         }
         pass("ready lead: Review title is the news headline alone");
@@ -128,6 +133,7 @@ static class HeadlineTests
         Check(busConflict.Length > 500, "contradictory reference-style context exceeds the title limit");
         const string disputedFare = "The ferry will be free. Operators say it may cost $5.";
         const string disputedAdmission = "Festival entry is complimentary. Organizers report it might cost 8 euros.";
+        const string markedAttachment = "@radio_test\n#transport\nAttachment: timetable.pdf";
         foreach (var (submission, expected) in new (string, string?)[] {
             (disputedFare, disputedFare),
             (disputedAdmission + " Operators meet Monday.", disputedAdmission),
@@ -184,7 +190,7 @@ static class HeadlineTests
             ("Processing", null),
             ("AI Processing", null),
             ("Processing delays may affect ferry tickets.", "Processing delays may affect ferry tickets."),
-            ("@radio_test\n#transport\nAttachment: timetable.pdf", null),
+            (markedAttachment, null),
             ("The regional council announced " + new string('x', 500) + ",\nbut said the station will not reopen.", null) })
         {
             var item = (await topics.CreateAsync(new(submission, null, "", "fixture"))).Topic;
@@ -197,18 +203,26 @@ static class HeadlineTests
             var folder = expected is null ? SystemFolder.AiProcessing : SystemFolder.Inbox;
             Check(result.Error is null && saved.Location.Folder == folder && saved.Title == expected && saved.OriginalContent == submission,
                 $"fallback for '{submission}': expected {folder} with {JsonSerializer.Serialize(expected)}, got {saved.Location.Folder} with {JsonSerializer.Serialize(saved.Title)}");
-            Check(handler.Calls["Extraction"] == 1 && !handler.Calls.ContainsKey("Headline") && !handler.Calls.ContainsKey("Editorial")
+            Check(handler.Calls.GetValueOrDefault("Extraction") == (submission == markedAttachment ? 0 : 1) && !handler.Calls.ContainsKey("Headline") && !handler.Calls.ContainsKey("Editorial")
                 && !handler.Calls.ContainsKey("Fidelity"), "fallback adds no model work");
-            SourceFidelity.Summary(saved.FinalContent);
+            Check(saved.FinalContent == submission, "title recovery or hold must retain the complete submitted body");
             var diagnostics = await processing.GetLatestPreparationDiagnosticsAsync(item.Id);
             var recovery = diagnostics.Single(d => d.Step == PreparationStep.TitleRecovery);
             Check(diagnostics.SequenceEqual(await processing.GetPreparationDiagnosticsAsync(claim))
-                && diagnostics.Single(d => d.Step == PreparationStep.Extraction).Code == PreparationDiagnosticCode.MalformedModelOutput
+                && diagnostics.Single(d => d.Step == PreparationStep.Extraction).Code == (submission == markedAttachment
+                    ? PreparationDiagnosticCode.EvidenceMismatch : PreparationDiagnosticCode.MalformedModelOutput)
                 && recovery.Code == (expected is standalone or anotherHeading or guideHeading or englishHeading or historyHeading ? PreparationDiagnosticCode.RecoveredSourceHeading
                     : expected is not null ? PreparationDiagnosticCode.RecoveredSourceClaim
-                    : submission is "Processing" or "AI Processing" or "@radio_test\n#transport\nAttachment: timetable.pdf"
+                    : submission is "Processing" or "AI Processing"
                         ? PreparationDiagnosticCode.NoTitleEvidence : PreparationDiagnosticCode.NoSafeTitle), "distinct closed stage and recovery reason");
             Check(!(await workspace.ReadAsync()).Keys("report-headline:").Any(), "submission recovery does not classify titles");
+            if (submission == busConflict)
+            {
+                await processing.ResolveTitleAsync(saved.Id, saved.Revision, "Bus timetable clarification");
+                var resolved = (await topics.GetAsync(saved.Id))!;
+                Check(resolved.FinalContent == submission && resolved.OriginalContent == submission && resolved.Title == "Bus timetable clarification"
+                    && resolved.Location.Folder == SystemFolder.Inbox, "resolving the held title reloads the same body without regeneration");
+            }
         }
         pass("bounded headline fallback recovers the 25-unit heading of a 651-unit Russian lead, keeps intact qualified claims and holds ambiguous or evidence-free notes with distinct reasons");
 
@@ -239,8 +253,9 @@ static class HeadlineTests
             Check(hasCaveat ? saved.Title is null && saved.Location.Folder == SystemFolder.AiProcessing && recovery.Code == PreparationDiagnosticCode.NoSafeTitle
                 : saved.Title == standalone && saved.Location.Folder == SystemFolder.Inbox && recovery.Code == PreparationDiagnosticCode.RecoveredSourceHeading,
                 $"written headline with picture={withPicture}, caveat={hasCaveat}: got {saved.Location.Folder} / {saved.Title ?? "no title"} / {recovery.Code}");
-            Check(research.Lead == (hasCaveat ? originalText : noteWithVideoCheck) && model.Calls.GetValueOrDefault("Extraction") == 1,
-                "research sees the actual written lead, including any substantive caption");
+            Check(hasCaveat ? saved.FinalContent == originalText && research.Calls == 0 && !model.Calls.ContainsKey("Extraction")
+                : research.Lead == noteWithVideoCheck && model.Calls.GetValueOrDefault("Extraction") == 1,
+                "a marked qualifier is retained on a hold, never silently dropped or sent out; ordinary written leads reach research intact");
             if (!hasCaveat) Check(model.ExtractionInput == textOnlyInput && saved.FinalContent == textOnlyBody
                 && !model.SimilarityInput.Contains(filenameHit.ToString()), "identical text evidence and fallback body; a filename alone supplies no duplicate candidate");
             if (withPicture)
@@ -256,12 +271,9 @@ static class HeadlineTests
         var ferry = (await topics.CreateAsync(new(qualifiedClaim + "\n\n" + background, null, "", "fixture"))).Topic;
         using (var model = new ControlledModel { Override = (step, data) => {
             if (step == "Headline") return JsonSerializer.Serialize(ControlledModel.Headline(data, qualifiedClaim));
-            if (step == "Editorial") return JsonSerializer.Serialize(new NewsArticle(qualifiedClaim));
             if (step != "Fidelity") return null;
             using var doc = JsonDocument.Parse(data);
-            var review = ControlledModel.Verification(doc.RootElement);
-            return JsonSerializer.Serialize(review with { Article = [review.Article[0] with { Relation = "Unsupported" }],
-                Headline = [review.Headline[0] with { Evidence = [new("submission", qualifiedClaim)] }] });
+            return JsonSerializer.Serialize(ControlledModel.TitleReview(doc.RootElement) with { Evidence = [new("submission", qualifiedClaim)] });
         } })
         using (var http = new HttpClient(model))
         using (var preparer = PreparationTests.Service(workspace, http))
@@ -270,11 +282,11 @@ static class HeadlineTests
             var saved = (await topics.GetAsync(ferry.Id))!;
             var diagnostics = await processing.GetLatestPreparationDiagnosticsAsync(ferry.Id);
             Check(saved.Location.Folder == SystemFolder.Inbox && saved.Title == qualifiedClaim && saved.OriginalContent == ferry.OriginalContent
-                && saved.FinalContent.StartsWith("Unconfirmed submitted note:") && diagnostics.Single(d => d.Step == PreparationStep.Fidelity).Code == PreparationDiagnosticCode.UnsupportedArticle
-                && diagnostics.Single(d => d.Step == PreparationStep.TitleRecovery).Code == PreparationDiagnosticCode.RecoveredReviewedTitle,
+                && saved.FinalContent == ferry.OriginalContent && diagnostics.Single(d => d.Step == PreparationStep.Fidelity).Code == PreparationDiagnosticCode.Validated
+                && !diagnostics.Any(d => d.Step is PreparationStep.Editorial or PreparationStep.TitleRecovery),
                 "the independent title verdict, not a background marker, admits the qualified headline");
         }
-        pass("unreviewed substantive context is never cut to fit; the same long ferry note files with an independently supported headline despite article rejection");
+        pass("unreviewed substantive context is never cut to fit; the same long ferry note files intact with an independently supported headline");
 
         var detailed = (await topics.CreateAsync(new("Diagnostic envelope fixture", null, "", "fixture"))).Topic;
         var detailedAttempt = (await processing.TryClaimAsync(detailed.Id, TimeSpan.FromSeconds(30)))!;
@@ -313,23 +325,22 @@ static class HeadlineTests
                     };
                 }
                 if (step != "Fidelity") return null;
-                var review = ControlledModel.Verification(doc.RootElement);
                 // A separate reviewer chooses actual source evidence afresh; the writer's
                 // selected IDs are deliberately absent from this review input.
-                Check(!doc.RootElement.TryGetProperty("ClaimIds", out _), "writer evidence is not approval");
-                return JsonSerializer.Serialize(review with { Headline = [new(title, [new("submission", selection)],
+                Check(!doc.RootElement.TryGetProperty("ClaimIds", out _) && !doc.RootElement.TryGetProperty("Article", out _), "title-only reviewer assesses claims afresh");
+                return JsonSerializer.Serialize(new FidelityPassage(title, [new("submission", selection)],
                     semanticDisagreement ? "Unsupported" : "Supported", semanticDisagreement
                         ? "Independent reviewer cannot establish the candidate claim from this source."
-                        : "Independent controlled alignment retains the event and all qualifiers relevant to the selected complete sentence.")] });
+                        : "Independent controlled alignment retains the event and all qualifiers relevant to the selected complete sentence."));
             } };
             using var http = new HttpClient(handler);
             var result = await PreparationTests.Service(workspace, http).PrepareAsync(attempt);
             var saved = (await topics.GetAsync(topic.Id))!;
-            Check(saved.OriginalContent == original && (accepted
+            Check(saved.OriginalContent == original && saved.FinalContent == original && (accepted
                 ? result.PublishedTopic is not null && saved.Title == title && saved.Location.Folder == (toReview ? SystemFolder.Review : SystemFolder.Inbox) && handler.Calls["Fidelity"] == 1
                 : result.Error is null && result.PublishedTopic is not null && saved.Title == opening
-                    && saved.FinalContent.StartsWith("Unconfirmed submitted note:") && saved.Location.Folder == SystemFolder.Inbox), title + ": " + corruption);
-            if (toReview) Check(handler.Calls["Similarity"] == 1 && saved.FinalContent.StartsWith("Unconfirmed lead:"), "ordinary similarity Review retains the article caveat");
+                    && saved.Location.Folder == SystemFolder.Inbox), title + ": " + corruption);
+            if (toReview) Check(handler.Calls["Similarity"] == 1, "ordinary similarity review still runs for a written story");
             if (semanticDisagreement) Check(handler.Calls["Fidelity"] == 1, "independent review reached");
             if (!accepted)
             {

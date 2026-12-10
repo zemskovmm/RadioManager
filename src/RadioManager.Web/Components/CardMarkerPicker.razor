@@ -1,8 +1,8 @@
 @using RadioManager.Backend
 
-<button type="button" class="card-marker-toggle" popovertarget="@PaletteId" aria-label="@($"Color marker for {Title}")"
-        title="@($"Color marker: {Value?.ToString() ?? "None"}")" disabled="@Disabled"><ConsoleIcon Name="more" /></button>
-<div id="@PaletteId" class="marker-palette" popover="auto" role="group" aria-label="Card color">
+<button type="button" class="card-marker-toggle" popovertarget="@PaletteId" aria-label="@($"Card options for {Title}")"
+        title="Card options" disabled="@Disabled"><ConsoleIcon Name="more" /></button>
+<div id="@PaletteId" class="marker-palette" popover="auto" role="group" aria-label="Card options">
     <div class="marker-caption">Card color <span>@(Value?.ToString() ?? "None")</span></div>
     <div class="marker-swatches">
         @foreach (var color in Colors)
@@ -14,6 +14,10 @@
     </div>
     <button type="button" class="marker-clear" disabled="@(Disabled || Value is null)" popovertarget="@PaletteId" popovertargetaction="hide"
             @onclick="() => OnChange.InvokeAsync((TopicMarker?)null)">Clear marker</button>
+    <button type="button" class="demo-toggle" aria-pressed="@(NeedsDemo ? "true" : "false")" disabled="@Disabled"
+            popovertarget="@PaletteId" popovertargetaction="hide" @onclick="() => OnDemoChange.InvokeAsync(!NeedsDemo)">
+        <ConsoleIcon Name="demo" />Needs demo<span aria-hidden="true">@(NeedsDemo ? "On" : "Off")</span>
+    </button>
 </div>
 
 @code {
@@ -21,7 +25,9 @@
     [Parameter] public Guid TopicId { get; set; }
     [Parameter, EditorRequired] public string Title { get; set; } = "";
     [Parameter] public TopicMarker? Value { get; set; }
+    [Parameter] public bool NeedsDemo { get; set; }
     [Parameter] public bool Disabled { get; set; }
     [Parameter] public EventCallback<TopicMarker?> OnChange { get; set; }
+    [Parameter] public EventCallback<bool> OnDemoChange { get; set; }
     private string PaletteId => $"card-marker-{TopicId:N}";
 }

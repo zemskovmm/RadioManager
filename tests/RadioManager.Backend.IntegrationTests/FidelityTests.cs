@@ -89,33 +89,57 @@ static class FidelityTests
             ("The council said the library aims to provide resources and services to the local community.", "The council said the library aims to provide resources and services to the local community.") })
         {
             var summary = ControlledModel.CompactAll(clean);
-            var item = (await topics.CreateAsync(new(source, null, "", "fidelity-positive"))).Topic;
-            var attempt = (await processing.TryClaimAsync(item.Id, TimeSpan.FromSeconds(30)))!;
+            using var voice = await VoiceStoryFixture.CreateAsync(workspace, source, null, "fidelity-positive");
             using var handler = new ControlledModel { Override = (step, data) => step == "Headline" ? JsonSerializer.Serialize(ControlledModel.Headline(data, clean)) : step == "Editorial" ? JsonSerializer.Serialize(new NewsArticle(summary)) : null };
-            using var http = new HttpClient(handler);
-            var outcome = await PreparationTests.Service(workspace, http).PrepareAsync(attempt);
-            Check(outcome.PublishedTopic is { Location.Folder: SystemFolder.Inbox } && outcome.PublishedTopic.FinalContent == "Unconfirmed lead: " + summary && outcome.PublishedTopic.OriginalContent == source, "positive concise copy-edit retains lead uncertainty");
+            var (outcome, saved) = await voice.PrepareAsync(handler);
+            Check(outcome.PublishedTopic?.Id == voice.Id && saved.Location.Folder == SystemFolder.Inbox && saved.Title == clean
+                && saved.FinalContent == "Unconfirmed lead: " + summary && handler.Calls.GetValueOrDefault("Fidelity") == 1, "positive concise copy-edit retains lead uncertainty");
         }
         pass("grounded Storage successes: ordinary spelling, grammar insertion/removal, natural wording, clean article, supported purpose and uncertainty");
 
         const string longSource = "Alderwick opened a new library on Tuesday following three years of renovation work at the former town hall.";
         const string shortTitle = "Alderwick opens library";
-        var shortItem = (await topics.CreateAsync(new(longSource, null, "", "fidelity-short"))).Topic;
-        var shortAttempt = (await processing.TryClaimAsync(shortItem.Id, TimeSpan.FromSeconds(30)))!;
-        using (var handler = new ControlledModel { Override = (step, data) => step == "Headline" ? JsonSerializer.Serialize(ControlledModel.Headline(data, shortTitle)) : null })
-        using (var http = new HttpClient(handler))
+        foreach (var legacyVerdict in new[] { false, true })
         {
-            var outcome = await PreparationTests.Service(workspace, http).PrepareAsync(shortAttempt);
-            Check(outcome.PublishedTopic?.Title == shortTitle && outcome.PublishedTopic.FinalContent == "Unconfirmed lead: " + longSource && handler.Calls["Fidelity"] == 1, "short entailed headline independently reviewed against longer unconfirmed lead");
-        }
-        pass("grounded Storage short headline from longer certain statement without whole-fact token equality");
-
-        foreach (var verdict in new[] { "supported", "unsupported", "other-title", "invalid-evidence", "malformed", "editorial-malformed" })
-        {
-            var item = (await topics.CreateAsync(new(longSource, null, "", "fidelity-split"))).Topic;
+            var item = (await topics.CreateAsync(new(longSource, null, "", "fidelity-short"))).Topic;
             var attempt = (await processing.TryClaimAsync(item.Id, TimeSpan.FromSeconds(30)))!;
+            var titleOnly = false;
             using var handler = new ControlledModel { Override = (step, data) => {
                 if (step == "Headline") return JsonSerializer.Serialize(ControlledModel.Headline(data, shortTitle));
+                if (step != "Fidelity") return null;
+                using var doc = JsonDocument.Parse(data);
+                var input = doc.RootElement;
+                titleOnly = !input.TryGetProperty("Article", out _) && !input.TryGetProperty("Sources", out _)
+                    && input.GetProperty("GeneratedTitle").GetString() == shortTitle
+                    && input.GetProperty("HeadlineClaimTable").Deserialize<HeadlineClaim[]>()!.Any(c => c.SourceId == "submission" && c.Text == longSource);
+                if (!legacyVerdict) return null;
+                // Both candidates would have support under the derived contract. It is not a title-only verdict.
+                SourceEvidence[] evidence = [new("submission", longSource)];
+                return JsonSerializer.Serialize(new FidelityReview([new(longSource, evidence, "Equivalent", "The statement matches the source verbatim.")],
+                    [new(shortTitle, evidence, "Supported", "The opening in the headline is the event named in the source.")]));
+            } };
+            using var http = new HttpClient(handler); using var service = PreparationTests.Service(workspace, http);
+            var outcome = await service.PrepareAsync(attempt);
+            var saved = (await topics.GetAsync(item.Id))!;
+            Check(outcome.PublishedTopic?.Id == item.Id && saved.Title == (legacyVerdict ? longSource : shortTitle)
+                && saved.OriginalContent == longSource && saved.FinalContent == longSource && titleOnly
+                && !handler.Calls.ContainsKey("Editorial") && handler.Calls.GetValueOrDefault("Fidelity") == 1,
+                "the written body is never submitted for editorial review; only an independently reviewed candidate can replace its source title");
+            Check((await processing.GetLatestPreparationDiagnosticsAsync(item.Id)).Single(d => d.Step == PreparationStep.Fidelity).Code
+                == (legacyVerdict ? PreparationDiagnosticCode.MalformedModelOutput : PreparationDiagnosticCode.Validated), "distinct written-title verdicts");
+        }
+        pass("written prose survives a supported short headline or a rejected legacy aggregate verdict; independent review receives only title evidence");
+
+        const string correction = "Correction: the council says Alderwick's announced library opening has not been confirmed.";
+        const string qualifiedTitle = "Council says Alderwick's library opening is unconfirmed";
+        foreach (var verdict in new[] { "supported", "pending", "unsupported", "other-title", "invalid-evidence", "malformed", "editorial-malformed" })
+        {
+            // The very same correction has no safe automatic title when its independent verdict fails.
+            var disputed = verdict is "supported" or "pending";
+            var candidate = disputed ? qualifiedTitle : shortTitle;
+            using var voice = await VoiceStoryFixture.CreateAsync(workspace, disputed ? correction : longSource, null, "fidelity-split");
+            using var handler = new ControlledModel { Override = (step, data) => {
+                if (step == "Headline") return JsonSerializer.Serialize(ControlledModel.Headline(data, candidate));
                 if (verdict == "editorial-malformed" && step == "Editorial") return "{}";
                 if (step != "Fidelity") return null;
                 if (verdict == "malformed") return "{}";
@@ -124,34 +148,37 @@ static class FidelityTests
                 return JsonSerializer.Serialize(review with {
                     Article = [review.Article[0] with { Relation = "Unsupported", Reason = "The controlled reviewer has rejected the aggregate summary." }],
                     Headline = [verdict switch {
-                        "unsupported" => review.Headline[0] with { Relation = "Unsupported" },
+                        "unsupported" or "pending" => review.Headline[0] with { Relation = "Unsupported" },
                         "other-title" => review.Headline[0] with { Text = "Council rejects library plan" },
                         "invalid-evidence" => review.Headline[0] with { Evidence = [new("made-up", longSource)] },
                         _ => review.Headline[0]
                     }]
                 });
             } };
-            using var http = new HttpClient(handler);
-            var outcome = await PreparationTests.Service(workspace, http).PrepareAsync(attempt);
-            var saved = (await topics.GetAsync(item.Id))!;
-            Check(outcome.Error is null && saved.Location.Folder == SystemFolder.Inbox && saved.OriginalContent == longSource
-                && saved.Title == (verdict == "supported" ? shortTitle : longSource)
-                && saved.FinalContent.StartsWith("Unconfirmed submitted note:") && handler.Calls.GetValueOrDefault("Fidelity") == (verdict == "editorial-malformed" ? 0 : 1),
+            var (outcome, saved) = await voice.PrepareAsync(handler);
+            Check(outcome.Error is null && saved.Location.Folder == (verdict == "pending" ? SystemFolder.AiProcessing : SystemFolder.Inbox)
+                && saved.Title == (verdict switch { "supported" => candidate, "pending" => null, _ => longSource })
+                && saved.FinalContent.StartsWith("Unconfirmed submitted note:") && handler.Calls.GetValueOrDefault("Editorial") == 1
+                && handler.Calls.GetValueOrDefault("Fidelity") == (verdict == "editorial-malformed" ? 0 : 1),
                 "aggregate rejection retains only an independently supported exact title: " + verdict);
-            var diagnostics = await processing.GetLatestPreparationDiagnosticsAsync(item.Id);
+            if (disputed) Check(saved.FinalContent.Contains("has not been confirmed"), "both the filed and held correction retain their qualification");
+            var diagnostics = await processing.GetLatestPreparationDiagnosticsAsync(voice.Id);
             Check(diagnostics.Single(d => d.Step == PreparationStep.Headline).Code == PreparationDiagnosticCode.Validated
                 && diagnostics.Single(d => d.Step == (verdict == "editorial-malformed" ? PreparationStep.Editorial : PreparationStep.Fidelity)).Code == (verdict switch {
                     "supported" => PreparationDiagnosticCode.UnsupportedArticle,
-                    "unsupported" => PreparationDiagnosticCode.UnsupportedTitle,
+                    "unsupported" or "pending" => PreparationDiagnosticCode.UnsupportedTitle,
                     "malformed" or "editorial-malformed" => PreparationDiagnosticCode.MalformedModelOutput,
                     _ => PreparationDiagnosticCode.EvidenceMismatch
-                }) && diagnostics.Single(d => d.Step == PreparationStep.TitleRecovery).Code == (verdict == "supported"
-                    ? PreparationDiagnosticCode.RecoveredReviewedTitle : PreparationDiagnosticCode.RecoveredSourceClaim), "closed fidelity and recovery reasons: " + verdict);
+                }) && diagnostics.Single(d => d.Step == PreparationStep.TitleRecovery).Code == (verdict switch {
+                    "supported" => PreparationDiagnosticCode.RecoveredReviewedTitle, "pending" => PreparationDiagnosticCode.NoSafeTitle,
+                    _ => PreparationDiagnosticCode.RecoveredSourceClaim }), "closed fidelity and recovery reasons: " + verdict);
+            if (verdict == "pending") Check((await processing.GetDiagnosticsAsync(voice.Id)) is { Stage: ProcessingStage.NeedsTitle, Error: null }
+                && await processing.TryClaimAsync(voice.Id, TimeSpan.FromSeconds(30)) is null, "a held correction awaits a title, not an unattended retry");
             Check(!diagnostics.Any(d => d.Description.Contains("controlled reviewer", StringComparison.OrdinalIgnoreCase)),
                 "display descriptions never include the reviewer reason");
             Check(!(await workspace.ReadAsync()).Keys("report-headline:").Any(), "fidelity recovery does not classify titles: " + verdict);
         }
-        pass("aggregate summary rejection preserves an independently supported title only with exact candidate and source evidence");
+        pass("a rejected derived summary retains an independently supported title; the same correction without such support keeps its prepared material pending a title");
 
         foreach (var corruption in new[] { "unsupported", "uncertain", "quote", "source", "coverage", "output", "bare" })
             await Reject("Fidelity", (_, data) =>
@@ -162,8 +189,8 @@ static class FidelityTests
                 return JsonSerializer.Serialize(review with { Article = corruption switch {
                     "unsupported" => [passage with { Relation = "Unsupported", Reason = "The candidate adds a purpose not present in the source." }],
                     "uncertain" => [passage with { Relation = "Uncertain", Reason = "Cannot establish that this wording preserves the original meaning." }],
-                    "quote" => [passage with { Evidence = [new("submission", original + " Invented evidence.")] }],
-                    "source" => [passage with { Evidence = [new("invented-source", original)] }],
+                    "quote" => [passage with { Evidence = [passage.Evidence.Single() with { Quote = original + " Invented evidence." }] }],
+                    "source" => [passage with { Evidence = [passage.Evidence.Single() with { SourceId = "invented-source" }] }],
                     "coverage" => [passage with { Evidence = [] }],
                     "output" => [passage with { Text = "A different article." }],
                     _ => [passage with { Reason = "Approved" }]
@@ -173,8 +200,7 @@ static class FidelityTests
 
         // Same protected words/numbers, opposite event: only the independent semantic
         // responsibility can reject this, not the lexical invariant checks.
-        var reversed = (await topics.CreateAsync(new(original, "Human event title", "", "fidelity-event"))).Topic;
-        var reversedAttempt = (await processing.TryClaimAsync(reversed.Id, TimeSpan.FromSeconds(30)))!;
+        using var reversed = await VoiceStoryFixture.CreateAsync(workspace, original, "Human event title", "fidelity-event");
         using (var handler = new ControlledModel { Override = (step, data) => {
             if (step == "Editorial") return JsonSerializer.Serialize(new NewsArticle(ControlledModel.CompactAll(original.Replace("opened", "closed"))));
             if (step != "Fidelity") return null;
@@ -182,12 +208,10 @@ static class FidelityTests
             var review = ControlledModel.Verification(doc.RootElement);
             return JsonSerializer.Serialize(review with { Article = [review.Article[0] with { Relation = "Unsupported", Reason = "The source says the library opened; the candidate says it closed, reversing the event." }] });
         } })
-        using (var http = new HttpClient(handler))
         {
-            var outcome = await PreparationTests.Service(workspace, http).PrepareAsync(reversedAttempt);
-            var saved = (await topics.GetAsync(reversed.Id))!;
+            var (outcome, saved) = await reversed.PrepareAsync(handler);
             Check(handler.Calls["Fidelity"] == 1 && outcome.Error is null && saved.FinalContent.StartsWith("Unconfirmed submitted note:")
-                && !saved.FinalContent.Contains("closed") && saved.Title == "Human event title" && saved.OriginalContent == original, "semantic event reversal replaces candidate after invariant checks pass");
+                && saved.FinalContent.Contains("opened") && !saved.FinalContent.Contains("closed") && saved.Title == "Human event title", "semantic event reversal replaces candidate after invariant checks pass");
         }
         pass("independent semantic evidence rejects event reversal despite identical protected tokens and numbers");
 
@@ -217,15 +241,16 @@ static class FidelityTests
             using (var http = new HttpClient(handler))
             {
                 var result = await PreparationTests.Service(workspace, http).PrepareAsync(legacyAttempt);
-                Check(result.PublishedTopic?.Title == legacy.OriginalContent && handler.Calls["Extraction"] == 1 && handler.Calls["Headline"] == 1 && handler.Calls["Editorial"] == 1, "old validated contracts cannot bypass upgraded checks");
+                var saved = (await topics.GetAsync(legacy.Id))!;
+                Check(result.PublishedTopic?.Id == legacy.Id && saved.Title == legacy.OriginalContent && saved.OriginalContent == legacy.OriginalContent
+                    && saved.FinalContent == legacy.OriginalContent && handler.Calls.GetValueOrDefault("Extraction") == 1 && handler.Calls.GetValueOrDefault("Headline") == 1
+                    && handler.Calls.GetValueOrDefault("Fidelity") == 1 && !handler.Calls.ContainsKey("Editorial"), "old validated contracts cannot bypass current written-title review");
             }
         }
         pass("grounded contract upgrade invalidates actual previous model/source dependency identities and cached unsupported results");
 
         async Task Reject(string badStep, Func<string, string, string> response, string label, string? title = "Human title", string source = original)
         {
-            var item = (await topics.CreateAsync(new(source, title, "", "fidelity-negative"))).Topic;
-            var attempt = (await processing.TryClaimAsync(item.Id, TimeSpan.FromSeconds(30)))!;
             using var handler = new ControlledModel { Override = (step, data) => {
                 if (step == badStep)
                 {
@@ -239,17 +264,33 @@ static class FidelityTests
                 return JsonSerializer.Serialize(review with { Article = [review.Article[0] with {
                     Relation = "Unsupported", Reason = "Independent controlled reviewer rejects changed meaning, attribution, uncertainty or unsupported additions." }] });
             } };
-            using var http = new HttpClient(handler);
-            var outcome = await PreparationTests.Service(workspace, http).PrepareAsync(attempt);
-            var saved = (await topics.GetAsync(item.Id))!;
-            Check(outcome.Error is null && outcome.PublishedTopic is not null && saved.Id == item.Id
-                && saved.FinalContent.StartsWith("Unconfirmed submitted note:") && saved.Title == title
-                && saved.OriginalContent == source && saved.Location.Folder == SystemFolder.Inbox, label);
+            TextPreparationOutcome outcome; Topic saved; ProcessingAttempt attempt;
+            if (badStep == "Extraction")
+            {
+                var item = (await topics.CreateAsync(new(source, title, "", "fidelity-negative"))).Topic;
+                attempt = (await processing.TryClaimAsync(item.Id, TimeSpan.FromSeconds(30)))!;
+                using var http = new HttpClient(handler); using var service = PreparationTests.Service(workspace, http);
+                outcome = await service.PrepareAsync(attempt);
+                saved = (await topics.GetAsync(item.Id))!;
+                Check(saved.FinalContent == source && saved.OriginalContent == source && handler.Calls.GetValueOrDefault("Extraction") == 1
+                    && !handler.Calls.ContainsKey("Editorial") && !handler.Calls.ContainsKey("Fidelity"), "a failed extraction cannot replace the written body: " + label);
+            }
+            else
+            {
+                using var voice = await VoiceStoryFixture.CreateAsync(workspace, source, title, "fidelity-negative");
+                attempt = voice.Attempt;
+                (outcome, saved) = await voice.PrepareAsync(handler);
+                Check(saved.FinalContent.StartsWith("Unconfirmed submitted note:") && handler.Calls.GetValueOrDefault("Editorial") == 1,
+                    "rejected derived candidate is replaced by a safe fallback: " + label);
+                SourceFidelity.Summary(saved.FinalContent);
+            }
+            Check(outcome.Error is null && outcome.PublishedTopic?.Id == attempt.TopicId && saved.Id == attempt.TopicId
+                && saved.Title == title && saved.Location.Folder == SystemFolder.Inbox, label);
             var head = await workspace.ReadAsync();
-            if (head.Keys($"preparation-stage:{item.Id:D}:{badStep}").Any())
+            if (head.Keys($"preparation-stage:{attempt.TopicId:D}:{badStep}").Any())
             {
                 Check(badStep is "Headline" or "Editorial", "invalid extraction/review cannot become reusable");
-                Check(!head.Keys($"preparation-stage:{item.Id:D}:Fidelity").Any(), "rejected candidates have no fidelity approval");
+                Check(!head.Keys($"preparation-stage:{attempt.TopicId:D}:Fidelity").Any(), "rejected candidates have no fidelity approval");
             }
             var diagnostics = await processing.GetPreparationDiagnosticsAsync(attempt);
             var diagnostic = diagnostics.Single(d => d.Step == Enum.Parse<PreparationStep>(badStep)

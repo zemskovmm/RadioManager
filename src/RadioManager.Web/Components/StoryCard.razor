@@ -1,0 +1,52 @@
+@using RadioManager.Backend
+
+<div class="feed-item">
+    <div class="card-tile">
+        @if (Href is not null)
+        {
+            <a class="topic-card" data-topic-id="@Id" data-marker="@Marker" href="@Href">@Face</a>
+        }
+        else
+        {
+            <button type="button" class="topic-card @(Selected ? "selected" : null)" data-topic-id="@Id" data-marker="@Marker"
+                    aria-current="@(Selected ? "true" : null)" disabled="@Disabled" @onclick="OnSelect">@Face</button>
+        }
+        <div class="card-rail">
+            <span class="card-document" aria-hidden="true"><ConsoleIcon Name="file" /></span>
+            @if (Href is null) { @PresenterControls }
+        </div>
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public Guid Id { get; set; }
+    [Parameter, EditorRequired] public string Title { get; set; } = "";
+    [Parameter, EditorRequired] public string Excerpt { get; set; } = "";
+    [Parameter, EditorRequired] public int Position { get; set; }
+    [Parameter] public DateTime? NewsDateUtc { get; set; }
+    [Parameter] public string? Sender { get; set; }
+    [Parameter] public TopicMarker? Marker { get; set; }
+    [Parameter] public bool NeedsDemo { get; set; }
+    [Parameter] public bool HasAttachments { get; set; }
+    [Parameter] public string? Href { get; set; }
+    [Parameter] public bool Selected { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public string? HoldStatus { get; set; }
+    [Parameter] public bool Processing { get; set; }
+    [Parameter] public EventCallback OnSelect { get; set; }
+    [Parameter] public RenderFragment? PresenterControls { get; set; }
+
+    private RenderFragment Face => @<text>
+        <span class="card-heading"><span class="card-position" title="Story position">@Position</span><strong title="@Title">@Title</strong></span>
+        @if (HoldStatus is not null) { <small class="card-hold"><ConsoleIcon Name="warning" />@HoldStatus</small> }
+        <span class="excerpt">@Excerpt</span>
+        <span class="card-meta">
+            <CardSource NewsDateUtc="NewsDateUtc" Sender="@Sender" />
+            <span class="card-status">
+                @if (Processing && HoldStatus is null) { <span role="img" aria-label="Processing" title="Processing"><ConsoleIcon Name="processing" /></span> }
+                @if (HasAttachments) { <span role="img" aria-label="Has attachments" title="Has attachments"><ConsoleIcon Name="paperclip" /></span> }
+                @if (NeedsDemo) { <span role="img" aria-label="Needs demo" title="Needs demo"><ConsoleIcon Name="demo" /></span> }
+            </span>
+        </span>
+    </text>;
+}

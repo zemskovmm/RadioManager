@@ -78,8 +78,15 @@ public static class CloudRuntimeTests
         check(saved.Single(t => t.FinalContent.Length == 0) is { } pending && await Signal(pending.Id) is not null, "cloud runtime: remaining work retains durable intent after notification acknowledgement");
         using (var restarted = new CloudWorker(workspace, options, transports))
             check(await restarted.RunOnceAsync() == QueueRunResult.Completed, "cloud runtime: fresh worker consumes retained notification after restart");
-        check((await topics.GetAsync(one.Id))!.FinalContent.Length > 0 && (await topics.GetAsync(two.Id))!.FinalContent.Length > 0
-            && model.Calls.Contains("Extraction") && model.Calls.Contains("Editorial") && model.Calls.Contains("Fidelity"), "cloud runtime: actual specialised workflow publishes preserved identities and manual titles through CloudProcessingService");
+        foreach (var input in new[] { one, two })
+        {
+            var published = await topics.GetAsync(input.Id);
+            check(published is not null && published.Id == input.Id && published.Title == input.Title
+                && published.OriginalContent == input.OriginalContent && published.FinalContent == input.OriginalContent,
+                "cloud runtime: the restarted worker publishes the full written story under its original identity and human title");
+        }
+        check(model.Calls.Contains("Extraction") && !model.Calls.Overlaps(["Headline", "Editorial", "Fidelity"]),
+            "cloud runtime: a human-titled written story needs extraction, not generated copy or a model review of human wording");
         check(telegram.Calls == 0, "cloud runtime: non-Telegram origins never cause bot HTTP sends");
 
         await FinishVectors();
@@ -190,9 +197,11 @@ public static class CloudRuntimeTests
             telegram.Attempts.Skip(1).ToArray() is [{ Status: HttpStatusCode.TooManyRequests } first] && IsReply(first.Body, chat, message, "Submission accepted."),
             "cloud runtime: the initial receipt receives a controlled HTTP 429, with no other HTTP send");
         check(preparationSawThrottle == true, "cloud runtime: the first model request sees the persisted receipt throttle before preparation");
-        check(lead.OriginalContent == submitted && lead.FinalContent == "Unconfirmed lead: " + original && model.Calls.Contains("Headline") &&
-            prepared.Title == original.TrimEnd('.') && prepared.FinalFolder is SystemFolder.Inbox or SystemFolder.Review,
-            "cloud runtime: the real specialized workflow saves the story without the numeric bot mention, preserves the original, and keeps the receipt throttled");
+        check(lead.OriginalContent == submitted && lead.FinalContent == original,
+            "cloud runtime: the addressed story retains the exact written body and untouched intake");
+        check(model.Calls.Contains("Headline") && prepared.Title == original.TrimEnd('.') && prepared.FinalFolder is SystemFolder.Inbox or SystemFolder.Review
+            && (await processing.GetLatestPreparationDiagnosticsAsync(lead.Id)).Any(d => d.Step == PreparationStep.Fidelity && d.Code == PreparationDiagnosticCode.Validated),
+            "cloud runtime: the filed story has an independently checked generated title, not a recovery from a failed model response");
         check(receipt is { RetryAtUtc: DateTime due } && receipt.ReadyAttemptId == prepared.AttemptId && due > throttled.UtcNowLowerBound &&
             receiptWake?.DueAtUtc == due && readyWake?.DueAtUtc >= due && pace?.NotBeforeUtc >= due,
             "cloud runtime: the ready outbox wake and bot-wide pacing remain deferred to the receipt retry deadline");
@@ -675,14 +684,18 @@ public static class CloudRuntimeTests
             else if (step == "Editorial") output = new NewsArticle(input.GetProperty("ExtractedNews").GetProperty("Meaning").GetString()!);
             else if (step == "Fidelity")
             {
-                var evidence = input.GetProperty("Sources").EnumerateArray().Where(s => !string.IsNullOrWhiteSpace(s.GetProperty("Text").GetString()))
-                    .Select(s => new SourceEvidence(s.GetProperty("SourceId").GetString()!, s.GetProperty("Text").GetString()!)).ToArray();
                 const string reason = "Controlled alignment retains uncertainty and the same fictional event.";
                 var headline = input.TryGetProperty("GeneratedTitle", out var title) ? title.GetString() : null;
                 SourceEvidence[] headlineEvidence = headline is null ? [] : input.GetProperty("HeadlineClaimTable").EnumerateArray().Take(1)
                     .Select(c => new SourceEvidence(c.GetProperty("SourceId").GetString()!, c.GetProperty("Text").GetString()!)).ToArray();
-                output = new FidelityReview([new(input.GetProperty("Article").GetString()!, evidence, "Equivalent", reason)],
-                    headline is null ? [] : [new(headline, headlineEvidence, "Supported", reason)]);
+                if (!input.TryGetProperty("Article", out var article)) output = new FidelityPassage(headline!, headlineEvidence, "Supported", reason);
+                else
+                {
+                    var evidence = input.GetProperty("Sources").EnumerateArray().Where(s => !string.IsNullOrWhiteSpace(s.GetProperty("Text").GetString()))
+                        .Select(s => new SourceEvidence(s.GetProperty("SourceId").GetString()!, s.GetProperty("Text").GetString()!)).ToArray();
+                    output = new FidelityReview([new(article.GetString()!, evidence, "Equivalent", reason)],
+                        headline is null ? [] : [new(headline, headlineEvidence, "Supported", reason)]);
+                }
             }
             else output = new SimilarityReview(input.GetProperty("CurrentPersistedCandidates").EnumerateArray().Select(c => new SimilarityJudgment(c.GetProperty("Id").GetString()!, "Unrelated", false, "Synthetic unrelated comparison.")).ToArray());
             return Json(new { id = "synthetic", @object = "chat.completion", created = 1, model = "synthetic", choices = new[] { new { index = 0, message = new { role = "assistant", content = JsonSerializer.Serialize(output) }, finish_reason = "stop" } }, usage = new { prompt_tokens = 1, completion_tokens = 1, total_tokens = 2 } });

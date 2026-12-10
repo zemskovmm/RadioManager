@@ -75,13 +75,19 @@ public static class EditorialTests
         await CheckOriginal("a failed different upload does not delete referenced originals");
 
         var beforeSave = topic;
+        check(!topic.NeedsDemo, "new topics do not request a demo");
+        var flagged = await topics.SetNeedsDemoAsync(topic.Id, topic.Revision, true);
+        check(flagged.Revision == topic.Revision && flagged.Location == topic.Location, "a demo cue leaves the open draft and location valid");
+        check((await topics.GetAsync(topic.Id))!.NeedsDemo && !(await topics.GetAsync(absent[0].Topic.Id))!.NeedsDemo,
+            "only the topic with the saved director cue needs a demo");
         await new CloudTopicService(workspace).SetMarkerAsync(topic.Id, topic.Revision, TopicMarker.Blue);
         var signalBeforeSave = await (await workspace.ReadAsync()).GetAsync<CloudWorkSignal>("signal:prepare:" + topic.Id.ToString("D"));
         topic = await topics.SaveAsync(topic.Id, new(topic.Revision, new string('o', 120_000), "Manual", new string('f', 180_000)));
         check(topic.Revision == beforeSave.Revision + 1 && topic.OriginalContent.Length == 120_000 && topic.FinalContent.Length == 180_000 && topic.Source == beforeSave.Source && topic.SourceUniqueId == beforeSave.SourceUniqueId && topic.Location == beforeSave.Location, "large editorial saves have no AI summary/Table-property cap and preserve provenance/location");
         var savedSnapshot = await topics.GetAsync(topic.Id);
         await Expect<EditorialConflictException>(() => topics.SetMarkerAsync(topic.Id, beforeSave.Revision, null), "a marker request based on the superseded draft conflicts after an edit");
-        check(topic.Marker == TopicMarker.Blue && (await topics.GetAsync(topic.Id))?.Marker == TopicMarker.Blue,
+        await Expect<EditorialConflictException>(() => topics.SetNeedsDemoAsync(topic.Id, beforeSave.Revision, false), "a stale action may not clear the demo cue after an edit");
+        check(topic.NeedsDemo && (await topics.GetAsync(topic.Id)) is { NeedsDemo: true, Marker: TopicMarker.Blue } && topic.Marker == TopicMarker.Blue,
             "an open editorial draft can save without dropping a concurrent marker");
         check(savedSnapshot is not null && savedSnapshot.FinalContent == topic.FinalContent && savedSnapshot.OriginalContent == topic.OriginalContent, "large editorial fields read back through real immutable Blob-backed records");
         check(await (await workspace.ReadAsync()).GetAsync<CloudWorkSignal>("signal:prepare:" + topic.Id.ToString("D")) == signalBeforeSave, "manual save does not create or refresh preparation work");
@@ -123,9 +129,12 @@ public static class EditorialTests
         var moved = await composition.MoveToEpisodeAsync(topic.Id, topic.Revision, episode);
         await Expect<EditorialConflictException>(() => topics.SetMarkerAsync(topic.Id, topic.Revision, TopicMarker.Yellow), "a stale card action cannot follow a concurrent move");
         await Expect<ArgumentOutOfRangeException>(() => topics.SetMarkerAsync(moved.Id, moved.Revision, (TopicMarker)99), "unknown marker values are rejected");
-        check(moved.Marker == TopicMarker.Blue && (await composition.GetEpisodeAsync(episode.Id)).Topics.Single().Marker == TopicMarker.Blue,
+        check(moved.NeedsDemo && moved.Marker == TopicMarker.Blue && (await composition.GetEpisodeAsync(episode.Id)).Topics.Single() is { NeedsDemo: true, Marker: TopicMarker.Blue },
             "the same marked Topic reopens in the historical episode");
         check(moved.Id == topic.Id && moved.Revision == topic.Revision + 1 && moved.Location == new TopicLocation(null, episode.Id, 0), "historical append moves rather than copies and begins order zero");
+        var cleared = await topics.SetNeedsDemoAsync(moved.Id, moved.Revision, false);
+        check(!cleared.NeedsDemo && cleared.Marker == TopicMarker.Blue && (await topics.GetAsync(moved.Id)) is { NeedsDemo: false, Marker: TopicMarker.Blue },
+            "clearing a historical demo cue does not clear the color or change the editor revision");
         var contents = await composition.GetEpisodeAsync(episode.Id);
         check(contents.Episode.Revision == episode.Revision + 1 && contents.Topics.Single().Id == topic.Id, "membership move bumps destination revision once");
         await Expect<EpisodeConflictException>(() => composition.RemoveToInboxAsync(moved.Id, moved.Revision, episode.Revision), "stale source composition revision prevents removal");
@@ -443,6 +452,22 @@ public static class EditorialTests
             $"Sources: {discussion}&token=fixture-only! {discussion}#draft! <https://news.ycombinator.com/item?id=9!>"));
         check(await reports.GenerateAsync(emptyAired.Id) == $"• Bridge opens Friday — {researchLink}\n• Ferry trial starts Saturday — {ferryHistory} {headline}",
             "bare punctuation preserves balanced parentheses; explicit public spelling stays exact, while a wrapped off-air destination also vetoes the intake spelling");
+
+        const string repo = "https://github.com/radio-fixture/story-source";
+        const string otherRepo = "https://github.com/radio-fixture/desk-only";
+        const string campaign = "?utm_source=weekly_digest";
+        linked = (await topics.GetAsync(linked.Id))!;
+        await topics.SaveAsync(linked.Id, new(linked.Revision,
+            $"An experiment with the show.\n{repo}{campaign}\nOff-air: {otherRepo}{campaign}", "Human and machine",
+            $"{repo}{campaign}\n[Research]({otherRepo})\n[Private edition]({repo}/issues?utm_source=weekly_digest&token=fixture-only)"));
+        check(await reports.GenerateAsync(emptyAired.Id) == $"• Bridge opens Friday — {researchLink}\n• Human and machine — {repo}",
+            "an attributed GitHub repository is linked once on the correct archived story without exposing campaign or off-air data");
+        linked = (await topics.GetAsync(linked.Id))!;
+        await topics.SaveAsync(linked.Id, new(linked.Revision,
+            $"{repo}?utm_source=digest&token=fixture-only\n{otherRepo}#private\nhttps://desk.example.org/room?utm_source=digest", linked.Title,
+            $"{repo}/issues?utm_source=digest\n{otherRepo}?utm_source=digest&ref=private"));
+        check(await reports.GenerateAsync(emptyAired.Id) == $"• Bridge opens Friday — {researchLink}\n• Human and machine",
+            "an opaque, mixed, non-repository or non-GitHub URL is never stripped into a different shareable link");
     }
 
     private static async Task InboxOrderInterleaving(AzureWorkspace workspace, Action<bool, string> check)

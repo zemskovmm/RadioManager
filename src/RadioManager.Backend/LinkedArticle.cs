@@ -29,12 +29,18 @@ internal sealed record LinkedArticle(string Url, string? Headline, string[] Para
         return paragraphs.Count == 0 ? null : new(page.OriginalUrl, headline, paragraphs.ToArray(), page.IsProfile);
     }
 
+    private string Lead => Paragraphs.FirstOrDefault(p => p.Length >= 40) ?? Paragraphs[0];
+    internal string? FallbackTitle()
+    {
+        // Without a headline keep a short lead intact; a second sentence can qualify the first.
+        var candidate = Headline ?? Lead;
+        return PreparationHeadline.IsNewsTitle(candidate, []) && !candidate.EndsWith('…') ? candidate : null;
+    }
+
     internal (string? Title, string Markdown) ForPublication()
     {
-        var lead = Paragraphs.FirstOrDefault(p => p.Length >= 40) ?? Paragraphs[0];
-        // Without a headline keep a short lead intact; a second sentence can qualify the first.
-        var candidate = Headline ?? lead;
-        var title = PreparationHeadline.IsNewsTitle(candidate, []) && !candidate.EndsWith('…') ? candidate : null;
+        var lead = Lead;
+        var title = FallbackTitle();
         var detail = Excerpt(title == lead ? Paragraphs.FirstOrDefault(p => p != lead) ?? lead : lead, 520, sentences: 2);
         // A quotation, not an independently established fact. The presenter HTML-encodes text, and embedded URLs were removed above.
         var attribution = IsProfile ? "The profile describes its work this way" : "The source reports";

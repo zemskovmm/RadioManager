@@ -88,14 +88,19 @@ try
         return await Send("/signin-google?code=controlled-code&state=" + Uri.EscapeDataString(state));
     }
     const string approved = "{\"sub\":\"google-123\",\"email\":\"team@example.test\",\"email_verified\":true,\"name\":\"Team Presenter\"}";
-    foreach (var path in new[] { "/", "/settings/team-access", "/_blazor/negotiate?negotiateVersion=1", "/_blazor", "/console.css", "/_framework/blazor.web.js" })
+    Check((await Send("/")).Headers.Location?.OriginalString == "/episodes", "a plain signed-out direct-TLS request lands on the public reader");
+    var deepLink = $"/?topic={Guid.NewGuid():D}";
+    foreach (var path in new[] { deepLink, "/settings/team-access", "/_blazor/negotiate?negotiateVersion=1", "/_blazor", "/console.css", "/_framework/blazor.web.js" })
     {
         var response = await Send(path, path.Contains("negotiate") ? HttpMethod.Post : null);
-        Check(response.StatusCode is HttpStatusCode.Redirect or HttpStatusCode.Unauthorized, "anonymous application/circuit blocked: " + path);
+        Check(response.StatusCode is HttpStatusCode.Redirect or HttpStatusCode.Unauthorized && response.Headers.Location?.OriginalString != "/episodes", "anonymous application/circuit blocked: " + path);
+        if (path == deepLink) Check(QueryHelpers.ParseQuery(response.Headers.Location!.Query)["ReturnUrl"].ToString() == deepLink, "sign-in preserves the original topic deep link");
     }
     Check((await Send("/auth/denied")).StatusCode == HttpStatusCode.Forbidden, "anonymous denied page");
     Check((await Send("/auth/sign-out")).StatusCode is HttpStatusCode.MethodNotAllowed or HttpStatusCode.Redirect, "no GET signout");
     Check((await Send("http://localhost/")).StatusCode == HttpStatusCode.BadRequest, "HTTP rejected");
+    Check((await Send("http://localhost/episodes")).StatusCode == HttpStatusCode.BadRequest && (await Send("https://evil.test/episodes")).StatusCode == HttpStatusCode.BadRequest, "origin and TLS checks also protect visitor reads");
+    Check((await Send("/", HttpMethod.Post)).Headers.Location?.OriginalString != "/episodes", "non-GET root never redirects to the reader");
     Check((await Send("https://evil.test/")).StatusCode == HttpStatusCode.BadRequest, "unconfigured host rejected");
     foreach (var identity in new[] {
         approved.Replace("team@example.test", "outsider@example.test"), "{}",
@@ -145,6 +150,12 @@ try
     }
     var negotiate = await Send("/_blazor/negotiate?negotiateVersion=1", HttpMethod.Post);
     Check(negotiate.StatusCode == HttpStatusCode.OK && (await negotiate.Content.ReadAsStringAsync()).Contains("connectionToken"), "approved interactive negotiation");
+    teamAccess.Revoked = true;
+    Check((await Send("/")).Headers.Location?.OriginalString == "/episodes" && (await Send("/episodes")).StatusCode == HttpStatusCode.OK, "a revoked cookie can still read the public edition but not the console");
+    using (var revoked = await Send(deepLink))
+        Check(revoked.StatusCode == HttpStatusCode.Redirect && revoked.Headers.Location?.AbsolutePath == "/auth/sign-in", "a revoked cookie does not grant private story access");
+    Check((await Send("/_blazor/negotiate?negotiateVersion=1", HttpMethod.Post)).StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Redirect, "revoked interactive negotiation remains protected");
+    teamAccess.Revoked = false;
     teamAccess.Unavailable = true;
     Check((await Send("/settings/team-access")).StatusCode == HttpStatusCode.Redirect, "a valid cookie cannot list members during a store outage");
     Check((await Send("/settings/team-access", HttpMethod.Post, new FormUrlEncodedContent([]))).StatusCode == HttpStatusCode.Redirect,
@@ -207,9 +218,10 @@ sealed class HostFactory(AzureWorkspace workspace, BlobClient keys, ITeamAccessS
 sealed class ControlledTeamAccess : ITeamAccessStore
 {
     public bool Unavailable { get; set; }
+    public bool Revoked { get; set; }
     public Task<TeamAccess> ReadAsync(CancellationToken ct = default) => Unavailable
         ? Task.FromException<TeamAccess>(new IOException("Controlled access-store outage"))
-        : Task.FromResult(new TeamAccess(["team@example.test"], []));
+        : Task.FromResult(new TeamAccess(Revoked ? ["other@example.test"] : ["team@example.test"], []));
 
     public Task ChangeAsync(string actorEmail, string channel, string identifier, string? internalName, bool grant, CancellationToken ct = default)
         => throw new InvalidOperationException("The auth-only fixture must not reach an access-store write.");

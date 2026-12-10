@@ -19,7 +19,10 @@ public sealed class PreparationModelOptions(Uri endpoint, string key, string dep
 public sealed record ExtractedNews([property: JsonRequired] string Meaning, [property: JsonRequired] string[] Facts,
     [property: JsonRequired] string[] References, [property: JsonRequired] string[] Uncertainties, [property: JsonRequired] SourceEvidence[] Evidence);
 internal sealed record ExtractionWire([property: JsonRequired] string MeaningPassageId,
-    [property: JsonRequired] PassageSelection[] Passages, [property: JsonRequired] string[] References);
+    [property: JsonRequired] PassageSelection[] Passages, [property: JsonRequired] string[] References)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool ArticleRequest { get; init; }
+}
 public sealed record NewsHeadline([property: JsonRequired] string Title, [property: JsonRequired] string[] ClaimIds);
 public sealed record NewsArticle([property: JsonRequired] string Markdown);
 public sealed record FidelityPassage([property: JsonRequired] string Text, [property: JsonRequired] SourceEvidence[] Evidence,
@@ -34,7 +37,7 @@ internal sealed class PreparationAgents
 {
     internal static readonly JsonSerializerOptions Json = new() { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, MaxDepth = 16 };
     private readonly Dictionary<PreparationStep, AIAgent> agents;
-    private readonly AIAgent pageWriter, pageReviewer;
+    private readonly AIAgent pageWriter, pageReviewer, titleReviewer;
     internal string Identity { get; }
     internal PreparationAgents(PreparationModelOptions options, HttpClient? transport)
     {
@@ -56,14 +59,15 @@ internal sealed class PreparationAgents
         // A report from a readable publisher is a different editorial assignment from investigating a bare tip.
         pageWriter = Make("PublisherSummary", "Write one or two short sentences of natural English for a radio presenter. For news, state the main development and one specific detail not already in the title. Attribute decisions, estimates and allegations as the page does. For a profile, describe what the named person or channel does in the third person. If there is only one fact, use one short sentence and stop. Do not quote the bio after paraphrasing it, invent a new event, or recap an unseen video. Omit sender comments, verification labels, source audits, lists and directions to a link. Never pad or infer facts. The application adds a single submitted page's reference; for several pages you may append a useful AcquiredPublicSources URL on its own line. Schema: {\"Markdown\":string}.");
         pageReviewer = Make("PublisherReview", "Independently compare the entire Article and GeneratedTitle, separately, against the numbered PublisherEvidence paragraphs. Supported is true only if EVERY retained claim is entailed, including attribution, amounts, negation, conditions and uncertainty. Reporting what a publisher says does not require independent corroboration. Reject invented detail or a stronger claim. For each verdict, select the integer EvidenceIds of the paragraphs that establish it, and explain precisely why. Do not copy or rewrite the candidate or the source. Schema: {\"Article\":{\"Supported\":boolean,\"EvidenceIds\":[integer],\"Reason\":string},\"Headline\":{\"Supported\":boolean,\"EvidenceIds\":[integer],\"Reason\":string}|null}. Headline must be null if GeneratedTitle is null.");
+        titleReviewer = Make("WrittenStoryTitleReview", "Independently compare GeneratedTitle to the complete claims in HeadlineClaimTable. Return only the verdict on that exact title. It must name the submitted event, not an unrelated background link or a sender's logistical request. The written story is primary, not public corroboration. If the sender only refers the desk to an article, review its news and cite the publisher instead of the comment. Cite actual claims afresh with their exact SourceId and Text as Quote. Reject stronger or unrelated claims, omitted conditions or attribution, negation, quantities, certainty or conflicts that change the meaning. Explain your decision. Schema: {\"Text\":string,\"Evidence\":[{\"SourceId\":string,\"Quote\":string}],\"Relation\":\"Supported|Uncertain|Unsupported\",\"Reason\":string}.");
         // Reuse only results produced under these exact prompts and completion budgets.
         Identity = TextPreparationService.Hash(options.Endpoint.AbsoluteUri + "|" + options.Deployment + "|" + SourcePassages.Contract + "|" + JsonSerializer.Serialize(contracts));
         AIAgent Make(string name, string instructions)
         {
             var prompt = boundary + instructions + (name switch
             {
-                "FactualExtraction" => " For a submitted article, choose the passage stating what happened, not the sender's commentary or site navigation.",
-                "HeadlineGeneration" => " When SubmittedArticle is true, name the subject and main development in about 6–14 words, without copying sender requests, branding or teasers. For a profile, name it and what it covers instead of inventing an event.",
+                "FactualExtraction" => " Choose the news in the written submission, not an event mentioned only in background links. If the sender's words, in any language, only refer the desk to a submitted article rather than reporting their own news, add the optional boolean ArticleRequest:true and choose the article's MeaningPassageId. Otherwise omit ArticleRequest, including for bare URLs. A related or background link in a written story is not an article request.",
+                "HeadlineGeneration" => " Name the written submission's central event, not a different event in its background references. When SubmittedArticle is true, the publisher is the subject: name its main development without copying sender requests, branding or teasers. For a profile, name it and what it covers instead of inventing an event.",
                 _ => ""
             });
             var budget = name == "FactualExtraction" ? 8192 : 4096;
@@ -72,9 +76,10 @@ internal sealed class PreparationAgents
             { Name = name, ChatOptions = new() { Instructions = prompt, MaxOutputTokens = budget } });
         }
     }
-    internal async Task<string> RunAsync(PreparationStep step, string data, CancellationToken ct, bool submittedPage = false)
+    internal async Task<string> RunAsync(PreparationStep step, string data, CancellationToken ct, bool submittedPage = false, bool writtenStory = false)
     {
-        var agent = (submittedPage, step) switch { (true, PreparationStep.Editorial) => pageWriter, (true, PreparationStep.Fidelity) => pageReviewer, _ => agents[step] };
+        var agent = step switch { PreparationStep.Fidelity when writtenStory => titleReviewer,
+            PreparationStep.Editorial when submittedPage => pageWriter, PreparationStep.Fidelity when submittedPage => pageReviewer, _ => agents[step] };
         var response = await agent.RunAsync(data, cancellationToken: ct);
         ct.ThrowIfCancellationRequested();
         return response.Text;

@@ -99,8 +99,16 @@ internal static class CloudHostTests
                     Check(landing.StatusCode == HttpStatusCode.OK && (await landing.Content.ReadAsStringAsync()).Contains("Sign in with Google"),
                         $"signed-out landing through managed ingress from {peer}: {(int)landing.StatusCode}");
                 }
-                foreach (var path in new[] { "/", "/console.css", "/_framework/blazor.web.js", attachmentPath, "/_blazor/negotiate?negotiateVersion=1" })
-                    Check((await Send(path, path.Contains("negotiate") ? HttpMethod.Post : null)).StatusCode is HttpStatusCode.Redirect or HttpStatusCode.Unauthorized, "anonymous private boundary " + path);
+                using (var landing = await Send("/", authenticated: false))
+                    Check(landing.StatusCode == HttpStatusCode.Redirect && landing.Headers.Location?.OriginalString == "/episodes"
+                        && landing.Headers.CacheControl?.NoStore == true, "plain anonymous GET redirects locally to the episode reader without OAuth");
+                foreach (var path in new[] { $"/?topic={topic.Id:D}", "/settings/team-access", "/console.css", "/_framework/blazor.web.js", attachmentPath, "/_blazor/negotiate?negotiateVersion=1" })
+                {
+                    using var denied = await Send(path, path.Contains("negotiate") ? HttpMethod.Post : null, authenticated: false);
+                    Check(denied.StatusCode is HttpStatusCode.Redirect or HttpStatusCode.Unauthorized && denied.Headers.Location?.OriginalString != "/episodes", "anonymous private boundary " + path);
+                }
+                var publicEdition = await PublicEpisodeHostTests.RunAsync(workspace, topic, (path, method) => Send(path, method, authenticated: false), Check);
+                await PublicBodyTests.RunAsync(workspace);
                 foreach (var proto in new string?[] { null, "", "http", "https,http", "https,https", "HTTPS", " https" })
                     Check((await Send("/auth/sign-in", proto: proto)).StatusCode == HttpStatusCode.BadRequest, "invalid/missing forwarded protocol rejected");
                 Check((await Send("https://evil.example.test/auth/sign-in")).StatusCode == HttpStatusCode.BadRequest, "untrusted Host rejected");
@@ -135,6 +143,11 @@ internal static class CloudHostTests
                 Check(options.ExpireTimeSpan == TimeSpan.FromHours(8) && !options.SlidingExpiration, "bounded eight-hour session preserved");
                 using var page = await Send("/"); var html = await page.Content.ReadAsStringAsync();
                 Check(page.StatusCode == HttpStatusCode.OK && html.Contains("team@example.test") && html.Contains("Cloud Presenter"), "approved cookie renders the Azure-backed console");
+                var editionPath = $"/episodes/{publicEdition:D}";
+                using (var memberRead = await Send(editionPath))
+                using (var visitorRead = await Send(editionPath, authenticated: false))
+                    Check(memberRead.StatusCode == HttpStatusCode.OK && await memberRead.Content.ReadAsStringAsync() == await visitorRead.Content.ReadAsStringAsync(), "the public representation is identical with or without a presenter cookie");
+                await PublicEpisodeHostTests.CheckReadOnly((path, method) => Send(path, method), editionPath, Check);
                 Check(!html.Contains("controlled-cloud-secret") && !html.Contains("access_token"), "no provider credentials in presenter page");
                 foreach (var path in new[] { "/console.css", "/_framework/blazor.web.js" })
                     Check((await Send(path)).StatusCode == HttpStatusCode.OK, "private Production asset served after login");

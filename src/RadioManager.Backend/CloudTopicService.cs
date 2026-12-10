@@ -56,8 +56,21 @@ public sealed class CloudTopicService(AzureWorkspace workspace) : ITopicService
     {
         var snapshot = await workspace.ReadAsync(ct);
         var topic = await CloudRecords.TopicAsync(snapshot, topicId, ct);
-        var addressing = topic?.SourceUniqueId?.StartsWith("telegram:", StringComparison.Ordinal) == true
-            ? await snapshot.GetAsync<SubmissionAddressing>(SubmissionAddressing.Key(topicId), ct) : null;
+        if (topic is null) return (null, null);
+        return await PreparationSourceAsync(snapshot, topic, ct);
+    }
+
+    internal static async Task<(Topic Topic, SubmissionAddressing? Addressing)> PreparationSourceAsync(WorkspaceSnapshot snapshot, Topic topic, CancellationToken ct)
+    {
+        if (await snapshot.GetAsync<CloudPictureInput>(CloudPictureInput.Key(topic.Id), ct) is { } input)
+        {
+            if (input.TopicId != topic.Id || !input.IsValid || !topic.Attachments.Any(PreparationInput.IsPicture))
+                throw new InvalidDataException("Invalid committed picture input.");
+            // Presenter text has neither Telegram addressing nor an app-added picture filename trailer.
+            return (topic with { OriginalContent = input.Text, Attachments = topic.Attachments.Where(a => !PreparationInput.IsPicture(a)).ToArray() }, null);
+        }
+        var addressing = topic.SourceUniqueId?.StartsWith("telegram:", StringComparison.Ordinal) == true
+            ? await snapshot.GetAsync<SubmissionAddressing>(SubmissionAddressing.Key(topic.Id), ct) : null;
         return (topic, addressing);
     }
 
@@ -94,6 +107,17 @@ public sealed class CloudTopicService(AzureWorkspace workspace) : ITopicService
             return topic with { Marker = marker };
         }, ct);
     }
+
+    public Task<Topic> SetNeedsDemoAsync(Guid id, long expectedRevision, bool value, CancellationToken ct = default)
+        => workspace.MutateAsync(async (tx, token) =>
+        {
+            var topic = await CloudRecords.TopicAsync(tx, id, token) ?? throw new KeyNotFoundException("Topic not found.");
+            if (topic.Revision != expectedRevision) throw new EditorialConflictException();
+            if (value == topic.NeedsDemo) return topic;
+            var key = CloudDemoFlag.Key(id);
+            if (value) tx.Set(key, new CloudDemoFlag(id)); else tx.Delete(key);
+            return topic with { NeedsDemo = value };
+        }, ct);
 
     public async Task<Stream> OpenAttachmentAsync(Guid topicId, Guid attachmentId, CancellationToken cancellationToken = default)
     {

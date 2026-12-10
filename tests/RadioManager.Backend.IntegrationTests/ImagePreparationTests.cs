@@ -18,6 +18,7 @@ sealed class PreparationAttachmentReads(ITopicService inner, Guid? allowedAttach
     public Task<(Topic? Topic, SubmissionAddressing? Addressing)> GetForPreparationAsync(Guid id, CancellationToken ct) => inner.GetForPreparationAsync(id, ct);
     public Task<Topic> SaveAsync(Guid id, EditTopic edit, CancellationToken ct) => inner.SaveAsync(id, edit, ct);
     public Task<Topic> SetMarkerAsync(Guid id, long expectedRevision, TopicMarker? marker, CancellationToken ct) => inner.SetMarkerAsync(id, expectedRevision, marker, ct);
+    public Task<Topic> SetNeedsDemoAsync(Guid id, long expectedRevision, bool value, CancellationToken ct) => inner.SetNeedsDemoAsync(id, expectedRevision, value, ct);
     public Task<Stream> OpenAttachmentAsync(Guid topicId, Guid attachmentId, CancellationToken ct)
     {
         if (attachmentId == allowedAttachment)

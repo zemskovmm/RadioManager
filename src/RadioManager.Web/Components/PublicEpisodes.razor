@@ -1,0 +1,102 @@
+@using RadioManager.Backend
+@using System.Globalization
+
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>@Heading · Radio Manager</title>
+    <link rel="stylesheet" href="/episodes/cards.css" />
+    <style>
+        .reader { max-width: 76rem; margin: auto; padding: 1.25rem clamp(1rem, 3vw, 2.5rem) 4rem; overflow-wrap: anywhere; }
+        .reader-header { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; padding: .5rem 0 1rem; border-bottom: 1px solid var(--line-strong); }
+        .reader-header strong { font-size: 1.2rem; }
+        .reader-layout { display: grid; grid-template-columns: minmax(12rem, 1fr) minmax(0, 3fr); gap: clamp(1rem, 3vw, 2.5rem); }
+        .reader-nav ul, .article-links { padding-left: 1.25rem; }
+        .reader-nav li + li { margin-top: .4rem; }
+        .reader h1 { font-size: clamp(1.7rem, 4vw, 2.5rem); margin-bottom: .25rem; line-height: 1.2; }
+        .reader .episode-date { margin: .4rem 0; color: var(--muted); }
+        .reader-feed { display: grid; grid-template-columns: repeat(auto-fill, min(100%, clamp(260px, 22vw, 316px))); gap: .55rem; margin: 1rem 0; }
+        .reader-story { background: white; border: 1px solid var(--line); border-radius: .6rem; padding: 1rem clamp(1rem, 3vw, 2rem); margin: 1rem 0; scroll-margin-top: 1rem; }
+        .reader-story:target { border-color: var(--blue); }
+        .reader-story h2 { margin: 0 0 .75rem; line-height: 1.3; }
+        .public-body { white-space: pre-wrap; font-size: 1rem; line-height: 1.65; }
+        @@media (max-width: 48rem) { .reader-layout, .reader-feed { grid-template-columns: minmax(0, 1fr); } .reader-layout { gap: 0; } }
+    </style>
+</head>
+<body>
+    <div class="reader">
+        <header class="reader-header"><strong>Radio Manager</strong><a href="/auth/sign-in?returnUrl=%2F">Sign in to edit</a></header>
+        <div class="reader-layout">
+            <nav class="reader-nav" aria-label="Editions">
+                <h2>Episodes</h2>
+                <a href="/episodes" aria-current="@(Current ? "page" : null)">Current episode</a>
+                @if (History.Count > 0)
+                {
+                    <h3>Past episodes</h3>
+                    <ul>
+                        @foreach (var entry in History)
+                        {
+                            <li><a href="@($"/episodes/{entry.Id:D}")" aria-current="@(!Current && Edition.Episode?.Id == entry.Id ? "page" : null)">@EditionName(entry)</a></li>
+                        }
+                    </ul>
+                }
+            </nav>
+            <main>
+                <h1>@Heading</h1>
+                @if (Edition.Episode is { } episode)
+                {
+                    @if (Current && !string.IsNullOrWhiteSpace(episode.Theme)) { <p>@episode.Theme</p> }
+                    @if (episode.Date is { } date) { <p class="episode-date"><time datetime="@date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)">@DateLabel(date)</time></p> }
+                    @if (episode.Aired) { <p><a href="@($"/episodes/{episode.Id:D}/report")">Listener report</a></p> }
+                }
+                @if (Edition.Stories.Count == 0)
+                {
+                    <p>No stories in this episode yet.</p>
+                }
+                else
+                {
+                    <section aria-label="Running order" class="reader-feed">
+                        @for (var index = 0; index < Edition.Stories.Count; index++)
+                        {
+                            var story = Edition.Stories[index];
+                            <StoryCard @key="story.Id" Id="story.Id" Title="@story.Title" Excerpt="@Excerpt(story.Body)" Position="@(index + 1)"
+                                       NewsDateUtc="story.NewsDateUtc" Sender="@story.Sender" Marker="story.Marker" NeedsDemo="story.NeedsDemo"
+                                       HasAttachments="story.HasAttachments" Href="@($"#story-{story.Id:D}")" />
+                        }
+                    </section>
+                    @foreach (var story in Edition.Stories)
+                    {
+                        <article id="@($"story-{story.Id:D}")" class="reader-story">
+                            <h2>@story.Title</h2>
+                            @if (story.Body is { } body) { <div class="public-body">@body</div> }
+                            else { <p>@Unavailable</p> }
+                            @if (story.ArticleLinks.Count != 0)
+                            {
+                                <h3>Article links</h3>
+                                <ul class="article-links">
+                                    @foreach (var link in story.ArticleLinks) { <li><a href="@link" rel="noreferrer">@link</a></li> }
+                                </ul>
+                            }
+                        </article>
+                    }
+                }
+            </main>
+        </div>
+    </div>
+</body>
+</html>
+
+@code {
+    [Parameter, EditorRequired] public VisitorEpisode Edition { get; set; } = null!;
+    [Parameter, EditorRequired] public IReadOnlyList<VisitorEpisodeLabel> History { get; set; } = [];
+    [Parameter] public bool Current { get; set; }
+    private const string Unavailable = "Body not available publicly";
+    private string Heading => Current || Edition.Episode is null ? "Current episode" : string.IsNullOrWhiteSpace(Edition.Episode.Theme) ? "Episode" : Edition.Episode.Theme;
+    private static string DateLabel(DateOnly date) => date.ToString("MMMM d, yyyy", CultureInfo.InvariantCulture);
+    private static string EditionName(VisitorEpisodeLabel entry) => entry.Date is { } date
+        ? string.IsNullOrWhiteSpace(entry.Theme) ? DateLabel(date) : $"{DateLabel(date)} — {entry.Theme}"
+        : string.IsNullOrWhiteSpace(entry.Theme) ? "Undated episode" : entry.Theme;
+    private static string Excerpt(string? body) => body is null ? Unavailable : body.Length <= 170 ? body : body[..(char.IsHighSurrogate(body[169]) ? 169 : 170)] + "…";
+}

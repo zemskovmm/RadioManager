@@ -2,6 +2,22 @@ using System.Text.RegularExpressions;
 
 namespace RadioManager.Backend;
 
+public static class SubmittedStory
+{
+    private static readonly Regex ReferencesOnly = new(
+        @"\A(?:\s*(?:<https?://[^<>\s]+>|\[[^\]\r\n]*\]\(https?://[^\s]+\)|https?://[^\s]+))+\s*\z",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+
+    public static string? Text(Topic topic, SubmissionAddressing? addressing)
+    {
+        PreparationInput.Material(topic, addressing, out _, out var body);
+        return body;
+    }
+
+    internal static string? WrittenBody(string material) =>
+        string.IsNullOrWhiteSpace(material) || ReferencesOnly.IsMatch(material) ? null : material;
+}
+
 // A working copy for preparation and comparison. Storage and the presenter keep the original Topic.
 internal static class PreparationInput
 {
@@ -23,7 +39,8 @@ internal static class PreparationInput
         internal bool HasLegacyTelegramPhoto { get; private set; }
         internal void Add(AttachmentKind kind, string mediaType, string name, bool noPhotoFilenameAppended)
         {
-            if (!IsPicture(kind, mediaType)) return;
+            // Current Telegram intake copies the caption verbatim: even "Attachment: image.jpg" can be its words.
+            if (!IsPicture(kind, mediaType) || noPhotoFilenameAppended && IsTelegramPhoto(kind, mediaType, name)) return;
             Names.Add(name);
             HasLegacyTelegramPhoto |= !noPhotoFilenameAppended && IsTelegramPhoto(kind, mediaType, name);
         }
@@ -35,23 +52,45 @@ internal static class PreparationInput
         }
     }
 
-    internal static Topic ForNews(Topic topic, string submission)
+    internal static string Material(Topic topic, SubmissionAddressing? addressing, out bool safeForFallback) =>
+        Material(topic, addressing, out safeForFallback, out _);
+
+    internal static string Material(Topic topic, SubmissionAddressing? addressing, out bool safeForFallback, out string? writtenBody)
     {
-        var text = submission.ReplaceLineEndings("\n").Trim();
+        var rich = topic.RichSubmission;
+        var source = rich?.Text ?? topic.OriginalContent;
+        safeForFallback = true;
+        var removals = addressing?.RemovalSpans(source, rich is null ? null : topic.OriginalContent, out safeForFallback) ?? [];
         var pictures = PictureReferences.From(topic);
-        return topic with { OriginalContent = WrittenText(text, topic.OriginalContent, topic.SourceUniqueId, pictures),
-            Attachments = pictures.Names.Count == 0 ? topic.Attachments : topic.Attachments.Where(a => !IsPicture(a)).ToArray() };
+        var material = Clean(source);
+        writtenBody = SubmittedStory.WrittenBody(material);
+        if (rich is not { Links.Length: > 0 }) return material;
+
+        // Classify what's outside verified labels, not the label's wording. Preserve the UTF-16
+        // offsets during this inspection so a routing span still applies at the right position.
+        var outside = source.ToCharArray();
+        foreach (var link in rich.Links) Array.Fill(outside, ' ', link.Offset, link.Length);
+        var unlinked = Clean(new string(outside));
+        if (SubmittedStory.WrittenBody(unlinked) is null) { writtenBody = null; material = unlinked; }
+        // A label can itself mark its target off air. Do not erase that restriction before
+        // the acquisition policy has seen it, even when there are no other submitted words.
+        if (ReportArticleLink.HasOffAirNote(rich.Markup) && !ReportArticleLink.HasOffAirNote(material)) return rich.Markup;
+        // Only the private working input gains the destinations needed for acquisition. The
+        // editable body uses the original words above, and report links use their bound labels.
+        return string.Join('\n', rich.Links.Select(l => l.Url).Distinct(StringComparer.Ordinal).Prepend(material));
+
+        string Clean(string text) => WrittenText(SubmissionAddressing.Remove(text, removals), source, topic.SourceUniqueId, pictures);
     }
+
+    internal static Topic ForNews(Topic topic, string material) => topic with {
+        OriginalContent = material.ReplaceLineEndings("\n").Trim(), Attachments = topic.Attachments.Where(a => !IsPicture(a)).ToArray() };
 
     internal static string SearchOriginal(Topic topic) => SearchOriginal(topic.OriginalContent, topic.SourceUniqueId, PictureReferences.From(topic));
 
     internal static string SearchOriginal(string original, string? sourceUniqueId, PictureReferences pictures)
     {
         if (pictures.Names.Count == 0) return original;
-        var text = original.ReplaceLineEndings("\n").Trim();
-        var written = WrittenText(text, original, sourceUniqueId, pictures);
-        // Incidental whitespace alone must not change previously indexed material.
-        return written == text ? original : written;
+        return WrittenText(original, original, sourceUniqueId, pictures);
     }
 
     private static string WrittenText(string text, string original, string? sourceUniqueId, PictureReferences pictures)
@@ -84,7 +123,30 @@ internal static class PreparationInput
             return line == legacyTrailer && value.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase)
                 && value.IndexOf(' ') == value.LastIndexOf(' ');
         }
-        text = string.Join('\n', text.Split('\n').Where(line => !IsPictureReference(line))).Trim();
+        // Remove the attachment envelope, not matching words within a story. Slice the original
+        // string, including its line endings, spaces, and any extra paragraph breaks.
+        var lines = Regex.Matches(text, @"[^\r\n]+").Where(m => !string.IsNullOrWhiteSpace(m.Value)).ToArray();
+        int first = 0, last = lines.Length - 1;
+        while (first <= last && IsPictureReference(lines[first].Value)) first++;
+        while (last >= first && IsPictureReference(lines[last].Value)) last--;
+        if (first > last) return "";
+        if (first > 0 || last < lines.Length - 1)
+        {
+            int start = 0, end = text.Length;
+            if (first > 0)
+            {
+                start = lines[first - 1].Index + lines[first - 1].Length;
+                if (start < end && text[start] == '\r') start++;
+                if (start < end && text[start] == '\n') start++;
+            }
+            if (last < lines.Length - 1)
+            {
+                end = lines[last + 1].Index;
+                if (end > start && text[end - 1] == '\n') end--;
+                if (end > start && text[end - 1] == '\r') end--;
+            }
+            text = text[start..end];
+        }
         if (command is { Success: true } && text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).All(part =>
             part.Equals(command.Value, StringComparison.OrdinalIgnoreCase) || part.Equals(command.Groups[1].Value, StringComparison.OrdinalIgnoreCase))) text = "";
         return text;

@@ -17,8 +17,10 @@ public sealed class CloudEpisodeService(AzureWorkspace workspace, TimeProvider? 
         => await CloudRecords.EpisodeAsync(await workspace.ReadAsync(cancellationToken), id, cancellationToken);
 
     public async Task<IReadOnlyList<Episode>> ListAsync(CancellationToken cancellationToken = default)
+        => await ListAsync(await workspace.ReadAsync(cancellationToken), cancellationToken);
+
+    internal static async Task<IReadOnlyList<Episode>> ListAsync(WorkspaceSnapshot snapshot, CancellationToken cancellationToken)
     {
-        var snapshot = await workspace.ReadAsync(cancellationToken);
         var current = await CloudRecords.CurrentAsync(snapshot, cancellationToken);
         var episodes = await snapshot.ListAsync<CloudEpisodeRecord>("episode:", cancellationToken);
         return episodes.Select(e => new Episode(e.Id, e.BroadcastDate, e.Theme, e.Aired, e.Revision, current.EpisodeId == e.Id))

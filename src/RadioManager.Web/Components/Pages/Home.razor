@@ -115,36 +115,34 @@
                     @for (var index = 0; index < feed.Count; index++)
                     {
                         var item = feed[index];
-                        var held = HasTitleHoldShape(item);
-                        <div class="feed-item" @key="item.Id"><div class="card-tile">
-                            <button data-topic-id="@item.Id" data-marker="@item.Marker" class="topic-card @(selected?.Id == item.Id ? "selected" : "")" disabled="@NavigationLocked" @onclick="() => Select(item.Id)">
-                                <span class="card-heading"><ConsoleIcon Name="@(held ? "warning" : selectedFolder == SystemFolder.AiProcessing ? "processing" : "file")" Class="@(held ? "held-icon" : null)" />
-                                    @if (selectedFolder is { } cardFolder) { <span class="card-position" title="@($"{cardFolder.DisplayName()} position")">@(index + 1)</span> }
-                                    <strong title="@TitleOf(item)">@TitleOf(item)</strong></span>
-                                @if (held) { <small class="card-hold">@TitleHoldStatus</small> }
-                                <span class="excerpt">@Excerpt(item)</span>
-                                <span class="card-meta"><CardSource Item="item" />@if (item.Attachments.Count > 0) { <small class="card-attachments"><ConsoleIcon Name="paperclip" />@item.Attachments.Count attachment@(item.Attachments.Count == 1 ? "" : "s")</small> }</span>
-                            </button>
-                            <CardMarkerPicker TopicId="item.Id" Title="@TitleOf(item)" Value="item.Marker" Disabled="NavigationLocked" OnChange="color => SetMarker(item, color)" />
-                            @if (CanOrder)
-                            {
-                                <button class="card-grip" aria-label="Reorder @TitleOf(item)" aria-keyshortcuts="ArrowUp ArrowDown" title="Drag to reorder, or use the up and down arrow keys" aria-disabled="@((NavigationLocked || feed.Count < 2) ? "true" : "false")"><ConsoleIcon Name="grip" /></button>
-                            }
-                            @if (selectedEpisode is not null)
-                            {
-                                <button class="card-return" aria-label="Return @TitleOf(item) to Inbox" title="Return to Inbox" disabled="@NavigationLocked" @onclick="() => Remove(item)"><ConsoleIcon Name="return-inbox" /></button>
-                            }
-                        </div></div>
+                        <StoryCard @key="item.Id" Id="item.Id" Title="@TitleOf(item)" Excerpt="@Excerpt(item)" Position="@(index + 1)"
+                                   NewsDateUtc="item.NewsDateUtc" Sender="@item.SenderLabel" Marker="item.Marker" NeedsDemo="item.NeedsDemo"
+                                   HasAttachments="@(item.Attachments.Count != 0)" Selected="@(selected?.Id == item.Id)" Disabled="NavigationLocked"
+                                   HoldStatus="@(HasTitleHoldShape(item) ? TitleHoldStatus : null)" Processing="@(selectedFolder == SystemFolder.AiProcessing)" OnSelect="() => Select(item.Id)">
+                            <PresenterControls>
+                                <CardMarkerPicker TopicId="item.Id" Title="@TitleOf(item)" Value="item.Marker" NeedsDemo="item.NeedsDemo" Disabled="NavigationLocked"
+                                                  OnChange="color => SetMarker(item, color)" OnDemoChange="value => SetNeedsDemo(item, value)" />
+                                @if (selectedEpisode is not null)
+                                {
+                                    <button type="button" class="card-return" aria-label="Return @TitleOf(item) to Inbox" title="Return to Inbox" disabled="@NavigationLocked" @onclick="() => Remove(item)"><ConsoleIcon Name="return-inbox" /></button>
+                                }
+                                @if (CanOrder)
+                                {
+                                    <button type="button" class="card-grip" aria-label="Reorder @TitleOf(item)" aria-keyshortcuts="ArrowUp ArrowDown" title="Drag to reorder, or use the up and down arrow keys" aria-disabled="@((NavigationLocked || feed.Count < 2) ? "true" : "false")"><ConsoleIcon Name="grip" /></button>
+                                }
+                            </PresenterControls>
+                        </StoryCard>
                     }
                 </div>
             </section>
             <section class="editor" aria-label="@(reportText is null ? "Topic editor" : "Episode report")">
                 @if (reportText is not null) { <NewsReportPreview @key="reportText" Text="@reportText" EpisodeName="@LocationHeading" OnClose="() => reportText = null" /> }
-                else if (selected is null) { <div class="empty editor-empty"><span class="empty-illustration"><ConsoleIcon Name="file" /></span><small>Presenter workspace</small><h2>Your programme starts here</h2><p>Select a topic to read and edit in place.<br />Your notes, sources and original material stay together.</p></div> }
+                else if (selected is null) { <div class="empty editor-empty"><span class="empty-illustration"><ConsoleIcon Name="file" /></span><small>Presenter workspace</small><h2>Your programme starts here</h2><p>Select a topic to read and edit in place.</p></div> }
                 else
                 {
                     <div class="editor-sticky">
                         <div class="editor-heading @(HeldForTitle ? "title-hold-heading" : "")">
+                            @if (selected.NeedsDemo) { <span class="demo-cue" role="img" aria-label="Needs demo" title="Needs demo"><ConsoleIcon Name="demo" /></span> }
                             @if (HeldForTitle)
                             {
                                 <label class="sr-only" for="held-title">Missing title</label>
@@ -166,6 +164,7 @@
                                 <div class="topic-action-menu" aria-label="Topic actions">
                                     <div class="action-menu-heading">Topic actions</div>
 
+                                    @if (RecoverableText is not null) { <button type="button" disabled="@ActionsLocked" @onclick="UseSubmittedText">Use submitted text</button> }
                                     @if (selected.Location.Folder == SystemFolder.Review) { <button disabled="@ActionsLocked" @onclick="AcceptNews">Accept news</button><button disabled="@ActionsLocked" @onclick="RejectDuplicate">Reject as duplicate</button> }
                                     @if (selected.Location.Folder == SystemFolder.ParsingErrors) { <button disabled="@ActionsLocked" @onclick="RetryAi">Retry AI</button> }
                                     @if (selected.Location.Folder is SystemFolder.Inbox or SystemFolder.Duplicates or SystemFolder.ParsingErrors)
@@ -185,7 +184,10 @@
                                 </div>
                             </details>
                         </div>
-                        <div class="topic-meta"><span title="@selected.Source"><ConsoleIcon Name="user" /><span>@selected.Source</span></span><span title="@ActualLocation(selected)"><ConsoleIcon Name="folder" /><span>@ActualLocation(selected)</span></span></div>
+                        <div class="topic-meta">
+                            @if (selected.SenderLabel is { } sender) { <span class="topic-sender"><ConsoleIcon Name="user" /><span>@sender</span></span> }
+                            <span title="@ActualLocation(selected)"><ConsoleIcon Name="folder" /><span>@ActualLocation(selected)</span></span>
+                        </div>
                         @if (selected.Location.Folder is SystemFolder.Review or SystemFolder.Duplicates)
                         {
                             var label = selected.Location.Folder == SystemFolder.Review ? "Possible duplicate of" : "Duplicate of";
@@ -218,12 +220,11 @@
                         else if (selected.Location.Folder == SystemFolder.AiProcessing)
                         { <div class="notice editing-notice"><ConsoleIcon Name="info" /><span>Processing · Viewing only. Manual editing is unavailable.</span></div> }
                         else if (AwaitingPictureText)
-                        { <div class="notice editing-notice" id="picture-text-notice" role="status">Picture saved. Add text in Original material, save, then regenerate to prepare a story.</div> }
+                        { <div class="notice editing-notice" id="picture-text-notice" role="status">Picture saved. Add text to the story body, save, then regenerate to prepare a story.</div> }
                     <div class="markdown-toolbar" aria-label="Markdown controls"><button disabled="@ReadOnly" title="Heading" @onclick='() => AddMarkdown("\n## Heading\n")'>H₂</button><button disabled="@ReadOnly" title="Bold emphasis" @onclick='() => AddMarkdown("**bold text**")'><b>B</b></button><button disabled="@ReadOnly" title="Italic emphasis" @onclick='() => AddMarkdown("*emphasis*")'><i>I</i></button><button disabled="@ReadOnly" title="Bullet list" @onclick='() => AddMarkdown("\n- List item\n")'>• List</button><button disabled="@ReadOnly" title="Numbered list" @onclick='() => AddMarkdown("\n1. List item\n")'>1. List</button><button disabled="@ReadOnly" title="Quote" @onclick='() => AddMarkdown("\n> Quote\n")'>❞</button><button disabled="@ReadOnly" title="Link" @onclick='() => AddMarkdown("[link text](https://example.com)")'>↗ Link</button><button aria-pressed="@(preview ? "true" : "false")" @onclick="() => preview = !preview">@(preview ? "Edit" : "Preview")</button></div>
                     </div>
                     @if (preview) { <article class="preview" aria-label="Markdown preview">@((MarkupString)SafeMarkdown.Render(final))</article> }
                     else { <label class="sr-only" for="final-content">Final content</label><textarea id="final-content" class="final-content" @bind="final" @bind:event="oninput" disabled="@ReadOnly" placeholder="Write your article in Markdown…"></textarea> }
-                    <details class="original"><summary>Original material · comparison and correction</summary><label class="sr-only" for="original-content">Original content</label><textarea id="original-content" @bind="original" @bind:event="oninput" disabled="@ReadOnly"></textarea></details>
                 }
             </section>
             @if (contextOpen)
@@ -264,7 +265,8 @@
                             }
                         </section>
                         <section class="context-panel sources-panel">
-                            <h2><ConsoleIcon Name="link" />Source links</h2><p class="source-name">@selected.Source</p>
+                            <h2><ConsoleIcon Name="link" />Source links</h2>
+                            @if (selected.SenderLabel is { } sourceSender) { <p class="source-name">@sourceSender</p> }
                             @foreach (var link in SourceLinks) { <div class="source-item"><a class="source-link" href="@link" target="_blank" rel="noopener noreferrer"><span>@link</span><ConsoleIcon Name="external" /></a><button disabled="@ReadOnly" @onclick="() => InsertLink(link)">Insert into text</button></div> }
                             @if (SourceLinks.Count == 0) { <small>No external links in this topic.</small> }
                         </section>
@@ -412,7 +414,10 @@
     private IReadOnlyList<Topic> duplicateTargets = [];
     private SystemFolder? filingFolder;
     private IReadOnlyDictionary<SystemFolder, int>? folderCounts;
-    private string title = "", final = "", original = "", message = "", destination = "";
+    private string title = "", final = "", message = "", destination = "";
+    private string? submittedText;
+    private string? RecoverableText => selected is { } topic && topic.Location.Folder != SystemFolder.AiProcessing
+        && submittedText != topic.FinalContent ? submittedText : null;
     private const int MaxTitleLength = 500;
     private const string TitleHoldStatus = "Needs your title — no retry scheduled";
     private string heldTitle = "";
@@ -428,7 +433,7 @@
 
     private bool episodeThemeTouched, episodeAired;
     private bool EpisodeDirty => selectedFolder is null && (episodeDate != selectedEpisode?.BroadcastDate || episodeAired != (selectedEpisode?.Aired ?? false) || (episodeThemeTouched && episodeTheme != selectedEpisode?.Theme));
-    private bool TopicFieldsDirty => selected is not null && (title != (selected.Title ?? "") || final != selected.FinalContent || original != selected.OriginalContent);
+    private bool TopicFieldsDirty => selected is not null && (title != (selected.Title ?? "") || final != selected.FinalContent);
     private bool Dirty => TopicFieldsDirty || HeldForTitle && heldTitle.Length != 0;
     private static bool HasTitleHoldShape(Topic topic) => topic.Location.Folder == SystemFolder.AiProcessing &&
         string.IsNullOrWhiteSpace(topic.Title) && !string.IsNullOrWhiteSpace(topic.FinalContent);
@@ -489,7 +494,7 @@
             if (token != request || Dirty || EpisodeDirty) return;
             current = slot; history = all.Where(e => !e.IsCurrent).ToArray(); feed = items; folderCounts = folders.Counts;
             justAiredId = null; reportText = null;
-            selectedFolder = folder; selectedEpisode = metadata; currentSelected = isCurrent; selected = null; diagnostics = null; steps = []; duplicateTargets = []; filingFolder = null; CopyEpisode();
+            selectedFolder = folder; selectedEpisode = metadata; currentSelected = isCurrent; selected = null; submittedText = null; diagnostics = null; steps = []; duplicateTargets = []; filingFolder = null; CopyEpisode();
         }
         catch { if (token == request) message = "Could not load this location. Your existing view is preserved. Try Refresh."; }
         finally { if (token == request) loading = false; }
@@ -502,17 +507,28 @@
         {
             var topic = await Topics.GetAsync(id) ?? throw new KeyNotFoundException();
             if (topic.Location.Folder != selectedFolder || (selectedFolder is null && topic.Location.EpisodeId != selectedEpisode?.Id)) { message = "The topic moved while opening. Refresh or search again."; return; }
+            var submitted = await ReadSubmittedText(topic);
             var info = await Processing.GetDiagnosticsAsync(id);
             var detail = await Processing.GetLatestPreparationDiagnosticsAsync(id);
             var targets = topic.Location.Folder is SystemFolder.Review or SystemFolder.Duplicates ? await Composition.GetDuplicateTargetsAsync(id) : [];
             if (token != request || Dirty || EpisodeDirty) return;
-            selected = topic; diagnostics = info; steps = detail; duplicateTargets = targets; filingFolder = null; destination = ""; CopyFields(); titleResolutionNeedsRefresh = false; preview = false;
+            selected = topic; submittedText = submitted; diagnostics = info; steps = detail; duplicateTargets = targets; filingFolder = null; destination = ""; CopyFields(); titleResolutionNeedsRefresh = false; preview = false;
             reportText = null;
         }
         catch { if (token == request) message = "Could not load this topic. Please refresh and try again."; }
         finally { if (token == request) loading = false; }
     }
-    private void CopyFields() { title = selected?.Title ?? ""; final = selected?.FinalContent ?? ""; original = selected?.OriginalContent ?? ""; heldTitle = ""; }
+    private async Task<string?> ReadSubmittedText(Topic saved)
+    {
+        if (saved.Location.Folder == SystemFolder.AiProcessing || string.IsNullOrWhiteSpace(saved.OriginalContent)) return null;
+        var (input, addressing) = await Topics.GetForPreparationAsync(saved.Id);
+        // A corrected picture's working copy contains presenter text, not the submission.
+        if (input is null || input.Revision != saved.Revision || input.OriginalContent != saved.OriginalContent
+            || input.Attachments.Count != saved.Attachments.Count) return null;
+        return SubmittedStory.Text(input, addressing);
+    }
+    private void UseSubmittedText() { if (!ActionsLocked && RecoverableText is { } text) final = text; }
+    private void CopyFields() { title = selected?.Title ?? ""; final = selected?.FinalContent ?? ""; heldTitle = ""; }
     private void Discard() { if (!saving) { CopyFields(); CopyEpisode(); message = "Changes discarded. Refresh to retrieve the latest saved version."; } }
 
     private void CopyEpisode() { episodeDate = selectedEpisode?.BroadcastDate; episodeTheme = selectedEpisode?.Theme ?? ""; episodeThemeTouched = false; episodeAired = selectedEpisode?.Aired ?? false; }
@@ -624,21 +640,25 @@
         catch { message = "Reordering could not be confirmed. Refresh to check the result."; }
         finally { saving = false; }
     }
-    private async Task SetMarker(Topic item, TopicMarker? color)
+    private Task SetMarker(Topic item, TopicMarker? color) => item.Marker == color ? Task.CompletedTask
+        : SetCardAnnotation(item, () => Topics.SetMarkerAsync(item.Id, item.Revision, color), color is null ? "Card marker cleared." : $"{color} marker saved.");
+    private Task SetNeedsDemo(Topic item, bool value) => item.NeedsDemo == value ? Task.CompletedTask
+        : SetCardAnnotation(item, () => Topics.SetNeedsDemoAsync(item.Id, item.Revision, value), value ? "Demo requested." : "Demo cue cleared.");
+    private async Task SetCardAnnotation(Topic item, Func<Task<Topic>> change, string success)
     {
-        if (NavigationLocked || item.Marker == color) return;
+        if (NavigationLocked) return;
         saving = true; message = "";
         try
         {
             if (!await CanWrite()) return;
-            var updated = await Topics.SetMarkerAsync(item.Id, item.Revision, color);
+            var updated = await change();
             feed = feed.Select(t => t.Id == item.Id ? updated : t).ToArray();
             if (selected?.Id == item.Id && selected.Revision == item.Revision) selected = updated;
-            message = color is null ? "Card marker cleared." : $"{color} marker saved.";
+            message = success;
         }
         catch (Exception ex) when (ex is EditorialConflictException or KeyNotFoundException)
         { message = "The story changed elsewhere. Refresh before marking it."; }
-        catch { message = "The marker change could not be confirmed. Refresh to check it."; }
+        catch { message = "The card change could not be confirmed. Refresh to check it."; }
         finally { saving = false; }
     }
     private async Task Remove(Topic item)
@@ -750,7 +770,7 @@
         if (ReadOnly || selected is null || !Dirty || MissingRequiredTitle) return;
         saving = true; message = "";
         var observed = selected;
-        var draft = new EditTopic(observed.Revision, original, title == "" && observed.Title is null ? null : title, final);
+        var draft = new EditTopic(observed.Revision, observed.OriginalContent, title == "" && observed.Title is null ? null : title, final);
         try
         {
             if (!await CanWrite()) return;

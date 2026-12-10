@@ -33,6 +33,7 @@ internal static class WebHostSetup
         var seed = new TeamAccess(settings.Emails,
             PrivateSettings.ReadTelegramSeed(builder.Configuration["RADIOMANAGER_TELEGRAM_USERS"], optional: false));
         CloudHosting.AddServices(builder, protection);
+        builder.Services.AddScoped<PublicEpisodeReader>();
         builder.Services.AddSingleton<ITeamAccessStore>(sp => new CloudTeamAccessStore(sp.GetRequiredService<AzureWorkspace>(), seed));
         builder.Services.AddScoped<TeamAuthentication>();
         builder.Services.AddScoped<IAuthorizationHandler, TeamApprovalHandler>();
@@ -95,7 +96,21 @@ internal static class WebHostSetup
         });
         app.UseExceptionHandler(error => error.Run(async c => { c.Response.StatusCode = 500; await c.Response.WriteAsync("The request failed. Contact the operator."); }));
         app.UseHsts();
-        app.UseAuthentication(); app.UseAuthorization(); app.UseAntiforgery();
+        app.UseAuthentication();
+        app.Use(async (context, next) =>
+        {
+            // Only a plain landing request is public. In particular a Telegram topic deep link
+            // must still challenge and return to the same story, never to the public reader.
+            if (HttpMethods.IsGet(context.Request.Method) && context.Request.Path == "/" && !context.Request.QueryString.HasValue &&
+                !(await context.RequestServices.GetRequiredService<IAuthorizationService>()
+                    .AuthorizeAsync(context.User, context, ApprovedPolicy)).Succeeded)
+            {
+                context.Response.Redirect("/episodes");
+                return;
+            }
+            await next();
+        });
+        app.UseAuthorization(); app.UseAntiforgery();
         app.MapGet("/auth/sign-in", (string? returnUrl) => Results.Challenge(new AuthenticationProperties { RedirectUri = LocalReturn(returnUrl) }, [GoogleDefaults.AuthenticationScheme])).AllowAnonymous();
         app.MapGet("/auth/denied", () => Results.Content("Access denied. Ask a team member to approve your Google email. <a href='/auth/sign-in'>Sign in</a>", "text/html", statusCode: 403)).AllowAnonymous();
         app.MapPost("/auth/sign-out", async (HttpContext context, IAntiforgery antiforgery) =>
@@ -106,6 +121,7 @@ internal static class WebHostSetup
             return Results.LocalRedirect("/auth/signed-out");
         }).RequireAuthorization(ApprovedPolicy);
         app.MapGet("/auth/signed-out", () => Results.Content("Signed out. <a href='/auth/sign-in'>Sign in with Google</a>", "text/html")).AllowAnonymous();
+        PublicEpisodeEndpoints.Map(app);
         TeamAccessEndpoints.Map(app);
         CloudHosting.MapWebhook(app);
         app.MapGet("/topics/{topicId:guid}/attachments/{attachmentId:guid}", async (Guid topicId, Guid attachmentId, bool? download, ITopicService topics, HttpContext context) =>

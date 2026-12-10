@@ -18,7 +18,8 @@ var suite = args.SingleOrDefault() ?? "all";
 [
     ("queue", QueueTests.RunAsync), ("editorial", EditorialTests.RunAsync),
     ("processing", CloudProcessingTests.RunAsync), ("search", CloudSearchTests.RunAsync),
-    ("telegram", CloudTelegramTests.RunAsync), ("review", CloudReviewLeaseTests.RunAsync), ("runtime", CloudRuntimeTests.RunAsync),
+    ("telegram", CloudTelegramTests.RunAsync), ("telegram-links", CloudTelegramTests.RichLinksAsync),
+    ("review", CloudReviewLeaseTests.RunAsync), ("runtime", CloudRuntimeTests.RunAsync),
     ("backup", CloudBackupTests.RunAsync),
     ("maintenance", CloudMaintenanceTests.RunAsync), ("team-access", async (workspace, check) =>
     {

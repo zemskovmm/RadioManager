@@ -9,6 +9,7 @@ internal static class TopicMarkerBackupTests
 
     internal static async Task RunAsync(Func<Task<AzureWorkspace>> empty, Action<bool, string> check)
     {
+        await PictureInputAsync(empty, check);
         var source = await empty();
         var topics = new CloudTopicService(source);
         var first = (await topics.CreateAsync(new("Original", "Title", "Notes", "fixture"))).Topic.Id;
@@ -30,6 +31,14 @@ internal static class TopicMarkerBackupTests
             await RefuseArchiveAsync(source, target, reason, check);
             await source.MutateAsync((tx, _) => { tx.Delete(key); return Task.FromResult(true); });
         }
+        foreach (var (owner, payload) in new (Guid, object)[] {
+            (missing, new { TopicId = missing }), (first, new { TopicId = other }), (first, new { TopicId = first, Enabled = false }) })
+        {
+            var key = $"topic-demo:{owner:D}";
+            await source.MutateAsync((tx, _) => { tx.Set(key, payload); return Task.FromResult(true); });
+            await RefuseArchiveAsync(source, target, "invalid demo owner or schema", check);
+            await source.MutateAsync((tx, _) => { tx.Delete(key); return Task.FromResult(true); });
+        }
         var attempt = Guid.NewGuid();
         var completionKey = CloudRecords.CompletionKey(attempt);
         await source.MutateAsync((tx, _) =>
@@ -44,6 +53,9 @@ internal static class TopicMarkerBackupTests
         inline["Marker"] = 0;
         await source.MutateAsync((tx, _) => { tx.Set(firstKey, inline); return Task.FromResult(true); });
         await RefuseArchiveAsync(source, target, "marker embedded in the strict Topic payload", check);
+        inline.Remove("Marker"); inline["NeedsDemo"] = true;
+        await source.MutateAsync((tx, _) => { tx.Set(firstKey, inline); return Task.FromResult(true); });
+        await RefuseArchiveAsync(source, target, "demo embedded in the strict Topic payload", check);
         await RoundTripAsync(empty, check);
     }
 
@@ -92,6 +104,68 @@ internal static class TopicMarkerBackupTests
         expected["Revision"] = moved.Revision;
         check(JsonNode.DeepEquals(expected, await snapshot.GetAsync<JsonObject>(topicKey)),
             "marked Topic retains the exact predecessor fields and original material");
+    }
+
+    private static async Task PictureInputAsync(Func<Task<AzureWorkspace>> empty, Action<bool, string> check)
+    {
+        async Task<AzureWorkspace> RestoreCopy(AzureWorkspace from)
+        {
+            using var archive = new MemoryStream();
+            await CloudBackup.ExportAsync(from, archive); archive.Position = 0;
+            var copy = await empty(); await CloudBackup.RestoreAsync(copy, archive); return copy;
+        }
+
+        var source = await empty();
+        var topics = new CloudTopicService(source);
+        var processing = new CloudProcessingService(source);
+        const string original = "Attachment: crossing.png";
+        const string lead = "The crossing may reopen.\r\n\r\n**Update:** one inspection remains.";
+        using var image = new MemoryStream("retained picture bytes"u8.ToArray());
+        var picture = (await topics.CreateAsync(new(original, "Crossing update", "", "Photo desk", Attachments:
+            [new("crossing.png", "image/png", AttachmentKind.Attachment, image)]))).Topic;
+        var lease = TimeSpan.FromMinutes(1);
+        var held = await processing.RetainPictureAsync((await processing.TryClaimAsync(picture.Id, lease))!);
+        var saved = await topics.SaveAsync(held.Id, new(held.Revision, original, held.Title, lead));
+        await topics.SetNeedsDemoAsync(saved.Id, saved.Revision, true);
+
+        var waiting = await RestoreCopy(source);
+        var jobs = new CloudProcessingService(waiting);
+        var waitingInput = (await new CloudTopicService(waiting).GetForPreparationAsync(held.Id)).Topic;
+        check(!(await waiting.ReadAsync()).Keys("picture-input:").Any() && waitingInput is { OriginalContent: original, FinalContent: lead } &&
+            (await jobs.GetDiagnosticsAsync(held.Id))?.Stage == ProcessingStage.AwaitingText && await jobs.TryClaimAsync(held.Id, lease) is null,
+            "archive without supplemental input restores the quiet photo and its saved body without backfilling a row");
+
+        await jobs.RegenerateAsync(held.Id, saved.Revision);
+        var pending = await RestoreCopy(waiting);
+        var reader = new CloudTopicService(pending);
+        var worker = new CloudProcessingService(pending);
+        var story = (await reader.GetAsync(held.Id))!;
+        var input = (await reader.GetForPreparationAsync(held.Id)).Topic;
+        await using var file = await reader.OpenAttachmentAsync(held.Id, picture.Attachments.Single().Id);
+        using var bytes = new MemoryStream(); await file.CopyToAsync(bytes);
+        check(story is { Location.Folder: SystemFolder.AiProcessing, OriginalContent: original, FinalContent: "", NeedsDemo: true } && story.Title == held.Title &&
+            story.Attachments.SequenceEqual(picture.Attachments) && bytes.ToArray().SequenceEqual(image.ToArray()) && input?.OriginalContent == lead &&
+            await worker.TryClaimAsync(held.Id, lease) is not null && await worker.TryClaimAsync(held.Id, lease) is null,
+            "pending Regenerate restores the exact picture correction, its physical original and one claimable job");
+
+        var other = (await topics.CreateAsync(new("No picture", null, "Body", "fixture"))).Topic.Id;
+        var missing = Guid.NewGuid();
+        var target = await empty();
+        foreach (var (reason, keyId, payload) in new (string, Guid, object)[]
+        {
+            ("blank picture input", held.Id, new { TopicId = held.Id, Text = " \t" }),
+            ("missing picture text", held.Id, new { TopicId = held.Id }),
+            ("unknown picture input field", held.Id, new { TopicId = held.Id, Text = lead, Extra = true }),
+            ("picture input key/payload mismatch", other, new { TopicId = held.Id, Text = lead }),
+            ("orphan picture input", missing, new { TopicId = missing, Text = lead }),
+            ("input on a topic without a picture", other, new { TopicId = other, Text = lead })
+        })
+        {
+            var key = $"picture-input:{keyId:D}";
+            await source.MutateAsync((tx, _) => { tx.Set(key, payload); return Task.FromResult(true); });
+            await RefuseArchiveAsync(source, target, reason, check);
+            await source.MutateAsync((tx, _) => { tx.Delete(key); return Task.FromResult(true); });
+        }
     }
 
     private static async Task RefuseArchiveAsync(AzureWorkspace source, AzureWorkspace target, string reason, Action<bool, string> check)

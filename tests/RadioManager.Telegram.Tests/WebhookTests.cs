@@ -199,6 +199,17 @@ internal static class WebhookTests
         }
         object Mention(string text) => new { type = "mention", offset = text.IndexOf('@'), length = "@test_bot".Length };
         bool Ignored(JsonElement message) => TelegramMessageEligibility.IgnoreGroupMessage(message, botId, "test_bot");
+        const string privateBody = "@test_bot reports the ferry may reopen.\r\n\r\nStill provisional.  ";
+        const string privateCommand = "/add_news\r\n" + privateBody;
+        var directCommand = Message(privateCommand, type: "private");
+        Check(!Ignored(directCommand) && TelegramMessageEligibility.HeadlineAddressing(directCommand, botId, "test_bot", privateCommand)?.WithoutAddress(privateCommand) == privateBody,
+            "private add_news is a verified preparation span; the subject mention, CRLF and trailing spaces belong to the story");
+        const string appositiveSubject = "@test_bot, the harbor bulletin, reports the ferry may reopen.";
+        const string namedSubject = "@test_bot, Harbor Watch, may resume service.";
+        const string namedWithConnector = "@test_bot, Voice of the Harbor, reports the ferry may reopen.";
+        const string attributedStory = "the ferry may reopen, reports the harbor bulletin.";
+        const string pastTenseStory = "the ferry reopened, reports the harbor bulletin.";
+        const string harborReports = "Reports from the harbor confirm the ferry reopened.";
         foreach (var (original, expected, safe) in new[]
         {
             ("The shortlist is @river_news, @test_bot.", "The shortlist is @river_news, @test_bot.", true),
@@ -207,14 +218,22 @@ internal static class WebhookTests
             ("The bridge remains closed, @test_bot.", "The bridge remains closed.", true),
             ("@test_bot: According to @river_news the ferry may reopen.", "According to @river_news the ferry may reopen.", true),
             ("@test_bot reports the ferry reopened.", "@test_bot reports the ferry reopened.", true),
-            ("@test_bot: Reports from the harbor confirm the ferry reopened.", "Reports from the harbor confirm the ferry reopened.", true)
+            ("@test_bot: " + harborReports, harborReports, true),
+            ("/add_news@test_bot " + harborReports, harborReports, true),
+            ("@test_bot, " + attributedStory, attributedStory, true),
+            ("@test_bot, " + pastTenseStory, pastTenseStory, true),
+            (appositiveSubject, appositiveSubject, true),
+            (namedSubject, namedSubject, true),
+            (namedWithConnector, namedWithConnector, true),
+            ("@test_bot, the community station, broadcasts on Fridays.", "@test_bot, the community station, broadcasts on Fridays.", false)
         })
         {
-            var message = Message(original, caption: true, image: true, entities: new[] {
+            var message = Message(original, caption: true, image: true, entities: original.StartsWith('/') ? null : new[] {
                 new { type = "mention", offset = original.IndexOf("@test_bot", StringComparison.Ordinal), length = "@test_bot".Length } });
             var addressing = TelegramMessageEligibility.HeadlineAddressing(message, botId, "test_bot", original)!;
-            Check(!Ignored(message) && addressing.NoPhotoFilenameAppended && addressing.WithoutAddress(original, out var eligible) == expected && eligible == safe,
-                "caption keeps story participants distinct from the addressee: " + original);
+            var body = addressing.WithoutAddress(original, out var eligible);
+            Check(!Ignored(message) && addressing.NoPhotoFilenameAppended && body == expected && eligible == safe,
+                $"caption keeps story participants distinct from the addressee: {original} (got '{body}', fallback {eligible})");
         }
         // Deterministic gate cases extracted from MentionTests. No authorization, inference or Storage claims.
         var ignored = new List<(string Label, JsonElement Message)>

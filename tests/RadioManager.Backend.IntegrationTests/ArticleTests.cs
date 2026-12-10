@@ -68,12 +68,9 @@ static class ArticleTests
 
         async Task Exercise(string source, string article, bool accepted, string reason = "The controlled reviewer independently finds the spelling, grammar or notation change equivalent with source attribution, quantities and uncertainty preserved.", bool mechanical = false)
         {
-            // The former full-copy article fixtures now exercise the same wording within two sentences.
+            // A transcript has no written body to preserve: its two-sentence draft really goes through review.
             article = ControlledModel.CompactAll(article);
-            var topics = new CloudTopicService(workspace);
-            var processing = new CloudProcessingService(workspace);
-            var item = (await topics.CreateAsync(new(source, "Human article title", "", "article regression"))).Topic;
-            var attempt = (await processing.TryClaimAsync(item.Id, TimeSpan.FromSeconds(30)))!;
+            using var story = await VoiceStoryFixture.CreateAsync(workspace, source, "Human article title", "article regression");
             using var handler = new ControlledModel { Override = (step, data) => {
                 if (step == "Editorial") return JsonSerializer.Serialize(new NewsArticle(article));
                 if (step != "Fidelity") return null;
@@ -81,10 +78,9 @@ static class ArticleTests
                 var review = ControlledModel.Verification(input.RootElement);
                 return JsonSerializer.Serialize(review with { Article = [review.Article[0] with { Relation = accepted ? "Equivalent" : "Unsupported", Reason = reason }] });
             } };
-            using var http = new HttpClient(handler);
-            var outcome = await PreparationTests.Service(workspace, http).PrepareAsync(attempt);
-            var saved = (await topics.GetAsync(item.Id))!;
-            Check(saved.Id == item.Id && saved.OriginalContent == source && saved.Title == "Human article title", "identity and originals");
+            var (outcome, saved) = await story.PrepareAsync(handler);
+            Check(saved.Title == "Human article title" && !handler.Calls.ContainsKey("Headline") && handler.Calls.GetValueOrDefault("Editorial") == 1,
+                "the recording requires an article, not a replacement human title");
             Check(mechanical ? !handler.Calls.ContainsKey("Fidelity") : handler.Calls.GetValueOrDefault("Fidelity") == 1, "review boundary");
             Check(outcome.Error is null && outcome.PublishedTopic is not null && saved.Location.Folder == SystemFolder.Inbox, "lead publication boundary");
             Check(accepted ? saved.FinalContent == "Unconfirmed lead: " + article
@@ -92,7 +88,7 @@ static class ArticleTests
             SourceFidelity.Summary(saved.FinalContent);
             if (!accepted)
             {
-                Check(!(await workspace.ReadAsync()).Keys($"preparation-stage:{item.Id:D}:Fidelity").Any(), "rejected review never reusable");
+                Check(!(await workspace.ReadAsync()).Keys($"preparation-stage:{story.Id:D}:Fidelity").Any(), "rejected review never reusable");
             }
         }
     }

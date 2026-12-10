@@ -132,13 +132,15 @@ public sealed class CloudCompositionService(AzureWorkspace workspace) : IComposi
                 replacement = new(id, null, [targetId]);
             }
             if (current is not null && target is null) target = CloudEpisodeService.InsertCurrent(tx, slot).Id;
-            if (regeneration != Regeneration.None)
+            var retryPreparation = folder == SystemFolder.RawInput && requiredSource == SystemFolder.ParsingErrors;
+            var capturePictureInput = (regeneration != Regeneration.None || retryPreparation) && await NeedsPictureInputAsync(tx, topic, token);
+            if (capturePictureInput) tx.SetIfAbsent(CloudPictureInput.Key(id), new CloudPictureInput(id, topic.FinalContent));
+            if (regeneration != Regeneration.None || capturePictureInput)
                 topic = topic with { FinalContent = "", Title = regeneration == Regeneration.TextAndTitle ? null : topic.Title };
             var restartProcessing = regeneration == Regeneration.TextAndTitle;
             if (restartProcessing) CloudProcessingService.ClearHeadlineAndEditorialCache(tx, id);
             if (restartProcessing || topic.Location.EpisodeId != target || topic.Location.Folder != folder)
-                await ApplyMovementAsync(tx, topic, folder, target, token, restartProcessing, replacement,
-                    retryPreparation: folder == SystemFolder.RawInput && requiredSource == SystemFolder.ParsingErrors);
+                await ApplyMovementAsync(tx, topic, folder, target, token, restartProcessing, replacement, retryPreparation);
             else if (replacement is not null)
             {
                 CloudDuplicateLinks.Write(tx, replacement);
@@ -146,6 +148,18 @@ public sealed class CloudCompositionService(AzureWorkspace workspace) : IComposi
             }
             return await CloudRecords.TopicAsync(tx, id, token) ?? throw new InvalidDataException("Moved Topic is missing.");
         }, ct);
+
+    private static async Task<bool> NeedsPictureInputAsync(WorkspaceSnapshot snapshot, Topic topic, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(topic.FinalContent) || !topic.Attachments.Any(PreparationInput.IsPicture)) return false;
+        if (await snapshot.GetAsync<ProcessingDiagnostics>(CloudRecords.ProcessingKey(topic.Id), ct) is { } work)
+            return work.Stage == ProcessingStage.AwaitingText;
+        // A presenter can save the first body before a worker ever records AwaitingText.
+        // Use the same retained input as preparation; an article, voice or real caption is already a source.
+        var (source, addressing) = await CloudTopicService.PreparationSourceAsync(snapshot, topic, ct);
+        var news = PreparationInput.ForNews(source, PreparationInput.Material(source, addressing, out _));
+        return news.OriginalContent.Length == 0 && !news.Attachments.Any(VoicePreparation.IsVoice);
+    }
 
     internal static async Task ApplyMovementAsync(WorkspaceTransaction tx, Topic topic, SystemFolder? folder, Guid? episodeId, CancellationToken ct,
         bool restartProcessing = false, DuplicateLinks? replacement = null, bool retryPreparation = false)

@@ -3,10 +3,30 @@ const path = require('path');
 const crypto = require('crypto');
 const {chromium} = require('../../.local/browser-tools/node_modules/playwright');
 const {dragTopic, ids: cardIds, row, waitOrder} = require('./topic-order.cjs');
+const {publicEpisodesJourney} = require('./public-episodes-browser.cjs');
 const fixturePath = process.argv[2], f = JSON.parse(fs.readFileSync(fixturePath));
 const passed = [];
 function check(value, label) { if (!value) throw new Error(label); }
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+
+async function assertRail(tile, episode, reorder) {
+  const rail = tile.locator('.card-rail'), card = await tile.locator('.topic-card').boundingBox();
+  const controls = ['.card-document', '.card-marker-toggle', ...(episode ? ['.card-return'] : []), ...(reorder ? ['.card-grip'] : [])];
+  const boxes = await Promise.all(controls.map(s => rail.locator(s).boundingBox()));
+  check(boxes.every(Boolean), 'expected card rail controls exist');
+  const center = b => b.x + b.width / 2;
+  check(boxes.every(b => Math.abs(center(b) - center(boxes[0])) <= 1 && center(b) > card.x + 0.75 * card.width &&
+    b.y >= card.y && b.y + b.height <= card.y + card.height), 'one right-hand control column inside the card face');
+  check(boxes.slice(1).every((b, i) => b.y >= boxes[i].y + boxes[i].height - 1), 'document, options, return, grip: top to bottom without overlap');
+  check(await rail.locator('.card-return').count() === Number(episode) && await rail.locator('.card-grip').count() === Number(reorder),
+    'only episode cards offer Return; only orderable cards offer a grip');
+}
+
+async function assertAttachment(tile, present) {
+  const face = tile.locator('.topic-card'), icon = face.locator('.card-status').getByRole('img', {name: 'Has attachments', exact: true});
+  check(await icon.count() === Number(present) && (!present || await icon.innerText() === '' && await icon.getAttribute('title') === 'Has attachments') && !/\d+ attachments?\b/i.test(await face.innerText()),
+    'attachment presence is one labeled icon without a count, or nothing');
+}
 
 (async () => {
   const browser = await chromium.launch({
@@ -17,6 +37,7 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
   let page;
   const errors = [], unexpectedNetwork = [];
   try {
+    passed.push(await publicEpisodesJourney(browser, f));
     const context = await browser.newContext({ignoreHTTPSErrors: true, viewport: {width: 1512, height: 982}, acceptDownloads: true});
     // The browser context's request API starts the real Google challenge without following the
     // external redirect (same convention as console-browser.cjs). Chromium navigates the callback;
@@ -32,7 +53,7 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     const attachmentPath = `/topics/${f.topic}/attachments/${f.attachment}`;
     check((await context.request.get(f.origin + attachmentPath, {maxRedirects: 0})).status() === 302, 'anonymous Blob attachment must require sign-in');
     const anonymous = await context.request.get(f.origin + '/', {maxRedirects: 0});
-    check(anonymous.status() === 302, 'anonymous presenter console must require sign-in');
+    check(anonymous.status() === 302 && anonymous.headers().location === '/episodes', 'visitors land on the read-only episode listing');
     const leadUrl = f.readyUrl;
     check(leadUrl === new URL('/?topic=' + f.topic, f.origin).href, 'generated ready link targets the fixture Web host and exact Topic');
     async function startLeadSignIn(session, code) {
@@ -64,15 +85,20 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     check(page.url() === leadUrl, 'approved callback returns to the generated link');
     const linkedCard = page.locator(`.topic-card.selected[data-topic-id="${f.topic}"]`);
     await linkedCard.waitFor();
+    await assertRail(row(page, f.topic), false, true);
     check(await page.locator('#topic-title').inputValue() === 'Cloud editable item' &&
       await page.locator('.location-header h1').innerText() === 'Inbox', 'approved callback selects exactly that lead in Inbox');
+    check(await page.locator('.editor textarea').count() === 1 && await page.locator('#final-content').isEditable() &&
+      await page.locator('details.original, #original-content').count() === 0, 'the saved story has one body editor and no Original material panel');
+    const useSubmitted = page.locator('.topic-actions button').filter({hasText: /^Use submitted text$/});
+    check(await useSubmitted.count() === 0, 'a bare submitted URL is not a written story to recover');
     await signal('assert-opened');
     const markedCard = page.locator('.topic-card:not(.selected)').first();
     const markedId = await markedCard.getAttribute('data-topic-id');
     const markedTitle = await markedCard.locator('.card-heading strong').innerText();
     const rainbow = ['Red', 'Orange', 'Yellow', 'Green', 'Blue', 'Indigo', 'Violet'];
-    const markerControl = id => row(page, id).getByRole('button', {name: /^Color marker for /});
-    const palette = page.getByRole('group', {name: 'Card color', exact: true});
+    const markerControl = id => row(page, id).getByRole('button', {name: /^Card options for /});
+    const palette = page.getByRole('group', {name: 'Card options', exact: true});
     check(await markerControl(markedId).count() === 1, 'an unselected news card has its own color control');
     async function setMarker(id, color) {
       await markerControl(id).click();
@@ -81,6 +107,16 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
         const c = document.querySelector(`.topic-card[data-topic-id="${id}"]`);
         return c && !c.disabled && (c.dataset.marker ?? null) === color;
       }, {id, color});
+    }
+    const demoIcon = tile => tile.getByRole('img', {name: 'Needs demo', exact: true});
+    async function setDemo(id, value) {
+      await markerControl(id).click();
+      const toggle = palette.getByRole('button', {name: 'Needs demo', exact: true});
+      check(await toggle.count() === 1, 'card options have a separate manual Needs demo toggle');
+      check(await toggle.getAttribute('aria-pressed') === String(!value), 'demo control reflects the stored state');
+      await toggle.click();
+      await demoIcon(row(page, id).locator('.topic-card')).waitFor({state: value ? 'visible' : 'detached'});
+      await page.locator(`button.topic-card[data-topic-id="${id}"]:enabled`).waitFor();
     }
     const faceColor = id => row(page, id).locator('.topic-card').evaluate(c => getComputedStyle(c).backgroundColor);
     const surfaces = new Set([await faceColor(markedId)]);
@@ -111,9 +147,24 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     await historicalRows.first().waitFor({state: 'hidden'});
     check(await currentRow.isVisible() && await linkedCard.isVisible(), 'collapsing Episodes leaves the current episode and selection accessible');
     passed.push('Independent folder and episode disclosures keep the three primary folders and current episode visible');
-    const bylines = await page.locator('.topic-card .card-source').evaluateAll(nodes => nodes.map(n => [n.textContent.trim(), n.outerHTML]));
-    check(bylines.length === 3 && bylines.every(([text, html]) => text && !html.includes('Fixture presenter')) &&
-      (await page.locator('.topic-meta').innerText()).includes('Fixture presenter'), 'selected and unselected Inbox cards omit free-form Source, including tooltips; the editor retains it');
+    await checkFolderCards('Inbox');
+    async function checkSender(present) {
+      const meta = page.locator('.topic-meta'), sources = page.locator('.sources-panel');
+      for (const identity of [meta.locator('.topic-sender'), sources.locator('.source-name')]) {
+        check(await identity.count() === Number(present) && (!present || await identity.innerText() === '@nightdesk'), 'story details show the verified username alone or omit the byline');
+      }
+      for (const surface of [meta, sources, page.locator('.topic-list')])
+        check(!/Fixture presenter|private-producer@example\.test/i.test(await surface.evaluate(el => el.outerHTML)), 'no raw attribution in story markup or tooltips');
+    }
+    await checkSender(true); await assertAttachment(row(page, f.topic), true); await assertAttachment(row(page, markedId), false);
+    const headingDemo = demoIcon(page.locator('.editor-heading'));
+    check(await demoIcon(page.locator('.topic-list')).count() === 0, 'neither attachment nor color automatically requests a demo');
+    const doc = await row(page, markedId).locator('.card-document').boundingBox();
+    await page.mouse.click(doc.x + doc.width / 2, doc.y + doc.height / 2);
+    await page.waitForFunction(title => document.querySelector('#topic-title')?.value === title, markedTitle);
+    await setDemo(f.topic, true); await setMarker(f.topic, 'Orange');
+    check(await headingDemo.count() === 0 && await page.locator('#topic-title').inputValue() === markedTitle, 'marking an unselected story leaves the open story and its cues untouched');
+    await select(f.topic, 'Cloud editable item'); await headingDemo.waitFor();
     check(await page.getByRole('button', {name: /^Reorder /}).count() === 3, 'all three Inbox cards offer drag grips');
     passed.push('Generated lead link: anonymous challenge, denied identity, approved callback and exact hydrated Inbox selection, no stored change');
 
@@ -187,12 +238,14 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     }
     const ids = () => page.locator('.topic-card').evaluateAll(elements => elements.map(e => e.dataset.topicId));
     async function checkFolderCards(name) {
-      const cards = await page.locator('.topic-card').evaluateAll(nodes => nodes.map(c => ({n: c.querySelector('.card-position')?.textContent,
+      const cards = await page.locator('.topic-card').evaluateAll(nodes => nodes.map(c => ({id: c.dataset.topicId, n: c.querySelector('.card-position')?.textContent,
         byline: c.querySelector('.card-source')?.textContent, rawTooltip: c.querySelector('.card-source')?.hasAttribute('title')})));
-      check(cards.length && cards.every(({n, byline, rawTooltip}, i) => Number(n) === i + 1 && byline && !rawTooltip && !/Fixture|@|\b\d{4}\b/.test(byline)), name + ' shows numbered cards and a date/safe-sender byline');
+      check(cards.length && cards.every(({id, n, byline, rawTooltip}, i) => Number(n) === i + 1 && byline && !rawTooltip && !/Fixture|\b\d{4}\b/.test(byline)
+        && (id === f.topic ? /^[^@·]+ · @nightdesk$/.test(byline) : !/[@·]/.test(byline))), name + ' shows position, date, and only the verified submitting username');
     }
     await location('Review'); await select(f.review, 'Cloud review item');
     await checkFolderCards('Review');
+    await assertRail(row(page, f.review), false, false); await checkSender(false);
     check((await page.locator('.topic-meta').innerText()).includes('Review'), 'interactive folder/Topic selection reads Cloud location');
     check(await page.locator('.diagnostic-error').count() === 0, 'a successful retry does not display its old failure as a current error');
     await page.getByText('Workflow diagnostics', {exact: true}).click();
@@ -264,6 +317,11 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     await page.reload(); await page.waitForSelector('.console[data-interactive="true"]');
     await location('Inbox'); await select(f.topic, f.savedTitle);
     check(await page.locator('#final-content').inputValue() === f.savedContent, 'title and FinalContent durable after a fresh browser circuit');
+    await page.getByRole('button', {name: 'Preview', exact: true}).click();
+    const preview = page.getByRole('article', {name: 'Markdown preview'});
+    await preview.getByRole('heading', {name: 'Browser article'}).waitFor();
+    check(await preview.locator('strong').innerText() === 'cloud', 'the single saved body still renders Markdown');
+    await page.getByRole('button', {name: 'Edit', exact: true}).click();
     await page.locator('#topic-title').fill('Unsaved conflicting title');
     await page.locator('#final-content').fill('Unsaved conflicting note');
     await signal('concurrent-save');
@@ -293,6 +351,10 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     await location('Inbox');
     check((await ids()).join() === arranged.filter(id => id !== f.topic).join() && (await positions(page)).join() === '1,2', 'remaining Inbox cards close the numbering gap after a departure');
     await location('Current episode'); await select(f.topic, 'Other presenter title');
+    await assertRail(row(page, f.topic), true, true); await checkFolderCards('Current episode'); await checkSender(true);
+    await assertAttachment(row(page, f.running), true);
+    check(await demoIcon(linkedCard).count() === 1 && await headingDemo.count() === 1 && await demoIcon(row(page, f.running)).count() === 0 &&
+      await linkedCard.getAttribute('data-marker') === 'Orange', 'only the manually flagged story carries its independent demo and color into the episode');
     check(await page.getByRole('button', {name: /^Move .* (up|down)$/}).count() === 0 && await page.getByText('Remove to Inbox', {exact: true}).count() === 0, 'episode cards have no old reorder arrows or footer button');
     const notes = page.locator('#final-content');
     const lateDraft = (await notes.inputValue()) + '\nLast-minute presenter note.';
@@ -340,15 +402,53 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     const generate = page.getByRole('button', {name: 'Generate news report', exact: true});
     check(await historicalRows.count() === 0, 'airing and opening a historical report do not silently expand the sidebar');
     await historyToggle.click();
-    for (const [date, edition] of [[/02 Nov 2026/, 'Harbour'], [/03 Nov 2026/, 'Valley']]) {
+    for (const [date, edition] of [[/06 Apr 2031/, 'Harbour'], [/07 Apr 2031/, 'Valley']]) {
       await page.getByRole('button', {name: date}).click();
       const firstStory = page.locator('.topic-card').filter({hasText: `${edition} bulletin 1`});
       await firstStory.waitFor();
       const bullets = Array.from({length: 7}, (_, i) => `• ${edition} bulletin ${i + 1}` +
         (i % 2 === 1 ? ` — https://news.example.org/${edition.toLowerCase()}/${i + 1}` : ''));
       bullets[1] += ` https://bulletin.example.org/${edition.toLowerCase()}/update`;
+      if (edition === 'Valley') bullets[2] += ' — https://github.com/radio-fixture/story-source';
       await generate.click(); await checkCopy(bullets.join('\n'));
       await page.getByRole('button', {name: 'Close report', exact: true}).click();
+      if (edition === 'Harbour') {
+        const title = 'Harbour bulletin 4';
+        const id = await page.locator('.topic-card').filter({hasText: title}).getAttribute('data-topic-id');
+        const human = 'Lead with the afternoon sailing.\n\n## Presenter notes\nInternal note.';
+        const submitted = 'This is the article for the show: https://news.example.org/harbour/4';
+        const discard = page.getByRole('button', {name: 'Discard changes', exact: true});
+        await select(id, title); await actions();
+        check(await notes.inputValue() === human && await useSubmitted.isVisible(), 'the saved presenter body opens unchanged and offers explicit submitted-text recovery');
+        await page.locator('#episode-theme').fill('Unfinished episode change'); await discard.waitFor();
+        check(await useSubmitted.isDisabled(), 'an unsaved episode edit also locks story recovery');
+        await discard.click(); await discard.waitFor({state: 'hidden'});
+        await notes.fill('Unfinished presenter draft'); await discard.waitFor();
+        check(await useSubmitted.isDisabled(), 'recovery cannot overwrite a dirty draft');
+        await discard.click(); await discard.waitFor({state: 'hidden'}); await actions();
+        await signal('before-recovery');
+        const url = page.url();
+        await useSubmitted.click(); await discard.waitFor();
+        check(page.url() === url && await page.locator('#topic-title').inputValue() === title && await notes.inputValue() === submitted,
+          'recovery loads only the body on the open story');
+        await signal('assert-recovery-draft');
+        await discard.click(); await discard.waitFor({state: 'hidden'});
+        const reopen = async () => {
+          await page.goto(new URL('/?topic=' + id, f.origin).href);
+          await page.locator(`.topic-card.selected[data-topic-id="${id}"]`).waitFor();
+        };
+        await reopen();
+        check(await notes.inputValue() === human, 'discarding the recovered draft preserves the saved human edit on reopening');
+        await generate.click(); await checkCopy(bullets.join('\n')); await page.getByRole('button', {name: 'Close report', exact: true}).click();
+        await actions(); await useSubmitted.click(); await discard.waitFor();
+        await page.getByRole('button', {name: 'Save', exact: true}).click();
+        await page.getByText('Saved. Manual edits do not start processing.', {exact: true}).waitFor();
+        await reopen();
+        check(await notes.inputValue() === submitted && await useSubmitted.count() === 0, 'only explicit Save replaces the human edit; identical text is not offered again');
+        await generate.click(); await checkCopy(bullets.join('\n')); await page.getByRole('button', {name: 'Close report', exact: true}).click();
+        if (await historyToggle.getAttribute('aria-expanded') === 'false') await historyToggle.click();
+        passed.push('Submitted-text recovery is draft-only; discard and explicit Save preserve the historical report and its links');
+      }
       if (edition === 'Valley') {
         await firstStory.click();
         await page.waitForFunction(() => document.querySelector('#topic-title')?.value === 'Valley bulletin 1');
@@ -358,9 +458,13 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
         bullets[0] = '• Revised Valley timetable';
         await generate.click(); await checkCopy(bullets.join('\n'));
         await page.getByRole('button', {name: 'Close report', exact: true}).click();
+        await location('Current episode'); await page.getByRole('button', {name: date}).click();
+        await page.locator('.topic-card').filter({hasText: 'Revised Valley timetable'}).waitFor();
+        await generate.click(); await checkCopy(bullets.join('\n'));
+        await page.getByRole('button', {name: 'Close report', exact: true}).click();
       }
     }
-    passed.push('Both seven-story archives copy their own ordered titles and links; regenerating reflects the saved rename');
+    passed.push('Both newly aired seven-story programmes copy every bullet in order; a repeated campaign link stays once on its own story after reopening');
     await page.getByRole('button', {name: /12 Nov 2026/}).click();
     await page.waitForFunction(id => document.querySelector(`.topic-card[data-topic-id="${id}"]`) !== null && document.querySelector('.feed')?.getAttribute('aria-busy') === 'false', f.topic);
     check((await ids()).join(',') === [f.topic, f.running].join(',') && await page.getByLabel('Episode aired').isChecked(), 'aired historical identity preserves running order');
@@ -369,6 +473,9 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     await linkedCard.waitFor();
     check(await page.locator('#topic-title').inputValue() === 'Other presenter title' && (await page.locator('.topic-meta').innerText()).includes('12 Nov 2026') &&
       (await ids()).join(',') === [f.topic, f.running].join(','), 'same generated link resolves renamed Topic in its current historical location');
+    await checkFolderCards('historical episode'); await checkSender(true);
+    check(await headingDemo.count() === 1 && await demoIcon(linkedCard).count() === 1 && await linkedCard.getAttribute('data-marker') === 'Orange',
+      'demo and color survive reorder, airing, and reopening through the same link');
     passed.push('Same generated link selects the renamed Topic after Inbox-to-historical move');
     passed.push('Airing shortcut opens a copyable, ordered news report for the correct episode');
     await setMarker(f.topic, 'Orange');
@@ -376,11 +483,14 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     await select(f.running, 'Cloud running order item');
     check(await faceColor(f.topic) === episodeTint, 'an episode card keeps its tint independently of blue selection');
     const episodeCard = row(page, f.topic);
-    const doc = await episodeCard.locator('.card-heading svg').boundingBox();
     const ret = episodeCard.getByRole('button', {name: 'Return Other presenter title to Inbox', exact: true});
-    const button = await ret.boundingBox(), card = await episodeCard.locator('.topic-card').boundingBox();
-    check(button.y >= doc.y + doc.height && Math.abs(button.x + button.width / 2 - doc.x - doc.width / 2) <= 1 && button.x > card.x + 0.75 * card.width && button.y + button.height <= card.y + card.height, 'return control sits directly below the document icon inside the card at the right');
+    await assertRail(episodeCard, true, true);
     await page.screenshot({path: path.join(f.evidence, 'episode-cards.png')});
+    await page.setViewportSize({width: 390, height: 844});
+    await episodeCard.scrollIntoViewIfNeeded(); await assertRail(episodeCard, true, true);
+    check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'narrow card view has no horizontal page scroll');
+    await page.screenshot({path: path.join(f.evidence, 'episode-cards-narrow.png')});
+    await page.setViewportSize({width: 1512, height: 982});
     await signal('edit-running');
     await typeAtDrop('My as-yet unsaved notes.');
     await dragTopic(page, f.running, f.topic, false);
@@ -398,6 +508,9 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     check((await ids()).join(',') === f.running && await page.locator('#topic-title').inputValue() === 'Cloud running order item', 'returning an unselected card leaves the other Topic open');
     await location('Inbox'); await select(f.topic, 'Other presenter title');
     await signal('assert-final');
+    await headingDemo.waitFor(); await setDemo(f.topic, false);
+    check(await headingDemo.count() === 0 && await linkedCard.getAttribute('data-marker') === 'Orange', 'clearing Needs demo removes the opened-story cue without clearing its color');
+    passed.push('A manual demo cue follows one story through reorder, movement and reopening; clearing it keeps the color');
     passed.push('Current append/reorder, dated airing/virtual rollover and historical-to-Inbox movement persist with one identity');
     check(hash(await (await context.request.get(f.origin + attachmentPath)).body()) === f.sha256, 'original attachment remains intact after editorial moves');
     await actions(); await page.getByRole('button', {name: 'Regenerate: clear FinalContent and start AI', exact: true}).click();
@@ -408,8 +521,8 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     await linkedCard.waitFor();
     check(await page.locator('.location-header h1').innerText() === 'Processing' && await regenerate.isVisible() &&
       await page.locator('#topic-title').inputValue() === '' && await page.locator('#final-content').inputValue() === '' &&
-      await page.locator('#original-content').inputValue() === 'https://news.example.org/report' &&
-      hash(await (await context.request.get(f.origin + attachmentPath)).body()) === f.sha256, 'same lead reopens queued with both fields cleared and its original text and attachment intact');
+      await page.locator('.sources-panel a[href="https://news.example.org/report"]').isVisible() &&
+      hash(await (await context.request.get(f.origin + attachmentPath)).body()) === f.sha256, 'same lead reopens queued with both fields cleared and its submitted link and attachment intact');
     await signal('no-headline'); await page.reload(); await linkedCard.waitFor();
     await page.locator('.preparation-status').filter({hasText: 'Needs your title — no retry scheduled'}).waitFor();
     await actions();
@@ -473,7 +586,7 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     await page.goto(pictureUrl);
     await page.waitForSelector('.console[data-interactive="true"]');
     await pictureCard.waitFor();
-    const pictureHelp = page.getByText('Picture saved. Add text in Original material, save, then regenerate to prepare a story.', {exact: true});
+    const pictureHelp = page.getByText('Picture saved. Add text to the story body, save, then regenerate to prepare a story.', {exact: true});
     await pictureHelp.waitFor();
     await checkFolderCards('Raw Input');
     const previewPicture = page.locator(`img[src="${picturePath}"]`);
@@ -487,7 +600,7 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     async function movePicture(destination) {
       await actions();
       await page.locator('#move-destination').selectOption(destination);
-      await page.getByRole('button', {name: 'Move', exact: true}).click();
+      await page.locator('.move-controls').getByRole('button', {name: /^Move( and cancel AI)?$/}).click();
       await page.getByText('Action completed. The view has been refreshed.', {exact: true}).waitFor();
       await pictureCard.waitFor();
     }
@@ -496,8 +609,7 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     check(await pictureHelp.count() === 0, 'outside Raw Input the prior picture retention is historical, not a current instruction');
     await movePicture('folder:RawInput');
     await pictureHelp.waitFor();
-    await page.locator('details.original summary').click();
-    await page.locator('#original-content').fill(picture.lead);
+    await page.locator('#final-content').fill(picture.lead);
     await page.locator('.editor-heading').getByRole('button', {name: 'Save', exact: true}).click();
     await page.getByText('Saved. Manual edits do not start processing.', {exact: true}).waitFor();
     await signal('assert-picture-saved');
@@ -505,7 +617,8 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     await page.waitForSelector('.console[data-interactive="true"]');
     await pictureCard.waitFor();
     await pictureHelp.waitFor();
-    check(await page.locator('#original-content').inputValue() === picture.lead, 'the saved lead is retained across reopening while awaiting explicit regeneration');
+    check(await page.locator('#final-content').inputValue() === picture.lead && await useSubmitted.count() === 0,
+      'the reopened body retains the exact picture lead; the original filename is not a submitted story');
     await actions();
     await page.getByRole('button', {name: 'Regenerate: clear FinalContent and start AI', exact: true}).click();
     await page.getByText('Action completed. The view has been refreshed.', {exact: true}).waitFor();
@@ -513,8 +626,12 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
     check(await page.locator('.location-header h1').innerText() === 'Processing' && await pictureHelp.count() === 0, 'normal regeneration moves the same story into Processing and withdraws the waiting-text guidance');
     await signal('assert-picture-regenerated');
     await checkFolderCards('Processing');
+    check(await useSubmitted.count() === 0, 'a read-only Processing story has no draft recovery action');
     await setMarker(picture.id, 'Green');
-    check(await page.locator('#final-content').isDisabled(), 'marking a Processing card leaves its text read-only');
+    await setDemo(picture.id, true);
+    check(await page.locator('#final-content').isDisabled() && await headingDemo.count() === 1, 'manual Processing annotations leave its body read-only');
+    await movePicture('folder:RawInput');
+    check(await page.locator('#final-content').isEditable() && await useSubmitted.count() === 0, 'the presenter’s supplementary picture input is not offered as original submitted prose');
     passed.push('Picture retention: protected original renders in Raw Input; previous and current guidance differ; Save is quiet until explicit regeneration');
 
     await page.getByRole('button', {name: 'Sign out', exact: true}).click();

@@ -15,6 +15,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using RadioManager.Backend;
 using RadioManager.Storage;
+using RadioManager.Telegram;
 using RadioManager.Web;
 
 public static class CloudConsoleTests
@@ -73,23 +74,34 @@ public static class CloudConsoleTests
             var episodes = new CloudEpisodeService(workspace);
             var composition = new CloudCompositionService(workspace);
             var bytes = Encoding.UTF8.GetBytes("Radio Manager isolated cloud attachment\nOriginal bytes survive editorial moves.\n");
+            const string source = "telegram:42:71";
             var editable = (await topics.CreateAsync(new("https://news.example.org/report", "Cloud editable item",
-                "## Cloud article\nA retained **fact**.", "Fixture presenter", Attachments:
+                "## Cloud article\nA retained **fact**.", "Fixture presenter · private-producer@example.test", source, Attachments:
                 [new("cloud-original.txt", "text/plain", AttachmentKind.Attachment, new MemoryStream(bytes))]))).Topic;
+            await workspace.MutateAsync((tx, _) =>
+            {
+                const string key = "telegram-source:12345:42:71";
+                var payload = JsonSerializer.Serialize(new { message = new { message_id = 71, date = new DateTimeOffset(tx.UtcNow).ToUnixTimeSeconds(), chat = new { id = 42 },
+                    from = new { id = 42, is_bot = false, first_name = "Fixture presenter", username = "nightdesk" }, text = editable.OriginalContent } });
+                tx.Set(CloudTelegramRecords.OriginKey(source), new CloudTelegramOrigin(source, 12345, 42, 71, 42, "Fixture presenter"));
+                tx.Set(key, new CloudTelegramSource(key, 12345, 42, 71, 42, "Fixture presenter", payload, CloudTelegramRecords.Hash(payload),
+                    new string('b', 32), tx.UtcNow) { State = "Done", Outcome = "persisted", TopicId = editable.Id });
+                return Task.FromResult(true);
+            });
             editable = await composition.MoveToFolderAsync(editable.Id, editable.Revision, SystemFolder.Inbox);
             foreach (var title in new[] { "Morning brief", "Evening brief" })
             {
-                var brief = (await topics.CreateAsync(new(title, title, "Bulletin notes.", "Fixture presenter"))).Topic;
+                var brief = (await topics.CreateAsync(new(title, title, "Bulletin notes.", "@nightdesk"))).Topic;
                 await composition.MoveToFolderAsync(brief.Id, brief.Revision, SystemFolder.Inbox);
             }
             var archive = (await topics.CreateAsync(new("Archive original", "Call the producer off air", "Unconfirmed lead: a private note.", "Fixture archive"))).Topic;
             archive = await topics.SaveAsync(archive.Id, new(archive.Revision, archive.OriginalContent, "Archive cloud item", "Archived astronomy bulletin."));
+            await topics.SetNeedsDemoAsync(archive.Id, archive.Revision, true);
             await composition.AppendToCurrentAsync(archive.Id, archive.Revision, await episodes.GetCurrentAsync());
             var aired = await episodes.AirCurrentAsync(await episodes.GetCurrentAsync());
-            await episodes.SaveAsync(aired.HistoricalEpisode.Id, new(aired.HistoricalEpisode.Revision, new DateOnly(2026, 11, 1), "Cloud archive theme", true));
-            var running = (await topics.CreateAsync(new("Current original", "Cloud running order item", "Cloud running order item\nCurrent programme notes.", "Fixture presenter"))).Topic;
-            await composition.AppendToCurrentAsync(running.Id, running.Revision, await episodes.GetCurrentAsync());
-            var current = await episodes.GetCurrentAsync();
+            await episodes.SaveAsync(aired.HistoricalEpisode.Id, new(aired.HistoricalEpisode.Revision, new DateOnly(2026, 11, 1), "Cloud archive theme", false));
+            var running = (await topics.CreateAsync(new("Current original", "Cloud running order item", "Cloud running order item\nCurrent programme notes.", "Fixture presenter", Attachments:
+                [new("map.txt", "text/plain", AttachmentKind.Attachment, new MemoryStream(bytes)), new("schedule.txt", "text/plain", AttachmentKind.Attachment, new MemoryStream(bytes))]))).Topic;
             var review = (await topics.CreateAsync(new("Review original", "Cloud review item", "", "Fixture reviewer"))).Topic;
             // Predecessor-shaped assessment: two possible matches and one unrelated retrieval hit.
             var processing = new CloudProcessingService(workspace);
@@ -113,29 +125,33 @@ public static class CloudConsoleTests
                 if (!batch.HasMore) break;
                 Require(i < 20, "finite fixture vector sweep");
             }
-            // Legacy archives have editorial and location records, but no report-headline records.
-            await workspace.MutateAsync((tx, _) =>
+            // Create and air the programmes through the current writer before reading them as a visitor.
+            foreach (var (day, edition) in new[] { (6, "Harbour"), (7, "Valley") })
             {
-                foreach (var (day, edition) in new[] { (2, "Harbour"), (3, "Valley") })
+                await episodes.SaveVirtualCurrentAsync(await episodes.GetCurrentAsync(), new(2031, 4, day), edition, false);
+                foreach (var n in Enumerable.Range(1, 7))
                 {
-                    var id = Guid.NewGuid();
-                    tx.Set(CloudRecords.EpisodeKey(id), new CloudEpisodeRecord(id, new(2026, 11, day), edition, true, 1));
-                    foreach (var n in Enumerable.Range(1, 7).Reverse())
+                    var original = n % 2 == 0 ? $"This is the article for the show: https://news.example.org/{edition.ToLowerInvariant()}/{n}" : "Private submission";
+                    var summary = edition == "Harbour" && n == 4 ? "Lead with the afternoon sailing." : "Saved summary.";
+                    if (edition == "Valley" && n == 3)
                     {
-                        var original = n % 2 == 0 ? $"This is the article for the show: https://news.example.org/{edition.ToLowerInvariant()}/{n}" : "Private submission";
-                        var summary = "Saved summary.";
-                        if (n == 2)
-                        {
-                            const string briefing = "https://desk.example.org/briefings/interview";
-                            original += $"\nOff-air:\n{briefing}.";
-                            summary += $"\n\n[Public update](https://bulletin.example.org/{edition.ToLowerInvariant()}/update)\n\n{briefing}";
-                        }
-                        CloudRecords.SetTopic(tx, new(Guid.NewGuid(), original, $"{edition} bulletin {n}",
-                            summary + "\n\n## Presenter notes\nInternal note.", "Fixture sender", null, 1, new(null, id, n - 1), []));
+                        const string project = "https://github.com/radio-fixture/story-source?utm_source=weekly_digest";
+                        original = "The valley newsroom released a new timetable.\n\n" + project;
+                        summary += "\n\n" + project;
                     }
+                    if (n == 2)
+                    {
+                        const string briefing = "https://desk.example.org/briefings/interview";
+                        original += $"\nOff-air:\n{briefing}.";
+                        summary += $"\n\n[Public update](https://bulletin.example.org/{edition.ToLowerInvariant()}/update)\n\n{briefing}";
+                    }
+                    var item = (await topics.CreateAsync(new(original, $"{edition} bulletin {n}", summary + "\n\n## Presenter notes\nInternal note.", "Fixture sender"))).Topic;
+                    await composition.AppendToCurrentAsync(item.Id, item.Revision, await episodes.GetCurrentAsync());
                 }
-                return Task.FromResult(true);
-            });
+                await episodes.AirCurrentAsync(await episodes.GetCurrentAsync());
+            }
+            await composition.AppendToCurrentAsync(running.Id, running.Revision, await episodes.GetCurrentAsync());
+            var current = await episodes.GetCurrentAsync();
             var seededLocations = (await workspace.ReadAsync()).Keys("location:").ToHashSet(StringComparer.Ordinal);
             foreach (var pair in config) Environment.SetEnvironmentVariable(pair.Key, pair.Value);
             using var rsa = RSA.Create(2048);
@@ -170,14 +186,17 @@ public static class CloudConsoleTests
             }) ?? throw new InvalidOperationException("Browser process did not start.");
             stdout = process.StandardOutput.ReadToEndAsync(); stderr = process.StandardError.ReadToEndAsync();
             using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+            long? beforeRecovery = null;
             Topic? comparisonHold = null;
             ProcessingAttempt? comparisonAttempt = null;
             Topic? retainedPicture = null;
-            const string writtenPictureLead = "The restored footbridge opens on Monday.";
+            const string pictureEvidence = "Original image: footbridge.png";
+            const string writtenPictureLead = "The restored footbridge opens on Monday.\n\n**Update:** cyclists must dismount.";
+            var png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP8sAAAAASUVORK5CYII=");
             // Only a private file rendezvous drives a second writer/readback; no test HTTP routes or auth bypass.
             while (!process.HasExited)
             {
-                foreach (var action in new[] { "assert-opened", "embedding-outage", "assert-saved", "concurrent-save", "assert-conflict", "assert-order", "edit-running", "assert-final", "no-headline", "new-headline", "hold-for-comparison", "assert-title-filed", "retain-picture", "assert-picture-saved", "assert-picture-regenerated" })
+                foreach (var action in new[] { "assert-opened", "embedding-outage", "assert-saved", "concurrent-save", "assert-conflict", "assert-order", "before-recovery", "assert-recovery-draft", "edit-running", "assert-final", "no-headline", "new-headline", "hold-for-comparison", "assert-title-filed", "retain-picture", "assert-picture-saved", "assert-picture-regenerated" })
                 {
                     var signal = Path.Combine(root, action);
                     if (!File.Exists(signal)) continue;
@@ -190,6 +209,9 @@ public static class CloudConsoleTests
                         Require(actual.Revision == editable.Revision && actual.Location == editable.Location && actual.Title == editable.Title
                             && actual.FinalContent == editable.FinalContent, "opening the approved ready link leaves its Topic unchanged");
                     if (action == "embedding-outage") embeddingTransport.Unavailable = true;
+                    if (action == "before-recovery") beforeRecovery = (await reopened.ReadAsync(deadline.Token)).Generation;
+                    if (action == "assert-recovery-draft")
+                        Require((await reopened.ReadAsync(deadline.Token)).Generation == beforeRecovery, "loading the submitted text into a draft made no workspace commit or preparation wake");
                     if (action == "assert-saved")
                         Require(actual.Title == "Cloud browser saved title" && actual.FinalContent == "## Browser article\nDurable **cloud** notes."
                             && actual.OriginalContent == editable.OriginalContent && actual.Revision > editable.Revision && actual.Location.Folder == SystemFolder.Inbox
@@ -252,8 +274,7 @@ public static class CloudConsoleTests
                     }
                     if (action == "retain-picture")
                     {
-                        var png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP8sAAAAASUVORK5CYII=");
-                        var picture = (await reader.CreateAsync(new("", null, "", "Picture fixture", Attachments:
+                        var picture = (await reader.CreateAsync(new(pictureEvidence, null, "", "Picture fixture", Attachments:
                             [new("footbridge.png", "image/png", AttachmentKind.OriginalImage, new MemoryStream(png))]), deadline.Token)).Topic;
                         var processor = new CloudProcessingService(reopened);
                         var owner = (await processor.TryClaimAsync(picture.Id, TimeSpan.FromMinutes(2), deadline.Token))!;
@@ -270,12 +291,19 @@ public static class CloudConsoleTests
                         var picture = (await reader.GetAsync(held.Id, deadline.Token))!;
                         var state = await new CloudProcessingService(reopened).GetDiagnosticsAsync(held.Id, deadline.Token);
                         var hasPrepareSignal = (await reopened.ReadAsync(deadline.Token)).Keys($"signal:prepare:{held.Id:D}").Any();
-                        Require(picture.Title is null && picture.FinalContent == "" && picture.OriginalContent == writtenPictureLead && picture.Attachments.SequenceEqual(held.Attachments)
+                        await using var image = await reader.OpenAttachmentAsync(held.Id, held.Attachments.Single().Id, deadline.Token);
+                        Require(picture.Title is null && picture.OriginalContent == pictureEvidence && picture.Attachments.SequenceEqual(held.Attachments)
+                            && (await SHA256.HashDataAsync(image, deadline.Token)).SequenceEqual(SHA256.HashData(png))
                             && state is { AttemptNumber: 1, AttemptId: null, LeaseUntilUtc: null, RetryAtUtc: null, Error: null },
-                            "the browser keeps the same original picture and saves the written lead without generating fields or starting an attempt");
-                        Require(action == "assert-picture-saved" ? picture.Location.Folder == SystemFolder.RawInput && state?.Stage == ProcessingStage.AwaitingText && !hasPrepareSignal
-                            : picture.Location.Folder == SystemFolder.AiProcessing && state?.Stage == ProcessingStage.Waiting && hasPrepareSignal,
-                            "only explicit ordinary regeneration releases the saved picture hold and records a durable wake");
+                            "both Save and regeneration retain the original picture evidence and its actual bytes without starting an attempt");
+                        var input = await reader.GetForPreparationAsync(held.Id, deadline.Token);
+                        if (action == "assert-picture-saved")
+                            Require(picture.FinalContent == writtenPictureLead && picture.Location.Folder == SystemFolder.RawInput && state?.Stage == ProcessingStage.AwaitingText
+                                && !hasPrepareSignal && input.Topic?.OriginalContent == pictureEvidence, "Save changes only the body: no picture preparation input or wake");
+                        else
+                            Require(picture.FinalContent == "" && picture.Location.Folder == SystemFolder.AiProcessing && state?.Stage == ProcessingStage.Waiting
+                                && hasPrepareSignal && input.Topic?.OriginalContent == writtenPictureLead && input.Addressing is null,
+                                "explicit regeneration queues the picture with the exact saved body as working input");
                     }
                     await File.WriteAllTextAsync(signal + "-done", "verified", deadline.Token);
                 }

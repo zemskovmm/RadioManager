@@ -30,7 +30,7 @@ public static class HistoricalNewsDateTests
                 tx.Set(CloudRecords.LocationKey(id), new CloudLocationRecord(id, folder, null, null));
                 if (!telegram) return;
                 var payload = JsonSerializer.Serialize(new { message = new { chat = new { id = 71 },
-                    from = new { id = 71, is_bot = false, first_name = "Presenter" }, message_id = payloadMessage ?? message, date = newsDate } });
+                    from = new { id = 71, is_bot = false, first_name = "Presenter", username = "nightdesk" }, message_id = payloadMessage ?? message, date = newsDate } });
                 tx.Set("source:" + CloudTelegramRecords.Hash(delivery), new CloudSourceRecord(delivery, id));
                 var originKey = CloudTelegramRecords.OriginKey(delivery);
                 if (malformedOrigin) tx.Set(originKey, new { SourceUniqueId = delivery, BotId = "unavailable" });
@@ -60,7 +60,7 @@ public static class HistoricalNewsDateTests
         var before = (await target.ReadAsync()).Generation;
         var inbox = await new CloudCompositionService(target).GetFolderAsync(SystemFolder.Inbox);
         var byId = inbox.ToDictionary(t => t.Id);
-        check(byId[ids[0]].SenderDisplayName == "Presenter" && ids[6..8].All(id => byId[id].SenderDisplayName is null),
+        check(byId[ids[0]].SenderLabel == "@nightdesk" && ids[6..8].All(id => byId[id].SenderLabel is null),
             "incomplete or conflicting origin/source evidence omits the byline name without hiding restored stories");
         check(byId[ids[0]].NewsDateUtc == older.UtcDateTime && byId[ids[1]].NewsDateUtc == newer.UtcDateTime,
             "missing and explicitly null Topic dates recover the original Telegram dates after restore");
@@ -71,7 +71,7 @@ public static class HistoricalNewsDateTests
         var restored = await Task.WhenAll(ids[8..].Select(id => service.GetAsync(id)));
         check(restored.Select(t => t!.NewsDateUtc).SequenceEqual(wipDates),
             "non-null WIP Telegram inline dates require the retained message date both in Inbox and in Review");
-        check(restored.All(t => t!.SenderDisplayName == "Presenter"),
+        check(restored.All(t => t!.SenderLabel == "@nightdesk"),
             "the same retained sender is shown in Review and Inbox, even when the news date is unknown");
         check(inbox.Select(t => t.Id).SequenceEqual(new[] { ids[1], ids[0], ids[8] }.Concat(ids[2..8]).Append(ids[9])) &&
             inbox.All(t => t.Revision == 7) && (await target.ReadAsync()).Generation == before,

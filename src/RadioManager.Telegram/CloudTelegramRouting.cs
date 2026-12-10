@@ -27,7 +27,7 @@ public sealed partial class CloudTelegramRuntime
             if (explicitNews) while (start < text.Length && !char.IsWhiteSpace(text[start])) start++;
             if (outcome is null && text.AsSpan(start).IsWhiteSpace() && !HasMedia(message))
                 outcome = "empty-submission";
-            if (outcome is null) return await CreateTopicAsync(source, update, stop);
+            if (outcome is null) return await CreateTopicAsync(source, update, text, stop);
             await CompleteSourceAsync(source, outcome, stop);
             return outcome;
         }
@@ -67,20 +67,16 @@ public sealed partial class CloudTelegramRuntime
             return "clarification-retired";
         return null;
     }
-    private async Task<string> CreateTopicAsync(CloudTelegramSource source, JsonElement update, CancellationToken ct)
+    private async Task<string> CreateTopicAsync(CloudTelegramSource source, JsonElement update, string wireText, CancellationToken ct)
     {
         var message = update.GetProperty("message"); var chat = message.GetProperty("chat"); var sender = message.GetProperty("from");
-        var original = Text(message, "text") ?? Text(message, "caption") ?? "";
-        foreach (var field in new[] { "entities", "caption_entities" })
-            if (message.TryGetProperty(field, out var entities) && entities.ValueKind == JsonValueKind.Array)
-                foreach (var entity in entities.EnumerateArray())
-                    if (Text(entity, "type") == "text_link" && Text(entity, "url") is { } url) original += "\n" + url;
+        var original = TelegramSubmissionText.Original(message);
         var attribution = $"Telegram sender {Text(sender, "first_name")} {Text(sender, "last_name")} (id {source.SenderId}; internal user {source.InternalUser}); {Text(chat, "type")} chat {Text(chat, "title")} (id {source.ChatId}); message {source.MessageId}";
         if (message.TryGetProperty("forward_origin", out var forwarded)) attribution += "; forwarded context: " + forwarded.GetRawText();
         var originals = HasMedia(message) ? await StageAsync(source, update, ct) : null;
         if (originals is { Available: false }) throw new TelegramFailure("media-original-unavailable", permanent: true);
         var sourceId = FormattableString.Invariant($"telegram:{source.ChatId}:{source.MessageId}");
-        var addressing = TelegramMessageEligibility.HeadlineAddressing(message, BotId, options.Username, original);
+        var addressing = TelegramMessageEligibility.HeadlineAddressing(message, BotId, options.Username, wireText);
         // The prepared source, verified original references, origin and editorial creation are one commit.
         // No inference, download, or Telegram send occurs under this gate.
         await CloudTelegramIntakeCommit.CommitAsync(workspace, original, attribution, sourceId, originals?.Originals ?? [],

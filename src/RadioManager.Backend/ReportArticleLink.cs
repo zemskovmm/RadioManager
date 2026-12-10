@@ -9,7 +9,10 @@ internal static partial class ReportArticleLink
         // Preparation can repeat a submitted URL. Read both fields' explicit restrictions before emitting either.
         var withheldOrEmitted = new HashSet<Uri>();
         var publicLinks = new List<Uri>();
-        foreach (var (literal, bare, restricted) in Citations(topic.OriginalContent, submitted: true).Concat(Citations(topic.FinalContent)))
+        var rich = topic.RichSubmission;
+        var submitted = rich?.Markup ?? topic.OriginalContent;
+        var prepared = topic.FinalContent == topic.OriginalContent ? submitted : topic.FinalContent;
+        foreach (var (literal, bare, restricted) in Citations(submitted, submitted: true).Concat(Citations(prepared)))
         {
             var intake = WebSourceService.TrimLinkPunctuation(literal);
             var prose = BareSpelling(literal, intake);
@@ -23,10 +26,33 @@ internal static partial class ReportArticleLink
             else if (ArticleUri(bare ? prose : literal) is { } url) publicLinks.Add(url);
         }
 
+        if (publicLinks.Count == 0) yield break;
+        var unbound = rich is null ? UnboundTelegramTrailer() : rich.Withheld;
+        foreach (var literal in MarkupVetoes(submitted).Concat(MarkupVetoes(prepared)).Concat(unbound))
+        {
+            var intake = WebSourceService.TrimLinkPunctuation(literal);
+            Withhold(literal); Withhold(intake); Withhold(BareSpelling(literal, intake));
+        }
         foreach (var url in publicLinks)
-            if (withheldOrEmitted.Add(url)) yield return url.OriginalString;
+            if (!HasHiddenDestination(url) && withheldOrEmitted.Add(url)) yield return url.OriginalString;
 
         void Withhold(string spelling) { if (ArticleUri(spelling) is { } url) withheldOrEmitted.Add(url); }
+
+        IEnumerable<string> UnboundTelegramTrailer()
+        {
+            if (topic.SourceUniqueId?.StartsWith("telegram:", StringComparison.Ordinal) != true) yield break;
+            // The predecessor appended every hidden destination after the submitted words.
+            // Without its receipt, a lone URL following a private marker could be from that
+            // trailer. A later line, even a malformed or non-HTTP target, cannot clear it.
+            var afterMarker = false;
+            foreach (var line in submitted.ReplaceLineEndings("\n").Split('\n'))
+            {
+                afterMarker = afterMarker || HasOffAirLine(line);
+                var value = line.Trim();
+                if (afterMarker && (value.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || value.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) &&
+                    !value.Any(char.IsWhiteSpace)) yield return value;
+            }
+        }
     }
 
     private static string BareSpelling(string literal, string intake)
@@ -89,7 +115,7 @@ internal static partial class ReportArticleLink
                 }
                 else footer = Footer.Ended; // Later prose is not a citation, but can still explicitly restrict a URL.
             }
-            var heading = OffAirNotesHeading().Match(line);
+            var heading = OffAirNotesHeading().Match(NormalizeNoteMarkup(line));
             if (heading.Success)
             {
                 if (offAir != OffAir.Remainder) offAir = heading.Groups["privateSection"].Success ? OffAir.Section : OffAir.Remainder;
@@ -104,6 +130,7 @@ internal static partial class ReportArticleLink
                 line = line[sourceLabel.Length..];
             }
             var token = LinkToken().Match(line);
+            if (offAir == OffAir.None && HasNotePrefix(line, token)) offAir = OffAir.Paragraph;
             while (token.Success)
             {
                 if (token.Groups["directive"].Success)
@@ -117,7 +144,7 @@ internal static partial class ReportArticleLink
                     continue;
                 }
                 var next = token.NextMatch();
-                var restricted = offAir != OffAir.None || token.Groups["privateCaption"].Success;
+                var restricted = offAir != OffAir.None || IsOffAirCaption(token);
                 if (restricted || footer == Footer.Body)
                 {
                     // A standalone prepared URL is a citation, including before an inline private aside.
@@ -174,7 +201,12 @@ internal static partial class ReportArticleLink
             {
                 // Reject the whole URL rather than constructing a different link by deleting parameters.
                 var articleEndpoint = ArticleEndpoint().IsMatch(path) || host.Equals("news.ycombinator.com", StringComparison.OrdinalIgnoreCase) && path == "/item";
-                if (!articleEndpoint || !NumericArticleId().IsMatch(value.AsSpan(query))) return null;
+                // On an exact repository URL, utm_source is attribution, not routing or access.
+                // Share the destination without the tracking value. Never salvage unknown/mixed queries.
+                if (host.Equals("github.com", StringComparison.OrdinalIgnoreCase) && uri.IsDefaultPort &&
+                    GitHubRepositoryPath().IsMatch(uri.AbsolutePath) && OnlyCampaignSource().IsMatch(value.AsSpan(query)))
+                    uri = new Uri(value[..query]);
+                else if (!articleEndpoint || !NumericArticleId().IsMatch(value.AsSpan(query))) return null;
             }
             return path.Trim('/').Length > 0 && !path.Any(c => char.IsControl(c) || c is '%' or '\\' or '?' or '#')
                 && !NonArticlePath().IsMatch(path) ? uri : null;
@@ -184,13 +216,18 @@ internal static partial class ReportArticleLink
 
     [GeneratedRegex(@"\A\?id=[0-9]{1,19}\z", RegexOptions.CultureInvariant)]
     private static partial Regex NumericArticleId();
+    [GeneratedRegex(@"\A/[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}/?\z", RegexOptions.CultureInvariant)]
+    private static partial Regex GitHubRepositoryPath();
+    [GeneratedRegex(@"\A\?utm_source=[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\z", RegexOptions.CultureInvariant)]
+    private static partial Regex OnlyCampaignSource();
 
     [GeneratedRegex(@"/(?:article|story|news)(?:\.(?:php|aspx?))?/?\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ArticleEndpoint();
 
     // The notes label can stand alone or be a heading; Markdown emphasis doesn't make its links public.
     private const string PrivateSection = @"private(?: callback| notes?| links?)?";
-    [GeneratedRegex(@"^[#*_`~\s]*(?:(?<privateSection>" + PrivateSection + @")|presenter[*_`~]*\s+[*_`~]*notes|(?:off[ -]air|(?:producer|presenter)[ -]only)(?:[*_`~]*\s+[*_`~]*notes?)?)[#*_`~:：\s]*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private const string StaffNote = @"(?:producer|presenter) notes?|(?:off[ -]air|(?:producer|presenter)[ -]only)(?: notes?)?";
+    [GeneratedRegex(@"^[#\s]*(?:(?<privateSection>" + PrivateSection + @")|" + StaffNote + @")[#:：\s]*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex OffAirNotesHeading();
 
     [GeneratedRegex(@"(?<!\\)(?<ticks>`+).*?(?:\k<ticks>(?!`)|\z)", RegexOptions.CultureInvariant)]
@@ -199,9 +236,10 @@ internal static partial class ReportArticleLink
     [GeneratedRegex(@"^(?:sources?|articles?)\s*[:：]\s*", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex SourceLabel();
 
-    private const string NoteLabel = @"(?:presenter notes|(?:producer|presenter)[ -]only|off[ -]air(?: notes?)?|" + PrivateSection + @"|call[ -]?back|call[ -]sheet|attachments?)";
+    private const string NoteLabel = @"(?:" + StaffNote + "|" + PrivateSection + @"|call[ -]?back|call[ -]sheet|attachments?)";
     private const string Directive = @"(?<directive>(?<!\S)[#*_~]*" + NoteLabel + @"[*_~]*\s*[:：])";
-    private const string Caption = @"\[(?<privateCaption>\s*[*_~]*" + NoteLabel + @"[*_~]*\s*(?=[:：]|\]))?(?:\\.|[^\[\]\\])*\]";
+    private const string Caption = @"\[(?<caption>(?:\\.|[^\[\]\\])*)\]";
+    private static bool IsOffAirCaption(Match token) => token.Groups["caption"] is { Success: true } caption && HasNoteMarker(caption.Value);
 
     // A closing parenthesis in a destination belongs to the URL only if it closes one of its own.
     private const string BalancedUrl = """https?://(?>[^\s()<>`"\\]+|(?<depth>\()|(?<-depth>\)))+(?(depth)(?!))""";

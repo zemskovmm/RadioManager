@@ -8,12 +8,19 @@ using RadioManager.Backend;
 
 static class VoicePreparationTests
 {
-    internal static async Task Run(AzureWorkspace workspace, Action<string> pass)
+    internal static VoicePreparationOptions Options(string model = "synthetic-model")
     {
         var ffmpeg = Environment.GetEnvironmentVariable("RADIOMANAGER_TEST_FFMPEG")
             ?? (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
                 .Select(dir => Path.Combine(dir, OperatingSystem.IsWindows() ? "ffmpeg.exe" : "ffmpeg"))
                 .FirstOrDefault(File.Exists) ?? throw new InvalidOperationException("Set RADIOMANAGER_TEST_FFMPEG to the ffmpeg executable.");
+        return new(new("https://controlled.invalid/v1/audio/transcriptions"), "synthetic-private-key", model, ffmpeg);
+    }
+    internal static async Task Run(AzureWorkspace workspace, Action<string> pass)
+    {
+        const string transcript = "The mayor said the bridge may open Tuesday.";
+        const string writtenCaption = "The bridge is still closed.\r\n\r\n**Última hora:** aún no hay fecha.";
+        var ffmpeg = Options().FfmpegPath;
         var topics = new CloudTopicService(workspace); var processing = new CloudProcessingService(workspace);
         var wav = Wav(16000); var ogg = await Encode("ogg", "libopus"); var mp3 = await Encode("mp3", "libmp3lame"); var mp4 = await Encode("mp4", "aac", ["-movflags", "frag_keyframe+empty_moov"]);
         var regularMp4 = await RegularMp4();
@@ -24,16 +31,18 @@ static class VoicePreparationTests
         await Invalid(missing, ProcessingError.VoiceMissing);
         pass("missing original voice is reported as missing without calling the speech provider");
         foreach (var bytes in new[] { wav, ogg, mp3, mp4, regularMp4 })
-        foreach (var caption in new[] { "", "The mayor said the bridge may open Tuesday." })
+        foreach (var caption in new[] { "", writtenCaption })
         {
             var topic = await New(caption, bytes);
             using var vh = new VoiceModel(); using var voiceHttp = new HttpClient(vh); using var th = new ControlledModel(); using var text = new HttpClient(th); using var service = Service(text, voiceHttp);
             var result = await service.PrepareAsync(await Claim(topic));
-            Check(result.PublishedTopic is { Title: "Human title", Location.Folder: SystemFolder.Inbox }, "publication " + result.Error);
-            Check(result.PublishedTopic!.OriginalContent == caption && result.PublishedTopic.Attachments.SequenceEqual(topic.Attachments), "original metadata");
+            var saved = (await topics.GetAsync(topic.Id))!;
+            Check(result.PublishedTopic?.Id == topic.Id && saved is { Title: "Human title", Location.Folder: SystemFolder.Inbox }, "publication " + result.Error);
+            Check(saved.OriginalContent == caption && saved.Attachments.SequenceEqual(topic.Attachments), "original metadata");
             await using var original = await topics.OpenAttachmentAsync(topic.Id, topic.Attachments[0].Id); using var copy = new MemoryStream(); await original.CopyToAsync(copy);
-            Check(copy.ToArray().SequenceEqual(bytes) && vh.Calls == 1 && vh.ValidRequest && result.PublishedTopic.FinalContent.Contains("may open Tuesday"), "original bytes/uncertainty/request");
-            Check(th.ExtractionInput.Contains("FallibleTranscriptionEvidence") && th.ExtractionInput.Contains("voice:") && th.ExtractionInput.Contains("logprobs") && th.Calls["Fidelity"] == 1, "provenance and fidelity");
+            Check(copy.ToArray().SequenceEqual(bytes) && vh.Calls == 1 && vh.ValidRequest, "original bytes and normalized transcription request");
+            Check(th.ExtractionInput.Contains(transcript) && th.ExtractionInput.Contains("FallibleTranscriptionEvidence") && th.ExtractionInput.Contains("voice:") && th.ExtractionInput.Contains("logprobs"), "fallible transcript provenance");
+            CheckBody(saved, caption, th);
             var retained = await (await workspace.ReadAsync()).GetAsync<TranscriptionStage>($"preparation-stage:{topic.Id:D}:Transcription");
             Check(retained!.ResultJson.Contains(topic.Attachments[0].Sha256) && retained.ResultJson.Contains("Samples") && retained.ResultJson.Contains("fallible-transcription-v1"), "retained provenance");
         }
@@ -52,9 +61,30 @@ static class VoicePreparationTests
             Check(vh.Calls == 1 && th.Calls["Extraction"] == 1 && !th.Calls.ContainsKey("Headline") && !th.Calls.ContainsKey("Fidelity"), "voice fallback adds no model work");
         }
         pass("ready lead: voice-derived fallback title keeps attribution and uncertainty without another model call");
-        const string transcript = "The mayor said the bridge may open Tuesday.";
+        const string privateCue = "Ring the studio bell before the interview.";
+        using (var marked = await VoiceStoryFixture.CreateAsync(workspace, transcript + "\n\nOff-air: " + privateCue, "Bridge hearing", "voice desk"))
+        using (var model = new ControlledModel { Override = (step, _) => step == "Extraction" ? "{}" : null })
+        {
+            var research = new ControlledResearch("marked-transcript", NewsResearchStatus.Unavailable, []);
+            var (outcome, saved) = await marked.PrepareAsync(model, research: research);
+            Check(outcome.Error is null && saved.Title == "Bridge hearing" && saved.Location.Folder == SystemFolder.Inbox, "a marked recording does not replace a human headline");
+            // Look for the words, not the label/period that the old voice fallback stripped.
+            const string privateWords = "Ring the studio bell";
+            Check(!saved.FinalContent.Contains(privateWords) && saved.FinalContent.Contains("Unconfirmed"), "the voice fallback must not quote the flattened producer instruction");
+            Check(!research.Lead.Contains(privateWords) && !model.ExtractionInput.Contains(privateWords) && !model.SimilarityInput.Contains(privateWords),
+                "neither the working transcript nor its provider metadata supplies off-air evidence");
+            var retained = await (await workspace.ReadAsync()).GetAsync<TranscriptionStage>($"preparation-stage:{saved.Id:D}:Transcription");
+            Check(retained!.ResultJson.Contains(privateWords), "the desk still has the complete original transcript");
+            var episodes = new CloudEpisodeService(workspace);
+            await new CloudCompositionService(workspace).AppendToCurrentAsync(saved.Id, saved.Revision, await episodes.GetCurrentAsync());
+            var aired = await episodes.AirCurrentAsync(await episodes.GetCurrentAsync());
+            var edition = await (await new PublicEpisodeReader(workspace).OpenAsync()).EpisodeAsync(aired.HistoricalEpisode.Id);
+            Check(edition!.Stories.Single().Body?.Contains(privateWords) != true && await new CloudNewsReportService(workspace).GenerateAsync(aired.HistoricalEpisode.Id) == "• Bridge hearing",
+                "the voice fallback and its saved headline cannot carry private words into the edition or report");
+        }
+        pass("a marked transcript stays in the private transcription, never in the fallback summary, public edition, listener report or research query");
         var mixedPicture = ImagePreparationTests.Image();
-        foreach (var caption in new[] { "", transcript })
+        foreach (var caption in new[] { "", writtenCaption })
         {
             // Even a declared audio MIME type on an explicitly tagged picture is not a second voice recording.
             var mixed = await New(caption, wav, mixedPicture, caption.Length == 0 ? "image/png" : "audio/ogg");
@@ -70,13 +100,14 @@ static class VoicePreparationTests
             var result = await service.PrepareAsync(attempt);
             var saved = (await topics.GetAsync(mixed.Id))!;
             Check(result.Error is null && result.PublishedTopic?.Id == mixed.Id && saved.Location.Folder == SystemFolder.Inbox
-                && saved.Title == "Human title" && saved.OriginalContent == caption && saved.FinalContent.Contains(transcript)
+                && saved.Title == "Human title" && saved.OriginalContent == caption
                 && saved.Attachments.SequenceEqual(mixed.Attachments), "mixed voice and picture prepares the transcript and preserves originals: " + result.Error);
+            CheckBody(saved, caption, th);
             Check(vh.Calls == 1 && vh.ValidRequest && reads.AllowedReads == 1 && reads.UnexpectedReads == 0 && ih.Calls == 0,
                 "the voice original alone is opened and transcribed; the image provider is unused");
             Check(th.ExtractionInput.Contains(transcript) && th.ExtractionInput.Contains("voice:" + voice.Id)
                 && th.ExtractionInput.Contains("FallibleTranscriptionEvidence") && !th.ExtractionInput.Contains("image:")
-                && !th.ExtractionInput.Contains("FallibleImageEvidence") && th.Calls["Fidelity"] == 1
+                && !th.ExtractionInput.Contains("FallibleImageEvidence")
                 && (await processing.GetPreparationDiagnosticsAsync(attempt)).All(d => d.Step != PreparationStep.Images),
                 "text preparation uses real transcript provenance, never picture evidence");
             foreach (var (attachment, expected) in new[] { (voice, wav), (picture, mixedPicture) })
@@ -142,7 +173,14 @@ static class VoicePreparationTests
                 && th.Calls.GetValueOrDefault("Fidelity") == 1, "voice invention/fidelity rejection replaces candidate while retaining lead " + stage);
         }
         pass("voice-derived invented benefit reaches independent review and cannot bypass mandatory fidelity rejection");
-        VoicePreparationOptions Options(string model = "synthetic-model") => new(new("https://controlled.invalid/v1/audio/transcriptions"), "synthetic-private-key", model, ffmpeg);
+        static void CheckBody(Topic saved, string caption, ControlledModel model)
+        {
+            var derived = caption.Length == 0;
+            Check(saved.FinalContent == (derived ? "Unconfirmed lead: " + transcript : caption),
+                "voice alone yields the qualified summary; a distinct written caption is saved verbatim");
+            Check(!model.Calls.ContainsKey("Headline") && model.Calls.GetValueOrDefault("Editorial") == (derived ? 1 : 0)
+                && model.Calls.GetValueOrDefault("Fidelity") == (derived ? 1 : 0), "only the derived body needs editorial and fidelity for a human title");
+        }
         TextPreparationService Service(HttpClient text, HttpClient voice, TextPreparationOptions? policy = null, string model = "synthetic-model") => new(topics, processing, new CloudSearchService(workspace), new WebSourceService(), PreparationTests.Model,
             policy ?? new() { MaximumModelAttempts = 1, RetryDelay = TimeSpan.Zero }, text, voiceCapability: Options(model), voiceTransport: voice);
         async Task<Topic> New(string caption = "", byte[]? bytes = null, byte[]? image = null, string imageMediaType = "image/png")

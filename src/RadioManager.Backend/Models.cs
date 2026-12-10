@@ -20,25 +20,23 @@ public sealed record Topic(Guid Id, string OriginalContent, string? Title, strin
 {
     public DateTime? NewsDateUtc { get; init; }
     public TopicMarker? Marker { get; init; }
-    // Workspace card projection of the retained sender's display fields, not the editorial Source.
-    public string? SenderDisplayName
+    public bool NeedsDemo { get; init; }
+    // Only the submitting person's verified handle can supply a story byline.
+    public string? SenderUsername
     {
         get;
-        init
-        {
-            // Even a display field can contain an address or identifier. Never extract a name from such a value.
-            var name = value?.Trim();
-            const string word = @"\p{L}[\p{L}\p{M}]*";
-            const string initial = @"\p{L}\p{M}*";
-            // Inside a name, dotted initials and St. require a following space. A final dotted initial requires a preceding space.
-            const string spacedPrefix = $@"(?:{word}|(?:{initial}|St)\.) ";
-            field = name is { Length: > 0 and <= 80 } && !Guid.TryParse(name, out _) &&
-                !Regex.IsMatch(name, @"\b(telegram|sender|chat|message|internal user|forwarded context|id)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) &&
-                Regex.IsMatch(name, $@"\A(?:{word}['’-]|{spacedPrefix})*(?:{word}|{spacedPrefix}{initial}\.)\z", RegexOptions.NonBacktracking) ? name : null;
-        }
+        init => field = value is { Length: > 0 and <= 32 } && Regex.IsMatch(value, @"\A[A-Za-z][A-Za-z0-9_]*\z",
+            RegexOptions.CultureInvariant | RegexOptions.NonBacktracking) ? value : null;
     }
+    public string? SenderLabel => SenderUsername is { } handle ? "@" + handle : null;
     // Read from the immutable intake receipt, not an editable field or part of the stored Topic record.
     internal bool NoPhotoFilenameAppended { get; init; }
+    private readonly string? richOriginal;
+    internal TelegramRichText? RichSubmission
+    {
+        get => richOriginal == OriginalContent ? field : null;
+        init { field = value; richOriginal = value is null ? null : OriginalContent; }
+    }
 }
 // Streams are caller-owned; file names are display metadata only, never paths.
 public sealed record IncomingAttachment(string FileName, string MediaType, AttachmentKind Kind, Stream Content);

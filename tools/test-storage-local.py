@@ -117,8 +117,8 @@ def wait_ready(ports):
 def run_suite(lane, env, connection, key):
     if lane in ("web", "web-console"):
         project, args = "Web.Tests", ["--cloud" if lane == "web" else "--cloud-console"]
-    elif lane == "preparation":
-        project, args = "Backend.IntegrationTests", ["--storage"]
+    elif lane in ("preparation", "preparation-stories"):
+        project, args = "Backend.IntegrationTests", ["--storage", "stories"] if lane == "preparation-stories" else ["--storage"]
     else:
         project, args = "Storage.Tests", [lane] if lane else []
     project = "tests/RadioManager." + project
@@ -187,7 +187,8 @@ def with_fixture(lane, endpoint, env):
 
 def main():
     if sys.argv[1:] not in ([], ["foundation"], ["queue"], ["editorial"], ["processing"], ["search"], ["telegram"],
-                            ["review"], ["runtime"], ["backup"], ["team-access"], ["maintenance"], ["web"], ["web-console"], ["preparation"]):
+                            ["review"], ["runtime"], ["backup"], ["team-access"], ["maintenance"], ["web"], ["web-console"], ["preparation"],
+                            ["telegram-links"], ["preparation-stories"]):
         raise SystemExit("Use no arguments for the full Storage suite, or a single named lane.")
     endpoint = local_daemon()
     path = os.environ.get("PATH", os.defpath)

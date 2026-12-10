@@ -43,8 +43,7 @@ public static class CloudProcessingTests
         var reopenedPicture = AzureWorkspace.FromConnectionString(connection, workspace.Name, "radiomanagertests");
         var pictureProcessing = new CloudProcessingService(reopenedPicture);
         var pictureTopics = new CloudTopicService(reopenedPicture);
-        await PictureRetryTests.Run(pictureTopics, composition, pictureProcessing, check,
-            async id => (await reopenedPicture.ReadAsync()).Keys($"signal:prepare:{id:D}").Any());
+        await PictureRetryTests.Run(workspace, reopenedPicture, check);
         var pictureState = await pictureProcessing.GetDiagnosticsAsync(picture.Id);
         var pictureHead = await reopenedPicture.ReadAsync();
         var actualPicture = (await pictureTopics.GetAsync(picture.Id))!;
@@ -147,13 +146,14 @@ public static class CloudProcessingTests
                 await Throws<ArgumentException>(() => service.ResolveTitleAsync(held.Id, held.Revision, "\t\u00a0"));
                 await Throws<EditorialConflictException>(() => service.ResolveTitleAsync(held.Id, held.Revision - 1, "Stale title"));
                 await new CloudTopicService(reopened).SetMarkerAsync(held.Id, held.Revision, TopicMarker.Green);
+                await new CloudTopicService(reopened).SetNeedsDemoAsync(held.Id, held.Revision, true);
                 await service.ResolveTitleAsync(held.Id, held.Revision, "Presenter's headline");
                 await Throws<EditorialConflictException>(() => processing.ResolveTitleAsync(held.Id, held.Revision, "Replay"));
                 var settled = await reopened.ReadAsync();
                 var filed = (await CloudRecords.TopicAsync(settled, held.Id))!;
                 var captured = await settled.GetAsync<CloudCompletionRecord>(CloudRecords.CompletionKey(attempt.AttemptId));
                 var ready = await settled.GetAsync<CloudTelegramDelivery>(receiptKey);
-                check(filed.Marker == TopicMarker.Green && filed.Location.Folder.ToString() == disposition.ToString() && filed.Revision == held.Revision + 1 && filed.Title == "Presenter's headline" &&
+                check(filed.NeedsDemo && filed.Marker == TopicMarker.Green && filed.Location.Folder.ToString() == disposition.ToString() && filed.Revision == held.Revision + 1 && filed.Title == "Presenter's headline" &&
                     filed.FinalContent == held.FinalContent && filed.OriginalContent == held.OriginalContent && filed.Attachments.SequenceEqual(held.Attachments) &&
                     captured?.TopicRevision == filed.Revision && captured.Title == filed.Title, "cloud processing: supplied title completes the retained story once: " + disposition);
                 check((await composition.GetDuplicateTargetsAsync(filed.Id)).Select(t => t.Id).SequenceEqual(disposition == PreparationDisposition.Inbox ? [] : new[] { unresolved.Id }) &&

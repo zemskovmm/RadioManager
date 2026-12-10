@@ -62,11 +62,14 @@ public static class CloudBackup
             !package.Manifest.Records.Any(x => x.Key == "migration-gate")) throw new InvalidDataException("SQL staging archive lacks its required migration gate.");
         var topics = new Dictionary<Guid, (long Revision, string? Source, DateTime? InlineDate)>();
         var markedTopics = new HashSet<Guid>();
+        var demoTopics = new HashSet<Guid>();
         var newsDates = new Dictionary<Guid, DateTime>();
         var locations = new Dictionary<Guid, CloudLocationRecord>(); var episodes = new Dictionary<Guid, CloudEpisodeRecord>();
         var inboxPositions = new Dictionary<Guid, long>();
         var sources = new Dictionary<string, CloudSourceRecord>(StringComparer.Ordinal); var completions = new List<CloudCompletionRecord>();
         var processing = new List<ProcessingDiagnostics>(); CloudCurrentRecord? current = null;
+        var pictureTopics = new HashSet<Guid>();
+        var pictureInputs = new HashSet<Guid>();
         var headlineTopics = new HashSet<Guid>();
         var duplicateLinks = new List<DuplicateLinks>();
         foreach (var entry in package.Manifest.Records)
@@ -89,12 +92,25 @@ public static class CloudBackup
                 foreach (var attachment in row.Attachments)
                     if (attachment.Id == Guid.Empty || !attachmentIds.Add(attachment.Id) || attachment.FileName is null || attachment.MediaType is null || attachment.MediaType.Length > 255 ||
                         !Enum.IsDefined(attachment.Kind) || attachment.ByteLength < 0) throw new InvalidDataException("Invalid Topic attachment metadata.");
+                if (row.Attachments.Any(PreparationInput.IsPicture)) pictureTopics.Add(row.Id);
+            }
+            else if (key.StartsWith(CloudPictureInput.Prefix, StringComparison.Ordinal))
+            {
+                var row = Decode<CloudPictureInput>(bytes, "TopicId", "Text");
+                if (!row.IsValid || key != CloudPictureInput.Key(row.TopicId) || !pictureInputs.Add(row.TopicId))
+                    throw new InvalidDataException("Invalid picture input record.");
             }
             else if (key.StartsWith(CloudNewsDate.Prefix, StringComparison.Ordinal))
             {
                 var row = Decode<CloudNewsDate>(bytes, "TopicId", "NewsDateUtc");
                 if (!row.IsValid || key != CloudNewsDate.Key(row.TopicId) || !newsDates.TryAdd(row.TopicId, row.NewsDateUtc))
                     throw new InvalidDataException("Invalid Topic news date record.");
+            }
+            else if (key.StartsWith(CloudDemoFlag.Prefix, StringComparison.Ordinal))
+            {
+                var row = Decode<CloudDemoFlag>(bytes, "TopicId");
+                if (row.TopicId == Guid.Empty || key != CloudDemoFlag.Key(row.TopicId) || !demoTopics.Add(row.TopicId))
+                    throw new InvalidDataException("Invalid Topic demo record.");
             }
             else if (key.StartsWith(CloudTopicMarker.Prefix, StringComparison.Ordinal))
             {
@@ -166,6 +182,8 @@ public static class CloudBackup
             }
         }
         if (!topics.Keys.ToHashSet().SetEquals(locations.Keys)) throw new InvalidDataException("Topic and location recovery counts disagree.");
+        if (!pictureInputs.IsSubsetOf(pictureTopics)) throw new InvalidDataException("Picture input recovery requires a Topic with a picture.");
+        if (demoTopics.Any(id => !topics.ContainsKey(id))) throw new InvalidDataException("Topic demo recovery reference is missing.");
         if (markedTopics.Any(id => !topics.ContainsKey(id))) throw new InvalidDataException("Topic marker recovery reference is missing.");
         foreach (var (id, date) in newsDates)
             if (!topics.TryGetValue(id, out var topic) || topic.InlineDate is DateTime inline && inline != date)

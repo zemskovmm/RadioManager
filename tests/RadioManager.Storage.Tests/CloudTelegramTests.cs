@@ -7,7 +7,7 @@ using RadioManager.Backend;
 using RadioManager.Storage;
 using RadioManager.Telegram;
 
-public static class CloudTelegramTests
+public static partial class CloudTelegramTests
 {
     private const long Bot = 900;
     private const long Editor = 71;
@@ -110,6 +110,8 @@ public static class CloudTelegramTests
             await Task.WhenAll(runtime.DrainAsync(), competitor.DrainAsync());
         await Drain();
         var subject = await TopicFor(2);
+        check(subject.SenderLabel == "@nightdesk" && (await TopicFor(5)).SenderLabel == "@nightdesk" && (await TopicFor(4)).SenderLabel is null,
+            "only the verified submitting username is visible, even with display or forwarded names");
         check(subject.OriginalContent == "/add_news First lead" && (await TopicFor(5)).OriginalContent == "Maybe this" &&
             Thread(telegram, Editor, 2) is [var first] && IsReply(first, Editor, 2, Accepted, keyboard: false) &&
             Thread(telegram, Editor, 5) is [var brief] && IsReply(brief, Editor, 5, Accepted, keyboard: false),
@@ -226,9 +228,9 @@ public static class CloudTelegramTests
         var legacyMoved = (await topics.GetAsync(legacyTopic.Id))!;
         var inboxNews = await new CloudCompositionService(workspace).GetFolderAsync(SystemFolder.Inbox);
         var unnamed = inboxNews.Single(t => t.Id == subject.Id);
-        check(inboxNews.Single(t => t.Id == legacyTopic.Id).SenderDisplayName == "Éva D’Arcy" && unnamed.SenderDisplayName is null &&
+        check(inboxNews.Single(t => t.Id == legacyTopic.Id).SenderLabel == "@nightdesk" && unnamed.SenderLabel == "@nightdesk" &&
             unnamed.Source.Contains("internal user editor", StringComparison.Ordinal) && unnamed.Source.Contains("Forwarded Person", StringComparison.Ordinal),
-            "Inbox takes the submitting person's display fields, never a username, access mapping or forwarded name; Source remains intact");
+            "Inbox displays only the submitting username, never the access mapping or forwarded name; Source remains intact");
         check(inboxNews.Single(t => t.Id == legacyTopic.Id).NewsDateUtc == DateTimeOffset.FromUnixTimeSeconds(1_700_000_005).UtcDateTime,
             "Inbox news date uses the original Telegram message date, not delayed preparation or Review acceptance");
         check(legacyMoved.Revision == legacyRevision + 1 && legacyMoved.Location.Folder == SystemFolder.Inbox && telegram.Callbacks > 0 && telegram.Bodies.Count == beforeSends,
@@ -247,7 +249,7 @@ public static class CloudTelegramTests
         var uncertainSubject = await TopicFor(20);
         var uncertain = await Publish(uncertainSubject, "Lost ready response", PreparationDisposition.Inbox);
         var privateName = (await topics.GetAsync(uncertainSubject.Id))!;
-        check(privateName.SenderDisplayName is null && privateName.Source.Contains("team@example.test", StringComparison.Ordinal),
+        check(privateName.SenderLabel is null && privateName.Source.Contains("team@example.test", StringComparison.Ordinal),
             "an email supplied as a Telegram display name stays in Source, not in the Inbox byline projection");
         telegram.LoseNext = true;
         await Drain();

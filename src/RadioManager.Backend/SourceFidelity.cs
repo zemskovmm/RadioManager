@@ -82,35 +82,45 @@ internal static partial class SourceFidelity
         if (title is not null)
         {
             var passage = review.Headline[0];
-            if (passage is null || string.IsNullOrWhiteSpace(passage.Text)) Fail(Malformed);
-            if (passage.Text != title) Fail(Mismatch);
-            Validate(passage, "Supported", true);
+            ReviewTitle(passage, title, sources);
             verifiedTitle?.Invoke(passage);
         }
         if (review.Article is null || review.Article.Length is 0 or > 100) Fail(Malformed);
-        foreach (var passage in review.Article) Validate(passage, "Equivalent", false);
+        foreach (var passage in review.Article)
+        {
+            ValidatePassage(passage, sources, headline: false, summary);
+            foreach (var evidence in passage.Evidence) coverage[evidence.SourceId].Add(evidence.Quote);
+        }
         // Evidence must account for every acquired source, not merely support one convenient sentence.
         if (!summary) foreach (var source in sources)
             if (Prose(source.Text) != Prose(string.Join(" ", coverage[source.SourceId]))) Fail(Mismatch);
         if (Prose(summary ? SummaryProse(article, allowCitationLinks: true) : WithoutLinks(article)) != Prose(string.Join(" ", review.Article.Select(p => p.Text)))) Fail(Mismatch);
 
-        void Validate(FidelityPassage passage, string relation, bool headline)
+    }
+
+    internal static void ReviewTitle(FidelityPassage passage, string title, IReadOnlyList<PreparationSource> sources)
+    {
+        if (passage is null || string.IsNullOrWhiteSpace(passage.Text)) Fail(Malformed);
+        if (passage.Text != title) Fail(Mismatch);
+        ValidatePassage(passage, sources, headline: true);
+    }
+
+    private static void ValidatePassage(FidelityPassage passage, IReadOnlyList<PreparationSource> sources, bool headline, bool summary = false)
+    {
+        var relation = headline ? "Supported" : "Equivalent";
+        if (passage is null || string.IsNullOrWhiteSpace(passage.Text) || passage.Text.Length > 32000
+            || string.IsNullOrWhiteSpace(passage.Reason) || passage.Reason.Length is < 20 or > 4000
+            || (passage.Relation != relation && passage.Relation is not ("Unsupported" or "Uncertain"))) Fail(Malformed);
+        if (passage.Relation != relation) Fail(headline ? PreparationDiagnosticCode.UnsupportedTitle : PreparationDiagnosticCode.UnsupportedArticle);
+        if (passage.Evidence is null || passage.Evidence.Length is 0 or > 100) Fail(Mismatch);
+        var claims = headline ? HeadlineClaims.Create(sources) : [];
+        foreach (var evidence in passage.Evidence)
         {
-            if (passage is null || string.IsNullOrWhiteSpace(passage.Text) || passage.Text.Length > 32000
-                || string.IsNullOrWhiteSpace(passage.Reason) || passage.Reason.Length is < 20 or > 4000
-                || (passage.Relation != relation && passage.Relation is not ("Unsupported" or "Uncertain"))) Fail(Malformed);
-            if (passage.Relation != relation) Fail(headline ? PreparationDiagnosticCode.UnsupportedTitle : PreparationDiagnosticCode.UnsupportedArticle);
-            if (passage.Evidence is null || passage.Evidence.Length is 0 or > 100) Fail(Mismatch);
-            var claims = headline ? HeadlineClaims.Create(sources) : [];
-            foreach (var evidence in passage.Evidence)
-            {
-                if (evidence is null) Fail(Mismatch);
-                var source = sources.SingleOrDefault(s => s.SourceId == evidence.SourceId);
-                if (source is null || string.IsNullOrWhiteSpace(evidence.Quote) || !(headline ? claims.Any(c => c.SourceId == evidence.SourceId && c.Text == evidence.Quote) : CompletePassage(source.Text, evidence.Quote))) Fail(Mismatch);
-                if (!headline) coverage[evidence.SourceId].Add(evidence.Quote);
-            }
-            Guard(string.Join(" ", passage.Evidence.Select(e => e.Quote)), passage.Text, headline, summary);
+            if (evidence is null) Fail(Mismatch);
+            var source = sources.SingleOrDefault(s => s.SourceId == evidence.SourceId);
+            if (source is null || string.IsNullOrWhiteSpace(evidence.Quote) || !(headline ? claims.Any(c => c.SourceId == evidence.SourceId && c.Text == evidence.Quote) : CompletePassage(source.Text, evidence.Quote))) Fail(Mismatch);
         }
+        Guard(string.Join(" ", passage.Evidence.Select(e => e.Quote)), passage.Text, headline, summary);
     }
     private static string Prose(string text) => Regex.Replace(text.Trim(), @"\s+", " ");
     // These checks establish specific invariants, never general semantic equivalence. The independent
