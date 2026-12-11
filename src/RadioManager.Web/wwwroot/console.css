@@ -328,6 +328,8 @@ a.topic-card:hover strong { text-decoration: underline; }
 .attachment small { color: #7b879b; }
 .notice { flex-shrink: 0; padding: 8px 14px; border-bottom: 1px solid #dce7ff; background: #eff5ff; color: #45638d; font-size: 11px; overflow-wrap: anywhere; }
 .notice button { padding: 3px 6px; font-size: 10px; }
+.workspace-notices { position: fixed; right: 1rem; bottom: 1rem; z-index: 30; display: grid; justify-items: end; gap: .5rem; max-width: min(24rem, calc(100vw - 2rem)); pointer-events: none; }
+.workspace-notices .notice { border: 1px solid #dce7ff; border-radius: 6px; box-shadow: var(--panel-shadow); pointer-events: auto; }
 .editing-notice { display: flex; align-items: flex-start; gap: 6px; margin-bottom: 9px; padding: 7px 9px; border: 1px solid #dee9ff; border-radius: 6px; }
 .editing-notice .console-icon { width: 14px; height: 14px; margin-top: 1px; }
 .title-hold-notice { border-color: #efdbb0; background: #fff8e9; color: #785216; }

@@ -85,14 +85,16 @@
                 <div><button disabled="@(searchLoading || searchOffset == 0)" @onclick="PreviousResults">Previous</button><span> Results @(searchHits.Count == 0 ? 0 : searchOffset + 1)–@(searchOffset + PageHits.Count)</span><button disabled="@(searchLoading || searchOffset + SearchPageSize >= searchHits.Count)" @onclick="NextResults">Next</button></div>
             </section>
         }
-        @if (!string.IsNullOrEmpty(message))
-        {
-            <div class="notice" role="status"><span>@message</span>
-                @if (justAiredId is Guid airedId && message == AiredNotice)
-                { <button disabled="@NavigationLocked" @onclick="() => ReportAfterAiring(airedId)">Generate report for aired episode</button> }
-            </div>
-        }
-        @if (Dirty || EpisodeDirty) { <div class="notice">Unsaved changes. Save before navigating, or <button disabled="@saving" @onclick="Discard">Discard changes</button>.</div> }
+        <div class="workspace-notices">
+            @if (!string.IsNullOrEmpty(message))
+            {
+                <div class="notice" role="status"><span>@message</span>
+                    @if (justAiredId is Guid airedId && message == AiredNotice)
+                    { <button disabled="@NavigationLocked" @onclick="() => ReportAfterAiring(airedId)">Generate report for aired episode</button> }
+                </div>
+            }
+            @if (Dirty || EpisodeDirty) { <div class="notice">Unsaved changes. Save before navigating, or <button disabled="@saving" @onclick="Discard">Discard changes</button>.</div> }
+        </div>
         <div class="columns @(contextOpen ? "" : "context-hidden")">
             <section class="feed" aria-label="Topic feed" aria-busy="@(loading ? "true" : "false")">
                 <header class="location-header">
@@ -705,13 +707,10 @@
             selected = null; diagnostics = null; steps = []; duplicateTargets = []; CopyFields();
             feed = feed.Where(t => t.Id != result.Id).ToArray();
             saving = false;
-            if (result.Location.Folder is not SystemFolder filedFolder)
-            { message = "Title saved. Refresh or search to reopen the story."; return; }
-            await Load(filedFolder, null, false);
-            if (message == "" && feed.Any(t => t.Id == result.Id)) await Select(result.Id);
-            message = message == "" && selected?.Id == result.Id
-                ? $"Title saved. Story filed in {filedFolder.DisplayName()}."
-                : $"Title saved in {filedFolder.DisplayName()}, but the story could not be reopened. Refresh or search to check it.";
+            await Refresh();
+            var notice = result.Location.Folder is SystemFolder filedFolder
+                ? $"Title saved. Story filed in {filedFolder.DisplayName()}." : "Title saved.";
+            message = message == "" ? notice : $"{notice} Refresh to update this view.";
         }
         catch (Exception ex) when (ex is EditorialConflictException or ProcessingOwnershipException or EditingProhibitedException or KeyNotFoundException)
         {
@@ -744,17 +743,10 @@
         try
         {
             if (!await CanWrite()) return;
-            var result = await operation(observed, SourceRevision(observed));
+            await operation(observed, SourceRevision(observed));
             saving = false;
-            if (result.Location.Folder is SystemFolder targetFolder) await Load(targetFolder, null, false);
-            else
-            {
-                var slot = await Episodes.GetCurrentAsync();
-                await Load(null, result.Location.EpisodeId, slot.Episode?.Id == result.Location.EpisodeId);
-                if (message == "" && selectedEpisode?.Id != result.Location.EpisodeId)
-                    await Load(null, result.Location.EpisodeId, false);
-            }
-            if (message != "") { message = "Action completed, but refresh failed. Refresh to check the result."; return; }
+            await Refresh();
+            if (message != "" || Dirty || EpisodeDirty) { message = "Action completed, but refresh failed. Refresh to check the result."; return; }
             if (feed.Any(t => t.Id == observed.Id)) await Select(observed.Id);
             if (message == "") message = successMessage;
         }
