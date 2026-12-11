@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<mxfile host="app.diagrams.net" compressed="false" pages="2">
+<mxfile host="app.diagrams.net" compressed="false" pages="3">
   <diagram id="hosting" name="01 — Runtime topology">
     <mxGraphModel grid="1" page="1" pageWidth="1200" pageHeight="780" background="#FFFFFF">
       <root>
@@ -123,6 +123,55 @@
         </mxCell>
         <mxCell id="uncertain" parent="1" vertex="1" value="An uncertain commit is not permission to delete staged originals. A data restore does not by itself recover authentication or switch Telegram delivery." style="text;html=0;align=left;whiteSpace=wrap;fontFamily=Helvetica;fontSize=17;fontColor=#213F49;strokeColor=none;fillColor=none;">
           <mxGeometry as="geometry" x="40" y="625" width="1120" height="60" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+  <diagram id="components" name="03 — Application components">
+    <mxGraphModel grid="1" page="1" pageWidth="1200" pageHeight="780" background="#FFFFFF">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="title" parent="1" vertex="1" value="Radio Manager  /  Application components" style="text;align=left;fontFamily=Helvetica;fontSize=30;fontColor=#213F49;">
+          <mxGeometry as="geometry" x="40" y="25" width="1120" height="48" />
+        </mxCell>
+        <mxCell id="subtitle" parent="1" vertex="1" value="Arrows point from a C# project to a direct project dependency. Libraries run inside their caller, not as separate services." style="text;align=left;whiteSpace=wrap;fontFamily=Helvetica;fontSize=16;fontColor=#213F49;">
+          <mxGeometry as="geometry" x="40" y="85" width="1120" height="44" />
+        </mxCell>
+        <object id="web" label="&lt;b&gt;RadioManager.Web&lt;/b&gt;&lt;br/&gt;Hosts the Blazor presenter console and admits Telegram webhook updates." sourcePath="src/RadioManager.Web/CloudHosting.cs">
+          <mxCell parent="1" vertex="1" style="rounded=1;whiteSpace=wrap;html=1;spacing=12;fontSize=17;fontColor=#213F49;fillColor=#EDF7FC;strokeColor=#5A95AF;">
+            <mxGeometry as="geometry" x="40" y="195" width="300" height="118" />
+          </mxCell>
+        </object>
+        <object id="telegram" label="&lt;b&gt;RadioManager.Telegram&lt;/b&gt;&lt;br/&gt;Webhook admission for Web; media intake and reply delivery for Cloud." sourcePath="src/RadioManager.Telegram/RadioManager.Telegram.csproj">
+          <mxCell parent="1" vertex="1" style="rounded=1;whiteSpace=wrap;html=1;spacing=12;fontSize=17;fontColor=#213F49;fillColor=#F4F6F8;strokeColor=#8D9AA3;">
+            <mxGeometry as="geometry" x="445" y="195" width="300" height="118" />
+          </mxCell>
+        </object>
+        <object id="cloud" label="&lt;b&gt;RadioManager.Cloud&lt;/b&gt;&lt;br/&gt;Runs bounded work, reconciliation and maintenance commands." sourcePath="src/RadioManager.Cloud/CloudConsole.cs">
+          <mxCell parent="1" vertex="1" style="rounded=1;whiteSpace=wrap;html=1;spacing=12;fontSize=17;fontColor=#213F49;fillColor=#EFF8F3;strokeColor=#628F7D;">
+            <mxGeometry as="geometry" x="850" y="195" width="300" height="118" />
+          </mxCell>
+        </object>
+        <object id="backend" label="&lt;b&gt;RadioManager.Backend&lt;/b&gt;&lt;br/&gt;Editorial services, episode composition, preparation and search." sourcePath="src/RadioManager.Backend/ServiceContracts.cs">
+          <mxCell parent="1" vertex="1" style="rounded=1;whiteSpace=wrap;html=1;spacing=12;fontSize=17;fontColor=#213F49;fillColor=#F4F6F8;strokeColor=#8D9AA3;">
+            <mxGeometry as="geometry" x="445" y="450" width="300" height="118" />
+          </mxCell>
+        </object>
+        <object id="storage" label="&lt;b&gt;RadioManager.Storage&lt;/b&gt;&lt;br/&gt;Reads snapshots, publishes commits and manages original bytes and queue notifications." sourcePath="src/RadioManager.Storage/AzureWorkspace.cs">
+          <mxCell parent="1" vertex="1" style="rounded=1;whiteSpace=wrap;html=1;spacing=12;fontSize=17;fontColor=#213F49;fillColor=#F4F0FB;strokeColor=#9781AF;">
+            <mxGeometry as="geometry" x="850" y="450" width="300" height="118" />
+          </mxCell>
+        </object>
+        <mxCell id="web-telegram" parent="1" edge="1" source="web" target="telegram" style="endArrow=block;strokeColor=#526D78;strokeWidth=2;"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="cloud-telegram" parent="1" edge="1" source="cloud" target="telegram" style="endArrow=block;strokeColor=#526D78;strokeWidth=2;"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="web-backend" parent="1" edge="1" source="web" target="backend" style="edgeStyle=orthogonalEdgeStyle;exitX=0.5;exitY=1;entryX=0;entryY=0.5;endArrow=block;strokeColor=#526D78;strokeWidth=2;"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="telegram-backend" parent="1" edge="1" source="telegram" target="backend" style="endArrow=block;strokeColor=#526D78;strokeWidth=2;"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="cloud-backend" parent="1" edge="1" source="cloud" target="backend" style="edgeStyle=orthogonalEdgeStyle;exitX=0.25;exitY=1;entryX=0.8;entryY=0;endArrow=block;strokeColor=#526D78;strokeWidth=2;"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="cloud-storage" parent="1" edge="1" source="cloud" target="storage" style="endArrow=block;strokeColor=#526D78;strokeWidth=2;"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="backend-storage" parent="1" edge="1" source="backend" target="storage" style="endArrow=block;strokeColor=#526D78;strokeWidth=2;"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="apphost" parent="1" vertex="1" value="Local launch: RadioManager.AppHost references and starts RadioManager.Web. It does not host the Cloud jobs." style="text;align=left;whiteSpace=wrap;fontSize=17;fontColor=#213F49;">
+          <mxGeometry as="geometry" x="40" y="630" width="1110" height="54" />
         </mxCell>
       </root>
     </mxGraphModel>

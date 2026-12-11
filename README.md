@@ -4,7 +4,7 @@ A shared workspace for preparing a weekly radio/video programme. Product require
 
 The application uses **Azure Storage only**, including local operation: immutable Table record versions, private Blob originals/content and a leased commit manifest, with Queue notifications for durable work. The shared C# backend supports Topic intake, editing, episodes, ordered composition, preparation and search. Blazor provides the secured presenter console; Telegram provides approved news intake. Bounded Cloud commands process work and reconcile unfinished work. Derived vectors live in Storage and are rebuildable; text retrieval remains available when embeddings are unavailable.
 
-The repository contains implementation, qualification tools, editable diagrams and preserved original reference material. Nothing in this guide establishes deployment, live provider availability or a completed user journey.
+The repository contains implementation, qualification tools, [editable diagrams](#diagrams-and-provenance) and preserved original reference material. Nothing in this guide establishes deployment, live provider availability or a completed user journey.
 
 ## Local Aspire AppHost
 
@@ -187,6 +187,11 @@ For a loopback Blazor check, use `dotnet run --project probes/Compatibility --no
 
 ## Diagrams and provenance
 
-[Editable architecture](docs/radiomanager-architecture.drawio) describes the Azure Storage topology and work flow, not observed deployment state. [Lead journey diagram](docs/lead-journey.drawio) and [interactive illustration](docs/lead-journey.html) are descriptive editorial aids; current product behavior is owned by `.idd/intent/`.
+Open either file in draw.io (diagrams.net) and use the page tabs to switch views:
+
+- [Architecture](docs/radiomanager-architecture.drawio) — runtime topology, publication and recovery, and C# project dependencies. This describes the implementation, not a live deployment inventory.
+- [Data model](docs/radiomanager-data.drawio) — how Topics, originals and ordered episodes relate, then how Azure Table and Blob Storage represent a committed snapshot and where Queue notifications fit.
+
+For the editorial workflow, see the [lead journey diagram](docs/lead-journey.drawio) and [interactive illustration](docs/lead-journey.html). Product requirements remain in `.idd/intent/`.
 
 The [original vision](docs/Radio.pdf) and [source UI illustration](docs/radio-manager-application.png) are preserved external/source artifacts, not installation instructions. Historical implementation/test narratives remain recoverable from native Git history; raw local evidence remains in ignored `.AI/`. No dated test result in an older revision establishes current Azure-only qualification.

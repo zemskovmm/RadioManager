@@ -1,0 +1,150 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mxfile host="app.diagrams.net" compressed="false" pages="2">
+  <diagram id="editorial" name="01 — Editorial records">
+    <mxGraphModel grid="1" page="1" pageWidth="1280" pageHeight="820" background="#FFFFFF">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="kicker" value="RADIO MANAGER     /     DATA MODEL     /     01" parent="1" vertex="1" style="text;html=0;align=left;verticalAlign=middle;whiteSpace=wrap;fontFamily=Helvetica;fontSize=13;fontColor=#526D78;fontStyle=1;strokeColor=none;fillColor=none;">
+          <mxGeometry as="geometry" x="40" y="24" width="1190" height="25" />
+        </mxCell>
+        <mxCell id="title" value="How a story belongs to a programme" parent="1" vertex="1" style="text;html=0;align=left;verticalAlign=middle;whiteSpace=wrap;fontFamily=Helvetica;fontSize=34;fontColor=#213F49;fontStyle=1;strokeColor=none;fillColor=none;">
+          <mxGeometry as="geometry" x="40" y="55" width="1190" height="48" />
+        </mxCell>
+        <mxCell id="sub" value="Arrows read from source to target. These are logical records in one committed workspace, not SQL tables." parent="1" vertex="1" style="text;html=0;align=left;verticalAlign=middle;whiteSpace=wrap;fontFamily=Helvetica;fontSize=16;fontColor=#213F49;fontStyle=0;strokeColor=none;fillColor=none;">
+          <mxGeometry as="geometry" x="40" y="109" width="1190" height="38" />
+        </mxCell>
+        <object id="source" label="&lt;b&gt;Delivery identity&lt;/b&gt;&lt;br/&gt;SourceUniqueId → TopicId&lt;br/&gt;Only for a nonempty delivery ID." sourcePath="src/RadioManager.Backend/CloudTopicService.cs" tooltip="src/RadioManager.Backend/CloudTopicService.cs">
+          <mxCell parent="1" vertex="1" style="rounded=1;whiteSpace=wrap;html=1;align=left;spacing=14;fontFamily=Helvetica;fontSize=16;fontColor=#213F49;fillColor=#EFF8F3;strokeColor=#628F7D;strokeWidth=1.5;">
+            <mxGeometry as="geometry" x="40" y="184" width="290" height="105" />
+          </mxCell>
+        </object>
+        <object id="topic" label="&lt;b&gt;Topic&lt;/b&gt;&lt;br/&gt;Id · Revision · Source&lt;br/&gt;OriginalContent · Title · FinalContent" sourcePath="src/RadioManager.Backend/CloudRecords.cs" tooltip="src/RadioManager.Backend/CloudRecords.cs">
+          <mxCell parent="1" vertex="1" style="rounded=1;whiteSpace=wrap;html=1;align=left;spacing=14;fontFamily=Helvetica;fontSize=16;fontColor=#213F49;fillColor=#EDF7FC;strokeColor=#5A95AF;strokeWidth=1.5;">
+            <mxGeometry as="geometry" x="490" y="184" width="290" height="105" />
+          </mxCell>
+        </object>
+        <object id="media" label="&lt;b&gt;AttachmentInfo&lt;/b&gt;&lt;br/&gt;Embedded metadata: Id, name, type,&lt;br/&gt;kind, byte length and SHA-256." sourcePath="src/RadioManager.Backend/CloudTopicService.cs" tooltip="src/RadioManager.Backend/CloudTopicService.cs">
+          <mxCell parent="1" vertex="1" style="rounded=1;whiteSpace=wrap;html=1;align=left;spacing=14;fontFamily=Helvetica;fontSize=16;fontColor=#213F49;fillColor=#EFF8F3;strokeColor=#628F7D;strokeWidth=1.5;">
+            <mxGeometry as="geometry" x="940" y="184" width="290" height="105" />
+          </mxCell>
+        </object>
+        <object id="diag" label="&lt;b&gt;Processing diagnostics&lt;/b&gt;&lt;br/&gt;TopicId · AttemptId · Stage&lt;br/&gt;Lease and retry deadlines." sourcePath="src/RadioManager.Backend/ProcessingModels.cs" tooltip="src/RadioManager.Backend/ProcessingModels.cs">
+          <mxCell parent="1" vertex="1" style="rounded=1;whiteSpace=wrap;html=1;align=left;spacing=14;fontFamily=Helvetica;fontSize=16;fontColor=#213F49;fillColor=#EFF8F3;strokeColor=#628F7D;strokeWidth=1.5;">
+            <mxGeometry as="geometry" x="40" y="398" width="290" height="105" />
+          </mxCell>
+        </object>
+        <object id="loc" label="&lt;b&gt;Location&lt;/b&gt;&lt;br/&gt;TopicId · Folder OR EpisodeId&lt;br/&gt;EpisodeOrder within the episode." sourcePath="src/RadioManager.Backend/CloudRecords.cs" tooltip="src/RadioManager.Backend/CloudRecords.cs">
+          <mxCell parent="1" vertex="1" style="rounded=1;whiteSpace=wrap;html=1;align=left;spacing=14;fontFamily=Helvetica;fontSize=16;fontColor=#213F49;fillColor=#EDF7FC;strokeColor=#5A95AF;strokeWidth=1.5;">
+            <mxGeometry as="geometry" x="490" y="398" width="290" height="105" />
+          </mxCell>
+        </object>
+        <object id="episode" label="&lt;b&gt;Episode&lt;/b&gt;&lt;br/&gt;Id · Revision · BroadcastDate&lt;br/&gt;Theme · Aired" sourcePath="src/RadioManager.Backend/CloudRecords.cs" tooltip="src/RadioManager.Backend/CloudRecords.cs">
+          <mxCell parent="1" vertex="1" style="rounded=1;whiteSpace=wrap;html=1;align=left;spacing=14;fontFamily=Helvetica;fontSize=16;fontColor=#213F49;fillColor=#EDF7FC;strokeColor=#5A95AF;strokeWidth=1.5;">
+            <mxGeometry as="geometry" x="940" y="398" width="290" height="105" />
+          </mxCell>
+        </object>
+        <object id="current" label="&lt;b&gt;Current episode slot&lt;/b&gt;&lt;br/&gt;Generation · EpisodeId (nullable)&lt;br/&gt;No ID means a virtual, empty slot." sourcePath="src/RadioManager.Backend/CloudRecords.cs" tooltip="src/RadioManager.Backend/CloudRecords.cs">
+          <mxCell parent="1" vertex="1" style="rounded=1;whiteSpace=wrap;html=1;align=left;spacing=14;fontFamily=Helvetica;fontSize=16;fontColor=#213F49;fillColor=#EFF8F3;strokeColor=#628F7D;strokeWidth=1.5;">
+            <mxGeometry as="geometry" x="940" y="596" width="290" height="105" />
+          </mxCell>
+        </object>
+        <mxCell id="s-t" source="source" target="topic" parent="1" edge="1" value="identifies 1" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;strokeColor=#526D78;strokeWidth=1.5;fontColor=#284652;fontSize=14;labelBackgroundColor=#FFFFFF;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="t-a" source="topic" target="media" parent="1" edge="1" value="contains 0..*" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;strokeColor=#526D78;strokeWidth=1.5;fontColor=#284652;fontSize=14;labelBackgroundColor=#FFFFFF;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="t-l" source="topic" target="loc" parent="1" edge="1" value="has exactly 1" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;strokeColor=#526D78;strokeWidth=1.5;fontColor=#284652;fontSize=14;labelBackgroundColor=#FFFFFF;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="l-e" source="loc" target="episode" parent="1" edge="1" value="belongs to 0..1" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;strokeColor=#526D78;strokeWidth=1.5;fontColor=#284652;fontSize=14;labelBackgroundColor=#FFFFFF;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="c-e" source="current" target="episode" parent="1" edge="1" value="selects 0..1" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;strokeColor=#526D78;strokeWidth=1.5;fontColor=#284652;fontSize=14;labelBackgroundColor=#FFFFFF;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="d-t" source="diag" target="topic" parent="1" edge="1" value="for 1 topic" style="edgeStyle=orthogonalEdgeStyle;rounded=1;exitX=1;exitY=0.5;entryX=0.2;entryY=1;endArrow=block;strokeColor=#526D78;fontColor=#284652;fontSize=14;labelBackgroundColor=#FFFFFF;">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="400" y="450" />
+              <mxPoint x="400" y="350" />
+              <mxPoint x="548" y="350" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="note-heading" value="Reading the model" parent="1" vertex="1" style="text;html=0;align=left;verticalAlign=middle;whiteSpace=wrap;fontFamily=Helvetica;fontSize=20;fontColor=#213F49;fontStyle=1;strokeColor=none;fillColor=none;">
+          <mxGeometry as="geometry" x="40" y="583" width="810" height="32" />
+        </mxCell>
+        <mxCell id="notes" value="An episode can have any number of Topics. Moving a story changes its location, not its identity. Inbox order, news date and card marker are separate records keyed by TopicId. Each attachment ID resolves to one private original (page 02)." parent="1" vertex="1" style="text;html=0;align=left;verticalAlign=middle;whiteSpace=wrap;fontFamily=Helvetica;fontSize=16;fontColor=#213F49;fontStyle=0;strokeColor=none;fillColor=none;">
+          <mxGeometry as="geometry" x="40" y="624" width="835" height="110" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+  <diagram id="physical" name="02 — Azure Storage layout">
+    <mxGraphModel grid="1" page="1" pageWidth="1280" pageHeight="820" background="#FFFFFF">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="kicker" value="RADIO MANAGER     /     DATA MODEL     /     02" parent="1" vertex="1" style="text;html=0;align=left;verticalAlign=middle;whiteSpace=wrap;fontFamily=Helvetica;fontSize=13;fontColor=#526D78;fontStyle=1;strokeColor=none;fillColor=none;">
+          <mxGeometry as="geometry" x="40" y="24" width="1190" height="25" />
+        </mxCell>
+        <mxCell id="title" value="How a reader finds the committed bytes" parent="1" vertex="1" style="text;html=0;align=left;verticalAlign=middle;whiteSpace=wrap;fontFamily=Helvetica;fontSize=34;fontColor=#213F49;fontStyle=1;strokeColor=none;fillColor=none;">
+          <mxGeometry as="geometry" x="40" y="55" width="1190" height="48" />
+        </mxCell>
+        <mxCell id="sub" value="Follow the top row from left to right. The Blob head selects the visible generation; staging a row or uploading bytes does not publish it." parent="1" vertex="1" style="text;html=0;align=left;verticalAlign=middle;whiteSpace=wrap;fontFamily=Helvetica;fontSize=16;fontColor=#213F49;fontStyle=0;strokeColor=none;fillColor=none;">
+          <mxGeometry as="geometry" x="40" y="109" width="1190" height="38" />
+        </mxCell>
+        <object id="head" label="&lt;b&gt;Blob  /  workspace head&lt;/b&gt;&lt;br/&gt;&amp;lt;workspace&amp;gt;/head.json&lt;br/&gt;Commit ID + manifest hash" sourcePath="src/RadioManager.Storage/AzureWorkspace.cs" tooltip="src/RadioManager.Storage/AzureWorkspace.cs">
+          <mxCell parent="1" vertex="1" style="rounded=1;whiteSpace=wrap;html=1;align=left;spacing=14;fontFamily=Helvetica;fontSize=16;fontColor=#213F49;fillColor=#F4F0FB;strokeColor=#9781AF;strokeWidth=1.5;">
+            <mxGeometry as="geometry" x="40" y="183" width="290" height="105" />
+          </mxCell>
+        </object>
+        <object id="manifest" label="&lt;b&gt;Blob  /  immutable manifest&lt;/b&gt;&lt;br/&gt;&amp;lt;workspace&amp;gt;/commits/&amp;lt;id&amp;gt;.json&lt;br/&gt;Generation + logical key → version" sourcePath="src/RadioManager.Storage/AzureWorkspace.cs" tooltip="src/RadioManager.Storage/AzureWorkspace.cs">
+          <mxCell parent="1" vertex="1" style="rounded=1;whiteSpace=wrap;html=1;align=left;spacing=14;fontFamily=Helvetica;fontSize=16;fontColor=#213F49;fillColor=#F4F0FB;strokeColor=#9781AF;strokeWidth=1.5;">
+            <mxGeometry as="geometry" x="490" y="183" width="290" height="105" />
+          </mxCell>
+        </object>
+        <object id="table" label="&lt;b&gt;Table  /  radiomanager&lt;/b&gt;&lt;br/&gt;PartitionKey = workspace&lt;br/&gt;RowKey = version · Sha256" sourcePath="src/RadioManager.Storage/AzureWorkspace.cs" tooltip="src/RadioManager.Storage/AzureWorkspace.cs">
+          <mxCell parent="1" vertex="1" style="rounded=1;whiteSpace=wrap;html=1;align=left;spacing=14;fontFamily=Helvetica;fontSize=16;fontColor=#213F49;fillColor=#F4F0FB;strokeColor=#9781AF;strokeWidth=1.5;">
+            <mxGeometry as="geometry" x="940" y="183" width="290" height="105" />
+          </mxCell>
+        </object>
+        <mxCell id="h-m" source="head" target="manifest" parent="1" edge="1" value="selects 1" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;strokeColor=#526D78;strokeWidth=1.5;fontColor=#284652;fontSize=14;labelBackgroundColor=#FFFFFF;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="m-t" source="manifest" target="table" parent="1" edge="1" value="0..* versions" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;strokeColor=#526D78;strokeWidth=1.5;fontColor=#284652;fontSize=14;labelBackgroundColor=#FFFFFF;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <object id="payload" label="&lt;b&gt;Record payload&lt;/b&gt;&lt;br/&gt;Small payloads live in the row. Larger JSON payloads live in the records Blob container, keyed by hash." sourcePath="src/RadioManager.Storage/AzureWorkspace.cs" tooltip="src/RadioManager.Storage/AzureWorkspace.cs">
+          <mxCell parent="1" vertex="1" style="rounded=1;whiteSpace=wrap;html=1;align=left;spacing=14;fontFamily=Helvetica;fontSize=16;fontColor=#213F49;fillColor=#F4F0FB;strokeColor=#9781AF;strokeWidth=1.5;">
+            <mxGeometry as="geometry" x="940" y="387" width="290" height="105" />
+          </mxCell>
+        </object>
+        <mxCell id="t-p" source="table" target="payload" parent="1" edge="1" value="resolves 1" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;strokeColor=#526D78;strokeWidth=1.5;fontColor=#284652;fontSize=14;labelBackgroundColor=#FFFFFF;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <object id="original" label="&lt;b&gt;Blob  /  original attachment&lt;/b&gt;&lt;br/&gt;attachments/&amp;lt;workspace&amp;gt;/&amp;lt;id&amp;gt;.blob&lt;br/&gt;Immutable bytes; length and hash checked." sourcePath="src/RadioManager.Storage/AzureWorkspace.cs" tooltip="src/RadioManager.Storage/AzureWorkspace.cs">
+          <mxCell parent="1" vertex="1" style="rounded=1;whiteSpace=wrap;html=1;align=left;spacing=14;fontFamily=Helvetica;fontSize=16;fontColor=#213F49;fillColor=#F4F0FB;strokeColor=#9781AF;strokeWidth=1.5;">
+            <mxGeometry as="geometry" x="490" y="387" width="290" height="105" />
+          </mxCell>
+        </object>
+        <mxCell id="p-o" source="payload" target="original" parent="1" edge="1" value="Topic: 0..* originals" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;strokeColor=#526D78;strokeWidth=1.5;fontColor=#284652;fontSize=14;labelBackgroundColor=#FFFFFF;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <object id="queue" label="&lt;b&gt;Queue  /  work&lt;/b&gt;&lt;br/&gt;Wake-up notice for a workspace.&lt;br/&gt;The committed signal survives queue failure." sourcePath="src/RadioManager.Storage/AzureWorkspace.cs" tooltip="src/RadioManager.Storage/AzureWorkspace.cs">
+          <mxCell parent="1" vertex="1" style="rounded=1;whiteSpace=wrap;html=1;align=left;spacing=14;fontFamily=Helvetica;fontSize=16;fontColor=#213F49;fillColor=#FFF5EA;strokeColor=#BA8B54;strokeWidth=1.5;">
+            <mxGeometry as="geometry" x="40" y="387" width="290" height="105" />
+          </mxCell>
+        </object>
+        <mxCell id="notes-title" value="Not every stored byte has the same role" parent="1" vertex="1" style="text;html=0;align=left;verticalAlign=middle;whiteSpace=wrap;fontFamily=Helvetica;fontSize=20;fontColor=#213F49;fontStyle=1;strokeColor=none;fillColor=none;">
+          <mxGeometry as="geometry" x="40" y="568" width="1160" height="36" />
+        </mxCell>
+        <mxCell id="notes" value="Editorial and work records are read from a single manifest. Search vectors are derived from saved material and can be rebuilt.&#10;&#10;Team access lives in a separate security Blob, outside editorial restore. The Web authentication key ring is also stored separately." parent="1" vertex="1" style="text;html=0;align=left;verticalAlign=middle;whiteSpace=wrap;fontFamily=Helvetica;fontSize=16;fontColor=#213F49;fontStyle=0;strokeColor=none;fillColor=none;">
+          <mxGeometry as="geometry" x="40" y="614" width="1190" height="110" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
