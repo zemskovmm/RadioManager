@@ -22,6 +22,25 @@ public sealed class CloudSearchService : IHybridSearchService
         ArgumentNullException.ThrowIfNull(query); ValidateLimit(limit);
         return await Search(await workspace.ReadAsync(ct), query, null, limit, ct);
     }
+    public async Task<WorkspaceSearchResults> FilterAsync(string query, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(query);
+        var snapshot = await workspace.ReadAsync(ct);
+        var material = await CloudSearchMaterial.ReadAllAsync(snapshot, options, ct);
+        var result = await Search(snapshot, query, null, 100, ct, material, filter: true);
+        var topicIds = result.Hits.Where(h => h.Material.TopicId.HasValue)
+            .Select(h => h.Material.TopicId!.Value).ToHashSet();
+        var episodeIds = result.Hits.Where(h => h.Material.TopicId is null && h.Material.EpisodeId.HasValue)
+            .Select(h => h.Material.EpisodeId!.Value).ToHashSet();
+        var topics = material.Select(m => m.Hit).Where(h => h.TopicId.HasValue).ToArray();
+        var folders = topics.Where(h => h.Location?.Folder is not null)
+            .GroupBy(h => h.Location!.Folder!.Value)
+            .ToDictionary(g => g.Key, g => new SearchLocationCount(g.Count(h => topicIds.Contains(h.TopicId!.Value)), g.Count()));
+        var episodes = topics.Where(h => h.EpisodeId.HasValue)
+            .GroupBy(h => h.EpisodeId!.Value)
+            .ToDictionary(g => g.Key, g => new SearchLocationCount(g.Count(h => topicIds.Contains(h.TopicId!.Value)), g.Count()));
+        return new(topicIds, episodeIds, folders, episodes, result.Diagnostics);
+    }
     public async Task<HybridSearchResults> SimilarityCandidatesAsync(Guid subjectTopicId, int limit = 25, CancellationToken ct = default)
     {
         ValidateLimit(limit);
@@ -36,12 +55,14 @@ public sealed class CloudSearchService : IHybridSearchService
         return await Search(await workspace.ReadAsync(ct), query, subjectTopicId, limit, ct);
     }
     private static void ValidateLimit(int limit) { if (limit is < 1 or > 100) throw new ArgumentOutOfRangeException(nameof(limit)); }
-    private async Task<HybridSearchResults> Search(WorkspaceSnapshot snapshot, string query, Guid? subject, int limit, CancellationToken ct)
+    private async Task<HybridSearchResults> Search(WorkspaceSnapshot snapshot, string query, Guid? subject, int limit, CancellationToken ct,
+        IReadOnlyList<CloudSearchMaterial>? loadedMaterial = null, bool filter = false)
     {
-        var material = await CloudSearchMaterial.ReadAllAsync(snapshot, options, ct);
-        var text = CloudSearchMaterial.TextHits(material, query, subject, subject is not null).Take(100).ToArray();
+        var material = loadedMaterial ?? await CloudSearchMaterial.ReadAllAsync(snapshot, options, ct);
+        var textCandidates = CloudSearchMaterial.TextHits(material, query, subject, subject is not null);
+        var text = (filter ? textCandidates : textCandidates.Take(100)).ToArray();
         var semantic = new Dictionary<string, (TextSearchHit Hit, double Score)>(StringComparer.Ordinal);
-        var availability = "NotConfigured"; int rejected = 0, trustedCount = 0; bool bounded = text.Length == 100;
+        var availability = "NotConfigured"; int rejected = 0, trustedCount = 0; bool bounded = !filter && text.Length == 100;
         long requiredCount = 0; int oversized = 0;
         if (options is not null)
             foreach (var m in material) { if (m.Text is null) oversized++; else requiredCount += CloudVectorIndex.ChunkCount(m.Text, options); }
@@ -106,10 +127,13 @@ public sealed class CloudSearchService : IHybridSearchService
             merged[key] = new(value.Hit with { MatchedFields = existing?.Material.MatchedFields ?? [], Score = existing?.Material.Score ?? 0 },
                 (existing?.Rank ?? 0) + 1d / (61 + i), value.Score);
         }
-        var hits = merged.OrderByDescending(x => x.Value.Rank).ThenBy(x => x.Key, StringComparer.Ordinal).Take(limit).Select(x => x.Value).ToArray();
+        var ranked = merged.OrderByDescending(x => x.Value.Rank).ThenBy(x => x.Key, StringComparer.Ordinal);
+        var hits = (filter ? ranked : ranked.Take(limit)).Select(x => x.Value).ToArray();
         var coverage = $"Current snapshot has {trustedCount} validated vector chunks out of {requiredCount} bounded current chunks; {oversized} oversized material record(s) are excluded. "
-            + $"Archive vector scan/storage cap: {CloudVectorIndex.MaximumArchiveVectors}. Up to 100 candidates per evidence stream and eight text terms; incomplete semantic coverage, not a duplicate decision.";
-        return new(hits, new(availability, false, bounded || merged.Count > limit, query.Length > 16384, rejected, coverage));
+            + $"Archive vector scan/storage cap: {CloudVectorIndex.MaximumArchiveVectors}. "
+            + (filter ? "All lexical matches, up to 100 semantic candidates and eight text terms; " : "Up to 100 candidates per evidence stream and eight text terms; ")
+            + "incomplete semantic coverage, not a duplicate decision.";
+        return new(hits, new(availability, false, bounded || !filter && merged.Count > limit, query.Length > 16384, rejected, coverage));
     }
     private static double Cosine(float[] a, float[] b)
     {

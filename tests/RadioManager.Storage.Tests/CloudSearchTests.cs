@@ -35,6 +35,16 @@ public static class CloudSearchTests
         var date = await textOnly.SearchAsync("2024-02-29");
         check(date.Hits.Any(h => h.Material.TopicId == target && h.Material.EpisodeId == historical && h.Material.EpisodeIsCurrent == false)
             && date.Hits.Any(h => h.Material.TopicId is null && h.Material.EpisodeId == historical), "cloud search: episode dates return topic and historical episode from the same committed snapshot");
+        var emptyEpisodeFilter = await textOnly.FilterAsync("Future ledger");
+        check(emptyEpisodeFilter.EpisodeIds.Contains(current)
+            && emptyEpisodeFilter.EpisodeCounts.GetValueOrDefault(current) == new SearchLocationCount(0, 0),
+            "workspace filter: standalone matching empty episode remains identifiable");
+        var sourceFilter = await textOnly.FilterAsync("WireZebra");
+        check(sourceFilter.TopicIds.Contains(target)
+            && sourceFilter.EpisodeCounts[historical].Matched == 1
+            && sourceFilter.EpisodeCounts[historical].Total >= 1
+            && !sourceFilter.Diagnostics.SemanticCoverageComplete,
+            "workspace filter: matching IDs and location totals share the same snapshot with textual fallback");
         var theme = await textOnly.SearchAsync("Tidal observatory");
         check(theme.Hits.Any(h => h.Material.TopicId == target && h.Material.MatchedFields.Contains("episode theme")), "cloud search: episode theme participates in topic text retrieval");
         var before = (await (await workspace.ReadAsync()).GetAsync<CloudTopicRecord>(CloudRecords.TopicKey(target)))!;
@@ -45,6 +55,9 @@ public static class CloudSearchTests
             "cloud search: genuine semantic-only hit with no lexical overlap");
         check(semantic.Diagnostics.SemanticAvailability.StartsWith("Available", StringComparison.Ordinal) && !semantic.Diagnostics.SemanticCoverageComplete
             && semantic.Diagnostics.Coverage.Contains(CloudVectorIndex.MaximumArchiveVectors.ToString(), StringComparison.Ordinal), "cloud search: bounded archive and incomplete semantic coverage are disclosed");
+        var semanticFilter = await search.FilterAsync("Orbital lantern");
+        check(semanticFilter.TopicIds.Contains(target) && semanticFilter.EpisodeCounts[historical].Matched >= 1,
+            "workspace filter: semantic-only topic is included in its actual episode");
         var cold = await new CloudSearchService(workspace, embedding, options).SearchAsync("Orbital lantern");
         check(cold.Hits.Any(h => h.Material.TopicId == target && h.SemanticScore > 0), "cloud search: cold service retrieves durable vectors without a resident vector server");
         var semanticEpisode = await search.SearchAsync("Ocean horizon");
@@ -61,6 +74,9 @@ public static class CloudSearchTests
             tx.Set(CloudRecords.TopicKey(target), topic with { Title = "Glass orchard", OriginalContent = "Neutral replacement", Revision = topic.Revision + 1 });
             return true;
         });
+        check(!(await textOnly.FilterAsync("Copper meadow")).TopicIds.Contains(target)
+            && (await textOnly.FilterAsync("Glass orchard")).TopicIds.Contains(target),
+            "workspace filter: committed title changes update textual membership on the next search");
         var stale = await search.SearchAsync("Orbital lantern");
         check(stale.Hits.All(h => h.Material.TopicId != target), "cloud search: edited material immediately rejects stale semantic evidence before reindexing");
         await Drain(index);
@@ -100,9 +116,15 @@ public static class CloudSearchTests
         {
             await workspace.MutateAsync((tx, _) => { tx.Set(CloudRecords.LocationKey(target), new CloudLocationRecord(target, folder, null, null)); return Task.FromResult(true); });
             check((await radio.AnswerAsync(new("locate", target.ToString()))).EndsWith(" — " + label, StringComparison.Ordinal), "locate reports the current presenter folder: " + label);
+            var movedFilter = await textOnly.FilterAsync("Glass orchard");
+            check(movedFilter.TopicIds.Contains(target) && movedFilter.FolderCounts[folder].Matched >= 1
+                && movedFilter.EpisodeCounts.GetValueOrDefault(historical).Matched == 0,
+                "workspace filter: a moved topic is counted in its current folder, not its former episode");
         }
         await workspace.MutateAsync((tx, ct) => { tx.Delete(CloudRecords.TopicKey(target)); tx.Delete(CloudRecords.LocationKey(target)); return Task.FromResult(true); });
         check((await changedModel.SearchAsync("Submarine beacon")).Hits.All(h => h.Material.TopicId != target), "cloud search: deleted material immediately rejects orphan vectors");
+        check(!(await textOnly.FilterAsync("Glass orchard")).TopicIds.Contains(target),
+            "workspace filter: deleted material disappears from filtered membership");
         await Drain(rebuilt);
         check(handler.ValidRequests > 0 && !handler.ContractViolation, "cloud embedding: production HTTP JSON, explicit model, credentials and single-vector contract exercised");
         foreach (var kind in new[] { "wrong-model", "dimensions", "zero", "count", "non-finite" })
@@ -287,6 +309,11 @@ public static class CloudSearchTests
             && comparison.Hits.Select(h => h.Material.TopicId).Order().SequenceEqual(new Guid?[] { written.Id, otherField.Id, beyondRawPage }.Order())
             && manualCap.Hits.Count == 100 && manualCap.Hits.All(h => h.Material.TopicId != beyondRawPage),
             "cloud comparison: over 100 filename-only matches do not crowd out independent lexical fallback");
+        var completeFilter = await textOnly.FilterAsync(query);
+        check(completeFilter.TopicIds.Count > 100 && completeFilter.TopicIds.Contains(beyondRawPage)
+            && completeFilter.FolderCounts[SystemFolder.Inbox].Matched >= 1
+            && !completeFilter.Diagnostics.CandidatesBounded,
+            "workspace filter: all lexical matches survive the ranked search limit, including another folder");
         var retained = (await topics.GetAsync(unrelated.Id))!;
         await using var saved = await topics.OpenAttachmentAsync(unrelated.Id, retained.Attachments.Single().Id);
         using var copy = new MemoryStream(); await saved.CopyToAsync(copy);

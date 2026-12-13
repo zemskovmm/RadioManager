@@ -65,6 +65,7 @@ public interface IProcessingService
 public interface IHybridSearchService
 {
     Task<HybridSearchResults> SearchAsync(string query, int limit = 25, CancellationToken ct = default);
+    Task<WorkspaceSearchResults> FilterAsync(string query, CancellationToken ct = default);
     Task<HybridSearchResults> SimilarityCandidatesAsync(Guid subjectTopicId, int limit = 25, CancellationToken ct = default);
     Task<HybridSearchResults> SimilarityCandidatesAsync(Guid subjectTopicId, string query, int limit, CancellationToken ct = default);
 }

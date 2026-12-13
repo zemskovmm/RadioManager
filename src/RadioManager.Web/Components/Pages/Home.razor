@@ -22,8 +22,8 @@
                 <button aria-label="@folder.DisplayName()" aria-describedby="folder-count-@folder" class="nav-row @(selectedFolder == folder ? "active" : "")" disabled="@NavigationLocked" @onclick="() => OpenFolder(folder)">
                     <ConsoleIcon Name="@FolderIcon(folder)" Class="nav-icon" />
                     <span class="nav-copy"><span>@folder.DisplayName()</span><small>@FolderDescription(folder)</small></span>
-                    @if (folderCounts is not null)
-                    { <span class="folder-count" id="folder-count-@folder">@folderCounts.GetValueOrDefault(folder)<span class="sr-only"> stories</span></span> }
+                    @if (folderCounts is not null || IsSearchActive)
+                    { <span class="folder-count @(IsSearchActive ? "filtered-count" : "")" id="folder-count-@folder">@FolderCountText(folder)<span class="sr-only"> @(IsSearchActive ? "matching out of total stories" : "stories")</span></span> }
                 </button>
             }
         </div>
@@ -33,13 +33,13 @@
         <button type="button" class="nav-heading episodes-heading nav-disclosure" aria-label="Episodes" aria-controls="episode-history" aria-expanded="@(showHistory ? "true" : "false")" @onclick="() => showHistory = !showHistory">
             <ConsoleIcon Name="chevron" />Episodes
         </button>
-        <button aria-label="Current episode" class="nav-row episode @(currentSelected ? "active" : "")" disabled="@NavigationLocked" @onclick="OpenCurrent"><ConsoleIcon Name="play" Class="nav-icon" /><span class="nav-copy"><span>Current episode</span><small>Your programme in progress</small></span></button>
+        <button aria-label="Current episode" class="nav-row episode @(currentSelected ? "active" : "")" disabled="@NavigationLocked" @onclick="OpenCurrent"><ConsoleIcon Name="play" Class="nav-icon" /><span class="nav-copy"><span>Current episode</span><small>Your programme in progress</small>@if (EpisodeMatches(current.Episode?.Id)) { <small class="episode-search-match">Episode match</small> }</span>@if (IsSearchActive) { <span class="folder-count filtered-count">@EpisodeCountText(current.Episode?.Id)<span class="sr-only"> matching out of total stories</span></span> }</button>
         <div class="episode-history" id="episode-history" hidden="@(!showHistory)">
             @if (showHistory)
             {
                 @foreach (var episode in history)
                 {
-                    <button class="nav-row episode historical @(selectedEpisode?.Id == episode.Id && !currentSelected ? "active" : "")" disabled="@NavigationLocked" @onclick="() => OpenHistory(episode.Id)"><ConsoleIcon Name="history" Class="nav-icon" /><span class="nav-copy"><span>@EpisodeName(episode)</span><small title="@episode.Theme">@episode.Theme</small></span></button>
+                    <button class="nav-row episode historical @(selectedEpisode?.Id == episode.Id && !currentSelected ? "active" : "")" disabled="@NavigationLocked" @onclick="() => OpenHistory(episode.Id)"><ConsoleIcon Name="history" Class="nav-icon" /><span class="nav-copy"><span>@EpisodeName(episode)</span><small title="@episode.Theme">@episode.Theme</small>@if (EpisodeMatches(episode.Id)) { <small class="episode-search-match">Episode match</small> }</span>@if (IsSearchActive) { <span class="folder-count filtered-count">@EpisodeCountText(episode.Id)<span class="sr-only"> matching out of total stories</span></span> }</button>
                 }
             }
         </div>
@@ -62,8 +62,11 @@
         <header class="topbar">
             <form class="search-form" @onsubmit="RunSearch" @onsubmit:preventDefault>
                 <label class="sr-only" for="search-query">Search</label>
-                <div class="search-field"><ConsoleIcon Name="search" /><input id="search-query" @bind="searchQuery" @bind:event="oninput" placeholder="Search topics, episodes, sources…" /></div>
-                <button type="submit">Search</button>
+                <div class="search-field @(IsSearchActive ? "filter-active" : "")"><ConsoleIcon Name="search" /><input id="search-query" @bind="searchQuery" @bind:event="oninput" disabled="@NavigationLocked" placeholder="Search topics, episodes, sources…" />
+                    @if (IsSearchActive || searchQuery.Length != 0 || searchError.Length != 0)
+                    { <button type="button" class="clear-search" aria-label="Clear search" title="Clear search" disabled="@NavigationLocked" @onclick="ClearSearch">×</button> }
+                </div>
+                <button type="submit" disabled="@NavigationLocked">@(searchLoading ? "Searching…" : "Search")</button>
             </form>
             <div class="topbar-controls">
                 <button class="refresh-button" disabled="@NavigationLocked" @onclick="Refresh"><ConsoleIcon Name="refresh" />Refresh</button>
@@ -74,17 +77,6 @@
                 </Authorized></AuthorizeView></div>
             </div>
         </header>
-        @if (searchVisible)
-        {
-            <section class="search-results" aria-label="Search results" aria-busy="@(searchLoading ? "true" : "false")">
-                <div><strong>Search: @submittedQuery</strong> <small>@SearchStatus</small> <button @onclick="CloseSearch">Close</button></div>
-                @if (searchLoading) { <p>Searching…</p> }
-                else if (searchError != "") { <p role="alert">@searchError</p> }
-                else if (searchHits.Count == 0) { <p>No matches found.</p> }
-                else { @foreach (var item in PageHits) { var hit = item.Material; <button class="search-result" disabled="@NavigationLocked" @onclick="() => OpenResult(hit)"><strong>@ResultName(hit)</strong><span>@ResultLocation(hit)</span>@if (hit.MatchedFields.Count > 0) { <small>Matched: @string.Join(", ", hit.MatchedFields)</small> } else { <small>Semantic match</small> }</button> } }
-                <div><button disabled="@(searchLoading || searchOffset == 0)" @onclick="PreviousResults">Previous</button><span> Results @(searchHits.Count == 0 ? 0 : searchOffset + 1)–@(searchOffset + PageHits.Count)</span><button disabled="@(searchLoading || searchOffset + SearchPageSize >= searchHits.Count)" @onclick="NextResults">Next</button></div>
-            </section>
-        }
         <div class="workspace-notices">
             @if (!string.IsNullOrEmpty(message))
             {
@@ -98,25 +90,34 @@
         <div class="columns @(contextOpen ? "" : "context-hidden")">
             <section class="feed" aria-label="Topic feed" aria-busy="@(loading ? "true" : "false")">
                 <header class="location-header">
-                    <div class="location-heading"><span class="location-icon"><ConsoleIcon Name="@(selectedFolder is SystemFolder locationFolder ? FolderIcon(locationFolder) : "play")" /></span><div><h1>@LocationHeading</h1><small>@feed.Count topic@(feed.Count == 1 ? "" : "s")</small></div></div>
+                    <div class="location-heading"><span class="location-icon"><ConsoleIcon Name="@(selectedFolder is SystemFolder locationFolder ? FolderIcon(locationFolder) : "play")" /></span><div><h1>@LocationHeading</h1><small>@FeedCountText</small></div></div>
+                    @if (IsSearchActive || searchLoading || searchError.Length != 0)
+                    {
+                        <div class="feed-filter-status" role="status" aria-live="polite">
+                            @if (IsSearchActive) { <strong>Filter: @submittedQuery</strong> <small>@SearchStatus</small> }
+                            @if (searchLoading) { <small>Updating search…</small> }
+                            @if (searchError.Length != 0) { <small class="search-error" role="alert">@searchError</small> }
+                        </div>
+                    }
                     @if (selectedFolder is null)
                     {
                         <div class="episode-meta">
                             @if (currentSelected && selectedEpisode is null) { <div class="virtual-episode"><small>Virtual empty episode</small><button disabled="@NavigationLocked" @onclick="CreateEpisode">Create empty episode</button></div> }
-                            <div class="episode-field"><label for="episode-date">Date</label><input id="episode-date" type="date" @bind="episodeDate" disabled="@(saving || loading || Dirty)" /></div>
-                            <div class="episode-field"><label for="episode-theme">Theme</label><input id="episode-theme" value="@episodeTheme" @oninput="ThemeChanged" disabled="@(saving || loading || Dirty)" placeholder="Optional episode theme" /></div>
-                            <div class="episode-save"><label><input type="checkbox" @bind="episodeAired" disabled="@(saving || loading || Dirty)" /> Episode aired</label><button disabled="@(saving || loading || Dirty || !EpisodeDirty)" @onclick="SaveEpisode">Save episode</button></div>
+                            <div class="episode-field"><label for="episode-date">Date</label><input id="episode-date" type="date" @bind="episodeDate" disabled="@(saving || loading || searchLoading || Dirty)" /></div>
+                            <div class="episode-field"><label for="episode-theme">Theme</label><input id="episode-theme" value="@episodeTheme" @oninput="ThemeChanged" disabled="@(saving || loading || searchLoading || Dirty)" placeholder="Optional episode theme" /></div>
+                            <div class="episode-save"><label><input type="checkbox" @bind="episodeAired" disabled="@(saving || loading || searchLoading || Dirty)" /> Episode aired</label><button disabled="@(saving || loading || searchLoading || Dirty || !EpisodeDirty)" @onclick="SaveEpisode">Save episode</button></div>
                             @if (selectedEpisode?.Aired == true)
                             { <button class="generate-report" disabled="@NavigationLocked" @onclick="GenerateReport"><ConsoleIcon Name="file" />Generate news report</button> }
                         </div>
                     }
                 </header>
                 @if (loading) { <div class="empty feed-empty"><ConsoleIcon Name="processing" /><p>Loading…</p></div> }
-                else if (feed.Count == 0) { <div class="empty feed-empty"><ConsoleIcon Name="inbox" /><p>No topics here yet.</p><small>Select another location or add material from Inbox.</small></div> }
+                else if (VisibleFeed.Count == 0) { <div class="empty feed-empty"><ConsoleIcon Name="@(IsSearchActive ? "search" : "inbox")" /><p>@(IsSearchActive ? "No matching topics." : "No topics here yet.")</p>@if (IsSearchActive) { <small>Select another location or clear the search.</small> <button type="button" disabled="@NavigationLocked" @onclick="ClearSearch">Clear search</button> } else { <small>Select another location or add material from Inbox.</small> }</div> }
                 <div class="topic-list" data-order-view="@(CanOrder ? (long?)request : null)" @ontopicreorder="Reorder">
-                    @for (var index = 0; index < feed.Count; index++)
+                    @{ var visible = VisibleFeed; }
+                    @for (var index = 0; index < visible.Count; index++)
                     {
-                        var item = feed[index];
+                        var item = visible[index];
                         <StoryCard @key="item.Id" Id="item.Id" Title="@TitleOf(item)" Excerpt="@Excerpt(item)" Position="@(index + 1)"
                                    NewsDateUtc="item.NewsDateUtc" Sender="@item.SenderLabel" Marker="item.Marker" NeedsDemo="item.NeedsDemo"
                                    HasAttachments="@(item.Attachments.Count != 0)" Selected="@(selected?.Id == item.Id)" Disabled="NavigationLocked"
@@ -305,43 +306,73 @@
         return false;
     }
 
-    private const int SearchPageSize = 25;
     private string searchQuery = "", submittedQuery = "", searchError = "";
-    private bool searchVisible, searchLoading;
-    private int searchOffset;
-    private long searchRequest;
-    private IReadOnlyList<HybridSearchHit> searchHits = [];
-    private HybridSearchDiagnostics? searchDiagnostics;
-    private IReadOnlyList<HybridSearchHit> PageHits => searchHits.Skip(searchOffset).Take(SearchPageSize).ToArray();
-    private string SearchStatus => (searchDiagnostics?.SemanticAvailability switch { "AvailableCoverageUnproven" => "Text and semantic matches.", "AvailableWithRejectedEvidence" => "Text and semantic matches; stale evidence was excluded.", _ => "Text matches; semantic search unavailable." }) + " Semantic coverage is incomplete." + (searchDiagnostics?.CandidatesBounded == true ? " Results are limited to 100 and may omit matches." : " Results may omit matches.");
-    private Task RunSearch() { submittedQuery = searchQuery; searchOffset = 0; return FetchSearch(); }
-    private void PreviousResults() { searchOffset = Math.Max(0, searchOffset - SearchPageSize); }
-    private void NextResults() { if (searchOffset + SearchPageSize < searchHits.Count) searchOffset += SearchPageSize; }
-    private void CloseSearch() { ++searchRequest; searchVisible = false; searchLoading = false; }
-    private async Task FetchSearch()
-    {
-        var token = ++searchRequest; searchVisible = true; searchLoading = true; searchError = ""; searchHits = []; searchDiagnostics = null;
-        try { var result = await Search.SearchAsync(submittedQuery, 100); if (token == searchRequest) { searchHits = result.Hits; searchDiagnostics = result.Diagnostics; } }
-        catch { if (token == searchRequest) searchError = "Search is unavailable. Please try again."; }
-        finally { if (token == searchRequest) searchLoading = false; }
-    }
-    private static string ResultName(TextSearchHit h) => h.TopicId is not null ? "Topic: " + (string.IsNullOrWhiteSpace(h.Title) ? "Untitled" : h.Title) : "Episode: " + (h.EpisodeTheme ?? "Unthemed");
-    private static string ResultLocation(TextSearchHit h) => h.Location?.Folder is SystemFolder f ? f.DisplayName() : (h.EpisodeIsCurrent == true ? "Current episode" : "Episode") + (h.EpisodeDate is DateOnly d ? " · " + d.ToString("dd MMM yyyy") : " · Undated") + (string.IsNullOrWhiteSpace(h.EpisodeTheme) ? "" : " · " + h.EpisodeTheme);
-    private async Task OpenResult(TextSearchHit hit)
+    private bool searchLoading;
+    private WorkspaceSearchResults? searchFilter;
+    private bool IsSearchActive => searchFilter is not null;
+    private IReadOnlyList<Topic> VisibleFeed => searchFilter is { } filter
+        ? feed.Where(t => filter.TopicIds.Contains(t.Id)).ToArray() : feed;
+    private string FeedCountText => IsSearchActive ? $"{VisibleFeed.Count} / {feed.Count} topics"
+        : $"{feed.Count} topic{(feed.Count == 1 ? "" : "s")}";
+    private static string FormatCount(SearchLocationCount count) => $"{count.Matched} / {count.Total}";
+    private string FolderCountText(SystemFolder folder) => searchFilter is { } filter
+        ? FormatCount(filter.FolderCounts.GetValueOrDefault(folder))
+        : (folderCounts?.GetValueOrDefault(folder) ?? 0).ToString();
+    private string EpisodeCountText(Guid? id) => FormatCount(id is Guid episode && searchFilter is { } filter
+        ? filter.EpisodeCounts.GetValueOrDefault(episode) : default);
+    private bool EpisodeMatches(Guid? id) => id is Guid episode && searchFilter?.EpisodeIds.Contains(episode) == true;
+    private string SearchStatus => (searchFilter?.Diagnostics.SemanticAvailability.StartsWith("Available", StringComparison.Ordinal) == true
+        ? "Text and semantic matches." : "Text matches only; semantic search unavailable.")
+        + " Semantic coverage is incomplete."
+        + (searchFilter?.Diagnostics.CandidatesBounded == true ? " Semantic candidates are bounded." : "")
+        + (searchFilter?.Diagnostics.QueryTruncated == true ? " Query was truncated." : "")
+        + " Text search uses up to eight terms.";
+    private async Task RunSearch()
     {
         if (NavigationLocked) return;
-        if (hit.TopicId is Guid id) { await OpenTopic(id); return; }
+        if (string.IsNullOrWhiteSpace(searchQuery)) { ClearSearch(); return; }
+        ++request;
+        await ApplySearchAsync(searchQuery.Trim());
+    }
+    private void ClearSearch()
+    {
+        if (NavigationLocked) return;
+        ++request;
+        ClearSearchCore();
+    }
+    private void ClearSearchCore()
+    {
+        searchQuery = submittedQuery = searchError = "";
+        searchFilter = null;
+    }
+    private Task RefreshSearchAsync() => IsSearchActive ? ApplySearchAsync(submittedQuery) : Task.CompletedTask;
+    private async Task ApplySearchAsync(string query)
+    {
+        searchLoading = true; searchError = "";
         try
         {
-            if (hit.EpisodeId is Guid episode)
+            var result = await Search.FilterAsync(query);
+            if (Dirty || EpisodeDirty)
             {
-                var slot = await Episodes.GetCurrentAsync();
-                await Load(null, episode, slot.Episode?.Id == episode);
-                if (message == "" && selectedEpisode?.Id != episode) await Load(null, episode, false);
+                searchError = "Save or discard changes before applying search.";
+                return;
+            }
+            searchFilter = result; submittedQuery = query;
+            if (selected is { } open && !result.TopicIds.Contains(open.Id))
+            {
+                selected = null; submittedText = null; diagnostics = null; steps = []; duplicateTargets = [];
+                filingFolder = null; destination = ""; CopyFields(); preview = false; reportText = null;
             }
         }
-        catch { message = "This result is no longer available. Search again."; }
+        catch
+        {
+            searchError = IsSearchActive
+                ? "Search unavailable. Previous filter results are retained; refresh to retry."
+                : "Search unavailable. All topics remain visible; try again.";
+        }
+        finally { searchLoading = false; }
     }
+    private static string ResultLocation(TextSearchHit h) => h.Location?.Folder is SystemFolder f ? f.DisplayName() : (h.EpisodeIsCurrent == true ? "Current episode" : "Episode") + (h.EpisodeDate is DateOnly d ? " · " + d.ToString("dd MMM yyyy") : " · Undated") + (string.IsNullOrWhiteSpace(h.EpisodeTheme) ? "" : " · " + h.EpisodeTheme);
     private async Task OpenTopic(Guid id)
     {
         if (NavigationLocked) return;
@@ -352,6 +383,8 @@
             var topic = await Topics.GetAsync(id);
             if (lookup != request) return;
             if (topic is null) { message = "This topic no longer exists. Search again."; return; }
+            // Explicit lead links must still open the identified story even if it is filtered out.
+            if (searchFilter is { } filter && !filter.TopicIds.Contains(id)) ClearSearchCore();
             if (topic.Location.Folder is SystemFolder folder) await Load(folder, null, false);
             else
             {
@@ -443,16 +476,16 @@
         diagnostics is { Stage: ProcessingStage.NeedsTitle, AttemptId: null, LeaseUntilUtc: null, RetryAtUtc: null };
     private bool AwaitingPictureText => selected?.Location.Folder == SystemFolder.RawInput &&
         diagnostics is { Stage: ProcessingStage.AwaitingText, AttemptId: null, LeaseUntilUtc: null, RetryAtUtc: null };
-    private bool CanEditHeldTitle => HeldForTitle && interactiveReady && !loading && !saving && !EpisodeDirty && !TopicFieldsDirty && !titleResolutionNeedsRefresh;
+    private bool CanEditHeldTitle => HeldForTitle && interactiveReady && !loading && !saving && !searchLoading && !EpisodeDirty && !TopicFieldsDirty && !titleResolutionNeedsRefresh;
     private bool InvalidHeldTitle => heldTitle.Length > MaxTitleLength || heldTitle.Any(c => char.IsControl(c) || c is '\u2028' or '\u2029');
     private bool CanResolveHeldTitle => CanEditHeldTitle && !string.IsNullOrWhiteSpace(heldTitle) && !InvalidHeldTitle;
     private void ChangeHeldTitle(string? value) { if (CanEditHeldTitle) heldTitle = value ?? ""; }
     private bool ActionsLocked => NavigationLocked || selected is null;
     private bool MissingRequiredTitle => selected is not null && string.IsNullOrWhiteSpace(title) &&
         (selected.Location.Folder == SystemFolder.Inbox || currentSelected && selected.Location.EpisodeId is not null);
-    private bool NavigationLocked => !interactiveReady || Dirty || EpisodeDirty || loading || saving;
-    private bool CanOrder => selectedFolder == SystemFolder.Inbox || selectedEpisode is not null;
-    private bool ReadOnly => !interactiveReady || saving || loading || EpisodeDirty || selected?.Location.Folder == SystemFolder.AiProcessing;
+    private bool NavigationLocked => !interactiveReady || Dirty || EpisodeDirty || loading || saving || searchLoading;
+    private bool CanOrder => !IsSearchActive && !searchLoading && (selectedFolder == SystemFolder.Inbox || selectedEpisode is not null);
+    private bool ReadOnly => !interactiveReady || saving || loading || searchLoading || EpisodeDirty || selected?.Location.Folder == SystemFolder.AiProcessing;
     private string LocationHeading => selectedFolder is SystemFolder f ? f.DisplayName() : currentSelected ? "Current episode" : selectedEpisode is null ? "Episode" : EpisodeName(selectedEpisode);
     private IReadOnlyList<string> SourceLinks => selected is null ? [] : WebSourceService.ExtractLinks(selected.OriginalContent + "\n" + selected.FinalContent).Where(SafeMarkdown.IsExternal).ToArray();
 
@@ -479,10 +512,16 @@
     private Task OpenFolder(SystemFolder f) => Load(f, null, false);
     private Task OpenCurrent() => Load(null, null, true);
     private Task OpenHistory(Guid id) => Load(null, id, false);
-    private Task Refresh() => Load(selectedFolder, selectedEpisode?.Id, currentSelected);
-    private async Task Load(SystemFolder? folder, Guid? episode, bool isCurrent)
+    private async Task Refresh()
     {
-        if (Dirty || EpisodeDirty || saving) return;
+        if (NavigationLocked) return;
+        var selectedId = selected?.Id;
+        await Load(selectedFolder, selectedEpisode?.Id, currentSelected, refreshFilter: true);
+        if (message == "" && selectedId is Guid id && VisibleFeed.Any(t => t.Id == id)) await Select(id);
+    }
+    private async Task Load(SystemFolder? folder, Guid? episode, bool isCurrent, bool refreshFilter = false)
+    {
+        if (Dirty || EpisodeDirty || saving || searchLoading) return;
         var token = ++request; loading = true; message = "";
         try
         {
@@ -497,13 +536,14 @@
             current = slot; history = all.Where(e => !e.IsCurrent).ToArray(); feed = items; folderCounts = folders.Counts;
             justAiredId = null; reportText = null;
             selectedFolder = folder; selectedEpisode = metadata; currentSelected = isCurrent; selected = null; submittedText = null; diagnostics = null; steps = []; duplicateTargets = []; filingFolder = null; CopyEpisode();
+            if (refreshFilter) await RefreshSearchAsync();
         }
         catch { if (token == request) message = "Could not load this location. Your existing view is preserved. Try Refresh."; }
         finally { if (token == request) loading = false; }
     }
     private async Task Select(Guid id)
     {
-        if (NavigationLocked) return;
+        if (NavigationLocked || !VisibleFeed.Any(t => t.Id == id)) return;
         var token = ++request; loading = true; message = "";
         try
         {
@@ -539,14 +579,14 @@
     {
         if (NavigationLocked || !currentSelected || selectedEpisode is not null) return;
         saving = true;
-        try { if (!await CanWrite()) return; var created = await Episodes.CreateCurrentAsync(current.Generation); if (!created.Created) throw new EpisodeConflictException(); saving = false; await Load(null, null, true); message = "Empty episode created."; }
+        try { if (!await CanWrite()) return; var created = await Episodes.CreateCurrentAsync(current.Generation); if (!created.Created) throw new EpisodeConflictException(); saving = false; await Load(null, null, true, refreshFilter: true); message = "Empty episode created."; }
         catch (EpisodeConflictException) { message = "The current episode changed elsewhere. Refresh before trying again."; }
         catch { message = "Creation could not be confirmed. Refresh to check the result."; }
         finally { saving = false; }
     }
     private async Task SaveEpisode()
     {
-        if (saving || loading || Dirty || !EpisodeDirty || selectedFolder is not null) return;
+        if (saving || loading || searchLoading || Dirty || !EpisodeDirty || selectedFolder is not null) return;
         var observed = selectedEpisode; var slot = current; var selectedId = selected?.Id;
         var date = episodeDate; var theme = episodeThemeTouched ? episodeTheme : observed?.Theme; var aired = episodeAired;
         saving = true; message = "";
@@ -561,8 +601,8 @@
             else result = await Episodes.SaveAsync(observed.Id, new(observed.Revision, date, theme, aired));
             var rollover = currentSelected && aired;
             CopyEpisode(); saving = false;
-            await Load(null, rollover ? null : result.Id, rollover || currentSelected);
-            if (message == "" && selectedId is Guid sid && feed.Any(t => t.Id == sid)) await Select(sid);
+            await Load(null, rollover ? null : result.Id, rollover || currentSelected, refreshFilter: true);
+            if (message == "" && selectedId is Guid sid && VisibleFeed.Any(t => t.Id == sid)) await Select(sid);
             if (message == "") { justAiredId = rollover ? result.Id : null; message = rollover ? AiredNotice : "Episode saved."; }
         }
         catch (EpisodeConflictException) { message = "The episode changed elsewhere. Your episode draft is kept; copy it if needed, then discard and refresh."; }
@@ -667,7 +707,7 @@
     {
         if (NavigationLocked || selectedEpisode is null) return;
         var observed = selectedEpisode; var selectedId = selected?.Id; saving = true;
-        try { if (!await CanWrite()) return; await Composition.RemoveToInboxAsync(item.Id, item.Revision, observed.Revision); saving = false; await Load(null, observed.Id, currentSelected); if (selectedId is Guid sid && feed.Any(t => t.Id == sid)) await Select(sid); if (message == "") message = "Topic moved to Inbox."; }
+        try { if (!await CanWrite()) return; await Composition.RemoveToInboxAsync(item.Id, item.Revision, observed.Revision); saving = false; await Load(null, observed.Id, currentSelected, refreshFilter: true); if (selectedId is Guid sid && VisibleFeed.Any(t => t.Id == sid)) await Select(sid); if (message == "") message = "Topic moved to Inbox."; }
         catch (Exception ex) when (ex is EpisodeConflictException or EditorialConflictException or KeyNotFoundException) { message = "The topic or episode changed elsewhere. Refresh before trying again."; }
         catch (TitleRequiredException) { message = "Give this story a title before returning it to Inbox."; }
         catch { message = "Removal could not be confirmed. Refresh to check the result."; }
@@ -747,7 +787,7 @@
             saving = false;
             await Refresh();
             if (message != "" || Dirty || EpisodeDirty) { message = "Action completed, but refresh failed. Refresh to check the result."; return; }
-            if (feed.Any(t => t.Id == observed.Id)) await Select(observed.Id);
+            if (selected?.Id != observed.Id && VisibleFeed.Any(t => t.Id == observed.Id)) await Select(observed.Id);
             if (message == "") message = successMessage;
         }
         catch (ProcessingEntryProhibitedException) { message = "Prepared material requires regeneration to clear FinalContent before entering Processing."; }
@@ -767,7 +807,9 @@
         {
             if (!await CanWrite()) return;
             var result = await Topics.SaveAsync(observed.Id, draft);
-            selected = result; CopyFields(); feed = feed.Select(t => t.Id == result.Id ? result : t).ToArray(); message = "Saved. Manual edits do not start processing.";
+            selected = result; CopyFields(); feed = feed.Select(t => t.Id == result.Id ? result : t).ToArray();
+            await RefreshSearchAsync();
+            message = "Saved. Manual edits do not start processing.";
         }
         catch (EditorialConflictException) { message = "This topic changed elsewhere. Your unsaved text is kept here. Copy it if needed, then discard and refresh before saving again."; }
         catch (TitleRequiredException) { message = "A title is required here. Your changes have not been saved."; }

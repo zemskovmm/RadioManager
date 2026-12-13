@@ -230,7 +230,7 @@ async function assertAttachment(tile, present) {
     async function search(query) {
       await page.locator('#search-query').fill(query);
       await page.locator('.search-form').evaluate(form => form.requestSubmit());
-      await page.waitForFunction(query => document.querySelector('.search-results strong')?.textContent === 'Search: ' + query && document.querySelector('.search-results')?.getAttribute('aria-busy') === 'false', query);
+      await page.waitForFunction(query => document.querySelector('.feed-filter-status strong')?.textContent === 'Filter: ' + query && !document.querySelector('.search-form button[type=submit]')?.disabled, query);
     }
     async function actions() {
       const menu = page.locator('.topic-actions');
@@ -270,17 +270,53 @@ async function assertAttachment(tile, present) {
     await checkFolderCards('Duplicates');
     check(await original.getAttribute('href') === '/?topic=' + f.archive && await page.getByRole('region', {name: 'Duplicate of', exact: true}).getByRole('link').count() === 1 && await page.locator('.location-header h1').innerText() === 'Duplicates', 'rejection keeps only the chosen original on the Duplicate');
     passed.push('Review compares the recorded candidate in a separate tab and rejection retains the original link');
+    const locationBeforeSearch = await page.locator('.location-header h1').innerText();
     await search('semanticneedle');
-    const semantic = page.locator('.search-result').filter({hasText: 'Topic: Archive cloud item'});
-    check(await semantic.count() === 1 && await semantic.getByText('Semantic match', {exact: true}).count() === 1, 'semantic-only Topic from Storage-derived vectors, without a matching text term');
-    await semantic.click();
-    await page.waitForFunction(() => document.querySelector('#topic-title')?.value === 'Archive cloud item');
-    check((await page.locator('.topic-meta').innerText()).includes('01 Nov 2026'), 'semantic result opens its actual historical location');
+    check(await page.locator('.search-results, .search-result').count() === 0
+      && await page.locator('.location-header h1').innerText() === locationBeforeSearch,
+      'semantic search filters the existing location without a separate result list or automatic navigation');
+    check((await page.locator('.feed-filter-status').innerText()).includes('Text and semantic matches.'), 'semantic availability is disclosed');
+    if (!await historicalRows.first().isVisible()) await historyToggle.click();
+    const archivedRow = historicalRows.filter({hasText: 'Cloud archive theme'});
+    await archivedRow.waitFor();
+    check(/1\s*\/\s*1/.test(await archivedRow.locator('.filtered-count').innerText()), 'semantic-only topic contributes to the actual historical episode count');
+    await archivedRow.click();
+    await row(page, f.archive).locator('.topic-card').waitFor();
+    check((await ids()).join() === f.archive && await page.locator('.card-grip').count() === 0
+      && await page.locator('#search-query').inputValue() === 'semanticneedle',
+      'navigating to the matching episode keeps the global filter and hides reordering');
+    await select(f.archive, 'Archive cloud item');
+    check((await page.locator('.topic-meta').innerText()).includes('01 Nov 2026'), 'semantic match opens the normal editor in its real historical episode');
     await signal('embedding-outage');
-    await search('Cloud editable item');
-    check(await page.locator('.search-result').filter({hasText: 'Topic: Cloud editable item'}).count() === 1 && (await page.locator('.search-results').innerText()).includes('semantic search unavailable'), 'text retrieval remains available with deterministic embedding transport down');
-    await page.locator('.search-results').getByRole('button', {name: 'Close', exact: true}).click();
-    passed.push('Independent semantic-only archive result and textual search during embedding outage');
+    await search('editable');
+    check(await page.locator('.topic-card').count() === 0
+      && (await page.locator('.feed-filter-status').innerText()).includes('semantic search unavailable')
+      && await page.getByText('No matching topics.', {exact: true}).count() === 1,
+      'a text-only search during embedding outage leaves the current location selected with its filtered empty state');
+    const inboxCount = page.getByRole('button', {name: 'Inbox', exact: true}).locator('.filtered-count');
+    check(/1\s*\/\s*3/.test(await inboxCount.innerText()), 'Inbox displays matching and total counts while another location is selected');
+    await location('Inbox');
+    check((await ids()).join() === f.topic && await page.locator('.card-grip').count() === 0
+      && await page.locator('#search-query').inputValue() === 'editable',
+      'Inbox uses the normal card feed and the same active search');
+    await select(f.topic, 'Cloud editable item');
+    await page.getByRole('button', {name: 'Refresh', exact: true}).click();
+    await linkedCard.waitFor();
+    check(await page.locator('#search-query').inputValue() === 'editable'
+      && /1\s*\/\s*3/.test(await inboxCount.innerText()), 'refresh recomputes the active filter and retains the matching selection');
+    await page.locator('#topic-title').fill('Protected search draft');
+    await page.getByRole('button', {name: 'Discard changes', exact: true}).waitFor();
+    check(await page.locator('#search-query').isDisabled()
+      && await page.getByRole('button', {name: 'Clear search', exact: true}).isDisabled()
+      && await page.locator('#topic-title').inputValue() === 'Protected search draft',
+      'changing or clearing a filter cannot discard an unsaved draft');
+    await page.getByRole('button', {name: 'Discard changes', exact: true}).click();
+    await page.getByRole('button', {name: 'Clear search', exact: true}).click();
+    await page.waitForFunction(() => document.querySelectorAll('.topic-card').length === 3 && !document.querySelector('.filtered-count'));
+    check(await page.locator('#search-query').inputValue() === '' && await page.locator('.card-grip').count() === 3
+      && await count('Inbox') === 3 && await linkedCard.count() === 1,
+      'clearing search restores complete feed, ordinary counters, reordering and matching selection');
+    passed.push('Global search filters normal feeds, retains locations and order, exposes counts, handles embedding outage and protects drafts');
 
     await location('Inbox'); await select(f.topic, 'Cloud editable item');
     await checkFolderCards('Inbox');
