@@ -1,0 +1,196 @@
+name: Release RadioManager
+
+on:
+  workflow_call:
+
+permissions: {}
+
+concurrency:
+  group: radiomanager-production-release
+  queue: max
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: >-
+      github.repository == 'zemskovmm/RadioManager' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'push' && github.event.created && startsWith(github.ref, 'refs/tags/v')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: &configuration
+      name: production
+      deployment: false
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      sha: ${{ steps.plan.outputs.sha }}
+      control: ${{ steps.plan.outputs.control }}
+      rollback: ${{ steps.plan.outputs.rollback }}
+      published: ${{ steps.plan.outputs.published }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 tools/test_release.py
+      - name: Validate source and resolve or create the immutable tag
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INFRA_BASE: ${{ vars.INFRA_BASE }}
+        run: python3 tools/release.py prepare
+
+  images:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: *configuration
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      web: ${{ steps.pair.outputs.web }}
+      cloud: ${{ steps.pair.outputs.cloud }}
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      SOURCE_SHA: ${{ needs.prepare.outputs.sha }}
+      PUBLISHED: ${{ needs.prepare.outputs.published }}
+      WEB_PACKAGE: ${{ vars.WEB_PACKAGE }}
+      CLOUD_PACKAGE: ${{ vars.CLOUD_PACKAGE }}
+      DOCKER_BUILD_RECORD_UPLOAD: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.prepare.outputs.control }}
+          persist-credentials: false
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Resolve existing private images
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/release_images.py plan
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: env.PUBLISHED != 'true'
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          path: source
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: env.PUBLISHED != 'true'
+      - name: Build locked Linux qualification image
+        if: env.PUBLISHED != 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: source
+          target: qualification
+          platforms: linux/amd64
+          load: true
+          tags: radiomanager-qualification:linux-amd64
+          cache-from: type=gha,scope=qualification
+          cache-to: type=gha,scope=qualification,mode=max
+      - name: Run isolated Storage and Web qualification
+        if: env.PUBLISHED != 'true'
+        run: python3 source/tools/test-cloud-container.py --skip-build
+      - name: Build Web
+        if: steps.find.outputs.web == 'build'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        with:
+          context: source
+          target: web
+          platforms: linux/amd64
+          load: true
+          provenance: false
+          tags: radiomanager-web:candidate
+          labels: &labels |
+            org.opencontainers.image.source=https://github.com/zemskovmm/RadioManager
+            org.opencontainers.image.version=${{ env.TAG }}
+            org.opencontainers.image.revision=${{ env.SOURCE_SHA }}
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,scope=web,mode=max
+      - name: Build Cloud
+        if: steps.find.outputs.cloud == 'build'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        with:
+          context: source
+          target: cloud
+          platforms: linux/amd64
+          load: true
+          provenance: false
+          tags: radiomanager-cloud:candidate
+          labels: *labels
+          cache-from: type=gha,scope=cloud
+          cache-to: type=gha,scope=cloud,mode=max
+      - name: Publish missing manifests and verify both tags and digests
+        id: pair
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/release_images.py publish
+
+  deploy:
+    needs: [prepare, images]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment:
+      name: production
+      url: ${{ vars.PUBLIC_URL }}
+    permissions:
+      contents: read
+      id-token: write
+    env: &release
+      TAG: ${{ needs.prepare.outputs.tag }}
+      SOURCE_SHA: ${{ needs.prepare.outputs.sha }}
+      ROLLBACK: ${{ needs.prepare.outputs.rollback }}
+      PUBLISHED: ${{ needs.prepare.outputs.published }}
+      WEB_IMAGE: ${{ needs.images.outputs.web }}
+      CLOUD_IMAGE: ${{ needs.images.outputs.cloud }}
+      PUBLIC_URL: ${{ vars.PUBLIC_URL }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.prepare.outputs.control }}
+          persist-credentials: false
+      - name: Check release provenance and reject stale versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/release.py verify
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Snapshot, update only images, verify revision, jobs and HTTPS
+        env:
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+          WEB_APP: ${{ vars.WEB_APP }}
+          WORK_JOB: ${{ vars.WORK_JOB }}
+          RECONCILE_JOB: ${{ vars.RECONCILE_JOB }}
+          BACKUP_JOB: ${{ vars.BACKUP_JOB }}
+          WEB_PACKAGE: ${{ vars.WEB_PACKAGE }}
+          CLOUD_PACKAGE: ${{ vars.CLOUD_PACKAGE }}
+        run: python3 tools/release_azure.py deploy
+
+  release:
+    needs: [prepare, images, deploy]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: *configuration
+    permissions:
+      contents: write
+    env: *release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.prepare.outputs.control }}
+          persist-credentials: false
+      - name: Record verified deployment with generated notes (once)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/release.py finish

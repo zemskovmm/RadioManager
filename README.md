@@ -6,6 +6,20 @@ The application uses **Azure Storage only**, including local operation: immutabl
 
 The repository contains implementation, qualification tools, [editable diagrams](#diagrams-and-provenance) and preserved original reference material. Nothing in this guide establishes deployment, live provider availability or a completed user journey.
 
+## Publish a version
+
+In the [original repository](https://github.com/zemskovmm/RadioManager), trusted writers can publish in either of two ways:
+
+- **Browser:** open [Actions → Publish Next Version](https://github.com/zemskovmm/RadioManager/actions/workflows/publish.yml) → **Run workflow**, leave `main` selected, choose `patch` (default), `minor` or `major`, then **Run workflow**. The first version is `v0.1.0`. Subsequent versions increment the highest stable tag, not the most recent commit or Release.
+- **Git:** on the exact commit already in `main` history that you want to ship, use a new, higher stable version. For example:
+
+  ```sh
+  git tag v1.2.3
+  git push origin v1.2.3
+  ```
+
+Pushing or merging to `main` alone does not deploy. A tag reserves a version; the [GitHub Release](https://github.com/zemskovmm/RadioManager/releases) records a verified deployment. If a tagged run fails, open [Deploy Existing Version](https://github.com/zemskovmm/RadioManager/actions/workflows/deploy-existing.yml) on `main`, enter **that same tag**, leave rollback off, and run it. Do not move the tag or bump again to retry. See [owner setup and recovery](infra/README.md#production-releases) before restoring an older version.
+
 ## Local Aspire AppHost
 
 The [Aspire AppHost](src/RadioManager.AppHost/Program.cs) launches only the Web console and Telegram webhook, over direct TLS. It needs an initialized Azure Storage workspace, a non-interactive Azure identity with access to that workspace and its key ring, Google and Telegram admission settings, and a matching certificate and public HTTPS origin. It does not provision resources, register a webhook or run queue consumers. See the AppHost source for the required `RM_HOST_` inputs. Use the bounded Cloud jobs to process accepted work.

@@ -1,0 +1,24 @@
+name: Deploy Existing Version
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing stable tag (vMAJOR.MINOR.PATCH)
+        required: true
+        type: string
+      rollback:
+        description: Explicitly restore a previously successful release, even if older
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  release:
+    if: github.repository == 'zemskovmm/RadioManager' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+    uses: zemskovmm/RadioManager/.github/workflows/deploy-release.yml@main
