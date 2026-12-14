@@ -11,6 +11,39 @@ Use the existing `rg-radiomanager-dev-weu` resource group and `westeurope`, afte
 confirming the subscription. Deploy **Incremental**, never Complete mode: the
 resource group already contains resources outside these templates.
 
+## Production releases
+
+Use the [contributor instructions](../README.md#publish-a-version) for normal releases. The two entry points call `deploy-release.yml` from protected `main`, not a release branch. The tag must point into `main` history **and contain the entry workflow**; GitHub cannot trigger a tag workflow on historical commits that predate it. A dispatch fixes its event SHA, creates an annotated ref with the workflow token and continues directly. All entry points share one non-cancelling queue (GitHub's `max` queue accepts up to 100 waiting runs). A newer stable tag blocks an older ordinary rollout; a higher version must not regress behind the last successful source commit.
+
+### One-time owner setup
+
+1. In `zemskovmm/RadioManager`, enable Actions, keep default token permissions read-only, and give **only trusted publishers** Collaborator Write or above. Contributors from forks are not collaborators. Protect `main` from force pushes and deletion; require PRs, stale approval dismissal, resolved conversations and one code-owner approval for protected paths including `.github/`, `tools/`, `infra/` and the Docker build contract. The sole administrator can bypass review **via PR only**, not push directly. Revisit this exception when another reviewer is available. Protect `refs/tags/v*` against update and deletion with **no bypass**. Creation uses repository Write permissions, including the release job's `contents: write`: GitHub rejects the built-in Actions app as an integration bypass on this personal repository. Do not enable a creation block that locks out that token or disable tag immutability. Trust Write as release authority, including package publishing.
+2. Keep `zemskovmm/radiomanager-web` and `zemskovmm/radiomanager-cloud` private and linked to this repository. In each package's **Manage Actions access**, grant this repository Write if access is not inherited. Keep the existing ACA pull secret in Azure. Do not use a PAT to publish, make the packages public or copy runtime credentials to Actions.
+3. Create Environment `production`, selected deployment branches/tags only: branch `main`, tag `v*`. No required reviewer for ordinary dispatch. Configure the repository OIDC subject with `include_claim_keys` in order: `repo`, `context`, `job_workflow_ref` (`use_default: false`). Inspect `GET /repos/zemskovmm/RadioManager/actions/oidc/customization/sub`; preserve immutable owner/repository IDs. This is repository-wide: check other federation consumers before changing it.
+4. In the verified **Visual Studio Professional** subscription, `rg-radiomanager-dev-weu`, West Europe, use a separate user-assigned managed identity `radiomanager-release-id` (not attached to the workloads). Add a federated credential with issuer `https://token.actions.githubusercontent.com`, audience `api://AzureADTokenExchange`, and subject `<sub_claim_prefix>:environment:production:job_workflow_ref:zemskovmm/RadioManager/.github/workflows/deploy-release.yml@refs/heads/main`, substituting the exact prefix from GitHub. Do not add a client secret or trust unreviewed workflows. Only the deployment job requests an ID token.
+5. Custom role **RadioManager Image Publisher**: assignable scope is the resource group, but **assign separately on each individual app/job only**. Actions: `Microsoft.App/containerApps/read`, `Microsoft.App/containerApps/write`, `Microsoft.App/containerApps/revisions/read`, `Microsoft.App/jobs/read`, `Microsoft.App/jobs/write`. No data actions, list-secrets, delete, identity assignment, role management or subscription-wide grant. ARM writes are resource-level, not image-field-only; protect the workflow and release code accordingly.
+6. Store these nonsecret **environment variables** in `production`:
+
+   | Variable | Source or value |
+   | --- | --- |
+   | `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` | Deployment identity client ID, its tenant and the verified subscription |
+   | `AZURE_RESOURCE_GROUP` | `rg-radiomanager-dev-weu` |
+   | `WEB_APP`, `WORK_JOB`, `RECONCILE_JOB` | `radiomanager-web`, `radiomanager-work`, `radiomanager-reconcile` |
+   | `BACKUP_JOB` | `radiomanager-backup`; omit only if the job is absent/disabled |
+   | `WEB_PACKAGE`, `CLOUD_PACKAGE` | `zemskovmm/radiomanager-web`, `zemskovmm/radiomanager-cloud` |
+   | `PUBLIC_URL` | `https://radiomanager-web.bravegrass-416d3dd8.westeurope.azurecontainerapps.io` (no trailing slash) |
+   | `INFRA_BASE` | Full reviewed main-history commit whose `infra/` contract matches production |
+
+Changes to `infra/` other than this guide block normal publication until reviewed and, if necessary, applied by an administrator. Review changes in runtime requirements even when templates have not changed. Update `INFRA_BASE` only after confirming compatibility. Never run foundation, application templates or initialization as an ordinary release step.
+
+### Failure recovery and rollback
+
+- Inspect the failed step and **Before rollout** in the run summary. The latter records all previous image references and the ready Web revision before any update. ACA updates are not atomic; compare each current resource with that record. Jobs already running may finish on the previous image. Do not start a job or send real news to probe it.
+- After fixing the cause, run **Deploy Existing Version** on `main` with the original tag, rollback off. The release tooling is taken from main, but builds use the tagged SHA. The workflow verifies manifest labels, platform, entrypoint, version and `git-<full SHA>-<version>` aliases, completes missing unpublished images and skips successfully configured digests. Retain the `build-<config hex>` tags in both packages: they bind the uploaded manifests to the verified builds and are checked again on reuse. A failed test in the tagged application requires a reviewed fix and deliberate new version, not a moved tag.
+- To restore a **previously successful** compatible pair, use **Deploy Existing Version** with that tag and explicitly select **rollback**. It requires the GitHub Release and matching commit and digests, never rebuilds that pair or creates another Release. Review the latest run summary and live targets, not just the highest Release, to identify what is serving after rollback.
+- If no prior Release exists or a partial update prevents normal recovery, stop other publications. A subscription operator can restore the recorded ready Web digest and each job's original digest with `az containerapp update -g "$AZURE_RESOURCE_GROUP" -n "$WEB_APP" --container-name web --image "$OLD_WEB"` and `az containerapp job update -g "$AZURE_RESOURCE_GROUP" -n "$JOB" --container-name "$CONTAINER" --image "$OLD_JOB"` for the affected `work`, `reconcile` and `backup` containers. Use the original **pre-failure** summary, not a later partial retry. Check readiness, 100% traffic, each digest and both redirects again. Never restore user data or keys as part of an image rollback.
+- For read-only validation set the above variables and full expected `WEB_IMAGE` / `CLOUD_IMAGE` digest references in an authorized shell and run `python3 tools/release_azure.py check`. `/` redirects to the public reader; `/settings/team-access` must challenge at `/auth/sign-in`. This does not sign in, modify data or exercise live providers. A verified GitHub Release links to the original run with the actual SHA and both digest references.
+
 ## Before deployment
 
 - Publish **private** Linux images to existing GHCR packages. Supply the package

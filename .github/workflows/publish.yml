@@ -1,0 +1,27 @@
+name: Publish Next Version
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version increment
+        required: true
+        default: patch
+        type: choice
+        options: [patch, minor, major]
+
+permissions: {}
+
+jobs:
+  release:
+    if: >-
+      github.repository == 'zemskovmm/RadioManager' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'push' && github.event.created && startsWith(github.ref, 'refs/tags/v')))
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+    uses: zemskovmm/RadioManager/.github/workflows/deploy-release.yml@main
