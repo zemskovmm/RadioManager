@@ -16,9 +16,12 @@ permissions: {}
 
 jobs:
   release:
-    if: github.repository == 'zemskovmm/RadioManager' && github.ref == 'refs/heads/main'
+    if: >-
+      github.event.repository.fork == false && github.repository_id == vars.RELEASE_REPOSITORY_ID &&
+      github.ref == 'refs/heads/main'
     permissions:
       contents: write
+      pull-requests: read
       packages: write
       id-token: write
     uses: zemskovmm/RadioManager/.github/workflows/deploy-release.yml@main

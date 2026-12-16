@@ -1,0 +1,20 @@
+{
+  "initial_version": "v0.1.0",
+  "entrypoints": {
+    "web": ["dotnet", "RadioManager.Web.dll"],
+    "cloud": ["dotnet", "RadioManager.Cloud.dll"]
+  },
+  "job_triggers": {"work": "Event", "reconcile": "Schedule", "backup": "Schedule"},
+  "redirects": {"/": "/episodes", "/settings/team-access": "/auth/sign-in"},
+  "azure_api_version": "2025-07-01",
+  "readback_delays": [1, 2, 4, 8, 16],
+  "timeouts": {
+    "command": 120,
+    "readback": 10,
+    "inspect": 90,
+    "push": 600,
+    "https": 15,
+    "rollout": 420,
+    "poll_interval": 8
+  }
+}
