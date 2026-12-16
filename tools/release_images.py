@@ -4,12 +4,12 @@ import re
 import subprocess
 import sys
 
-from release import DIGEST, REPO, URL, env, output, run, version
+from release import DIGEST, POLICY, TIMEOUTS, env, output, repository, run, source_url, version
 
 
 def inspect(ref, field, optional=False):
     result = subprocess.run(['docker', 'buildx', 'imagetools', 'inspect', ref, '--format',
-                             '{{json .' + field + '}}'], capture_output=True, text=True, timeout=90)
+                             '{{json .' + field + '}}'], capture_output=True, text=True, timeout=TIMEOUTS['inspect'])
     if result.returncode:
         # Authentication, rate limit, DNS and other errors are NOT proof of absence.
         if optional and result.stderr.strip() == f'ERROR: {ref}: not found':
@@ -35,11 +35,11 @@ def resolve(package, tag, target, *, local_config=None):
     pinned = f'{package}@{digest}'
     image = inspect(pinned, 'Image')
     labels = image['config'].get('Labels') or {}
-    if (image['os'] != 'linux' or image['architecture'] != 'amd64'
-            or image['config'].get('Entrypoint') != ['dotnet', f'RadioManager.{target.capitalize()}.dll']
+    if (image['os'] + '/' + image['architecture'] != env['IMAGE_PLATFORM']
+            or image['config'].get('Entrypoint') != POLICY['entrypoints'][target]
             or labels.get('org.opencontainers.image.revision') != env['SOURCE_SHA']
             or labels.get('org.opencontainers.image.version') != env['TAG']
-            or labels.get('org.opencontainers.image.source') != URL):
+            or labels.get('org.opencontainers.image.source') != source_url()):
         raise ValueError(f'Unexpected image provenance: {ref}')
     manifest = json.loads(run('docker', 'buildx', 'imagetools', 'inspect', pinned, '--raw'))
     config = manifest['config']['digest']
@@ -57,13 +57,17 @@ def resolve(package, tag, target, *, local_config=None):
 def process(target, publish):
     path, tag, sha = env[target.upper() + '_PACKAGE'], env['TAG'], env['SOURCE_SHA']
     version(tag)
-    if path != f'zemskovmm/radiomanager-{target}' or not re.fullmatch('[0-9a-f]{40}', sha):
+    repo = repository()
+    owner = repo.split('/')[0].lower()
+    if (not re.fullmatch(re.escape(owner) + r'/[a-z0-9]+(?:[._-][a-z0-9]+)*', path)
+            or env['WEB_PACKAGE'] == env['CLOUD_PACKAGE'] or not re.fullmatch('[0-9a-f]{40}', sha)):
         raise ValueError('Unexpected package or source')
-    owner, name = path.split('/')
+    name = path.split('/')[1]
     data = json.loads(run('gh', 'api', f'users/{owner}/packages/container/{name}'))
-    if data['visibility'] != 'private' or data['repository']['full_name'] != REPO:
+    if (data['visibility'] != 'private' or data['repository']['full_name'] != repo
+            or str(data['id']) != env[target.upper() + '_PACKAGE_ID']):
         raise ValueError('Expected existing private package linked to the original repository')
-    package = 'ghcr.io/' + path
+    package = env['REGISTRY'] + '/' + path
     # One commit can legitimately have more than one release with different OCI version labels.
     alias = f'git-{sha}-{tag}'
     stable = resolve(package, tag, target)
@@ -78,14 +82,14 @@ def process(target, publish):
     digest = stable or source
     if not digest:
         # Quarantine the upload until its manifest matches this run's local image ID.
-        local = f'radiomanager-{target}:candidate'
+        local = path + ':candidate'
         config = run('docker', 'image', 'inspect', local, '--format', '{{.Id}}')
         staging = build_tag(config)
         digest = resolve(package, staging, target, local_config=config)
         if not digest:
             ref = f'{package}:{staging}'
             run('docker', 'tag', local, ref)
-            subprocess.run(['docker', 'push', ref], check=True, timeout=600)
+            subprocess.run(['docker', 'push', ref], check=True, timeout=TIMEOUTS['push'])
             digest = resolve(package, staging, target, local_config=config)
             if not digest:
                 raise RuntimeError(f'Cannot verify pushed {target} image')
