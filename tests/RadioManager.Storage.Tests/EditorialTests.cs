@@ -518,6 +518,19 @@ public static class EditorialTests
         var after = await second.GetFolderAsync(SystemFolder.Inbox);
         check(after.Select(t => t.Id).SequenceEqual(ranked.Skip(1).Concat(new[] { edited, arrival }.OrderByDescending(t => t.NewsDateUtc).ThenBy(t => t.Id).Select(t => t.Id))) &&
             after.Single(t => t.Id == edited.Id).Title == edited.Title, "return from an episode cannot restore an old Inbox rank or erase edited fields");
+
+        var draft = Guid.NewGuid();
+        var snapshot = await reopened.ReadAsync();
+        check(await Try(() => topics.CreateInboxStoryAsync(draft, "  ", "notes", "Presenter")) is TitleRequiredException
+            && (await reopened.ReadAsync()).Generation == snapshot.Generation, "a blank title cannot create a story");
+        await topics.CreateInboxStoryAsync(draft, "Breaking news", "", "Presenter");
+        check(await Try(() => topics.CreateInboxStoryAsync(draft, "Retry", "changed", "Presenter")) is EditorialConflictException,
+            "retrying a draft cannot replace the original or create a second story");
+        var manual = (await second.GetFolderAsync(SystemFolder.Inbox)).Single(t => t.Id == draft);
+        var committed = await reopened.ReadAsync();
+        check(manual is { Title: "Breaking news", Revision: 1, NewsDateUtc: not null, SourceUniqueId: null }
+            && committed.Generation == snapshot.Generation + 1 && committed.Keys("signal:").SequenceEqual(snapshot.Keys("signal:")),
+            "a title-only Inbox story commits once without scheduling preparation or notifications");
     }
 
     private static async Task<Exception?> Try(Func<Task> action)

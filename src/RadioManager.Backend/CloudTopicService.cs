@@ -49,6 +49,23 @@ public sealed class CloudTopicService(AzureWorkspace workspace) : ITopicService
         }, cancellationToken);
     }
 
+    public Task<Topic> CreateInboxStoryAsync(Guid id, string title, string body, string? presenter, CancellationToken cancellationToken = default)
+    {
+        if (id == Guid.Empty) throw new ArgumentException("A story identity is required.", nameof(id));
+        EditorialTitle.Validate(title, SystemFolder.Inbox, isCurrentEpisode: false);
+        ArgumentNullException.ThrowIfNull(body);
+        var source = string.IsNullOrWhiteSpace(presenter) || presenter.Contains('@') ? "Web console" : $"{presenter} · Web console";
+        return workspace.MutateAsync(async (tx, ct) =>
+        {
+            // The editor keeps this identity across retries. Never replace a committed story.
+            if (await CloudRecords.TopicAsync(tx, id, ct) is not null) throw new EditorialConflictException();
+            var topic = new Topic(id, body, title, body, source, null, 1, new(SystemFolder.Inbox, null, null), [])
+                { NewsDateUtc = tx.UtcNow };
+            CloudRecords.SetTopic(tx, topic);
+            return topic;
+        }, cancellationToken);
+    }
+
     public async Task<Topic?> GetAsync(Guid id, CancellationToken cancellationToken = default)
         => await CloudRecords.TopicAsync(await workspace.ReadAsync(cancellationToken), id, cancellationToken);
 

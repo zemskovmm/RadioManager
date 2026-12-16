@@ -50,6 +50,8 @@ Cookies are HTTPS-only, HttpOnly and host-only, with an eight-hour absolute life
 
 ## Presenter console
 
+To write a story without Telegram, open **Inbox → New story**. Enter a title, add any Markdown text, then choose **Save**. The story goes straight to Inbox without AI preparation. **Cancel** leaves no card behind.
+
 In **Inbox**, select a saved story and use **Add to current episode** next to **Save**. You can rename an Inbox or current-episode story, but you cannot save a blank title there. Save or discard a draft before moving the story.
 
 If preparation cannot produce a faithful title, the story stays in **Processing** with its originals and prepared text. It is not marked ready. Only this folder shows **Regenerate lead text and title**: it clears both fields, including a manual title, and retries from the originals. To regenerate text without clearing a saved title, use the separate command in **Topic actions** outside Processing.
