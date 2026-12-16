@@ -1,18 +1,21 @@
 """Image-only ACA rollout. `check` exercises the same read-only verification against live state."""
 import json
+import re
 import subprocess
 import sys
 import time
 
-from release import DIGEST, env, run
+from release import DIGEST, POLICY, TIMEOUTS, env, run
 
 
 def resources():
     targets = {'web': env['WEB_APP'], 'work': env['WORK_JOB'], 'reconcile': env['RECONCILE_JOB']}
     if env.get('BACKUP_JOB'):
         targets['backup'] = env['BACKUP_JOB']
+    if len(set(targets.values())) != len(targets):
+        raise ValueError('Each Azure target must have a distinct name')
     for key, name in targets.items():
-        if name != 'radiomanager-' + key:
+        if not re.fullmatch(r'[a-z][a-z0-9-]*[a-z0-9]', name) or '--' in name:
             raise ValueError(f'Unexpected resource name for {key}')
     return targets
 
@@ -34,31 +37,42 @@ def get(key, name, revision=None):
              'secretNames:properties.configuration.secrets[].name,containers:properties.template.containers[].'
              '{name:name,command:command,args:args,resources:resources,variables:env[].{name:name,ref:secretRef}}}}')
     return json.loads(run('az', 'rest', '--method', 'get', '--url',
-                          'https://management.azure.com' + path + '?api-version=2025-07-01',
+                          path + '?api-version=' + POLICY['azure_api_version'],
                           '--query', query, '--output', 'json', '--only-show-errors'))
 
 
 def validate(key, state, image):
-    base = 'ghcr.io/' + env['WEB_PACKAGE' if key == 'web' else 'CLOUD_PACKAGE'] + '@'
+    target = 'web' if key == 'web' else 'cloud'
+    base = env['REGISTRY'] + '/' + env[target.upper() + '_PACKAGE'] + '@'
     for ref in (image, *state['images']):
         if not ref.startswith(base) or not DIGEST.fullmatch(ref[len(base):]):
             raise ValueError(f'{key}: expected a private package reference by digest')
     config = state['config']
-    if [c['name'] for c in config['containers']] != [key]:
+    command = POLICY['entrypoints'][target] + ([] if key == 'web' else [key])
+    if [(c['name'], c['command']) for c in config['containers']] != [(key, command)]:
         raise ValueError(f'{key}: unexpected container layout')
     if key == 'web':
         ingress = config['ingress']
         if (config['mode'] != 'Single' or ingress['allowInsecure'] or not ingress['external']
                 or 'https://' + ingress['fqdn'] != env['PUBLIC_URL']):
             raise ValueError('Unexpected public origin or ingress; review infrastructure first')
-    elif config['trigger'] != ('Event' if key == 'work' else 'Schedule'):
+    elif config['trigger'] != POLICY['job_triggers'][key]:
         raise ValueError(f'{key}: unexpected job trigger')
+
+
+def redirects():
+    checks = POLICY['redirects']
+    if ('/' not in checks or len(set(checks.values())) < 2
+            or any(not re.fullmatch(r'/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]*', path)
+                   for path in (*checks, *checks.values()))):
+        raise ValueError('Require public and protected same-origin redirect checks')
+    return checks
 
 
 def smoke():
     origin = env['PUBLIC_URL']
-    for path, target in [('/', '/episodes'), ('/settings/team-access', '/auth/sign-in')]:
-        result = run('curl', '--silent', '--show-error', '--max-time', '15', '--proto', '=https',
+    for path, target in redirects().items():
+        result = run('curl', '--silent', '--show-error', '--max-time', str(TIMEOUTS['https']), '--proto', '=https',
                      '--output', '/dev/null', '--write-out', '%{http_code} %{redirect_url}', origin + path)
         if result.split('?', 1)[0] != '302 ' + origin + target:
             raise RuntimeError(f'HTTPS {path}: expected same-origin 302 to {target}')
@@ -75,11 +89,9 @@ def ready(app, revision, image):
 
 def verify(targets, before, images):
     # Warm the app before reading readiness. Azure can return the previous ready name during rollout.
-    deadline = time.monotonic() + 420
+    deadline = time.monotonic() + TIMEOUTS['rollout']
     previous = before['web']
-    for _ in range(36):
-        if time.monotonic() >= deadline:
-            break
+    while time.monotonic() < deadline:
         try:
             smoke()
             app = get('web', targets['web'])
@@ -99,11 +111,12 @@ def verify(targets, before, images):
             return
         except (RuntimeError, subprocess.SubprocessError) as error:
             print(f'Retrying: {error}', flush=True)
-            time.sleep(8)
+            time.sleep(TIMEOUTS['poll_interval'])
     raise RuntimeError('Timed out waiting for rollout and HTTPS smoke checks')
 
 
 def rollout(deploy):
+    redirects()
     targets = resources()
     before = {key: get(key, name) for key, name in targets.items()}
     images = {key: env['WEB_IMAGE' if key == 'web' else 'CLOUD_IMAGE'] for key in targets}

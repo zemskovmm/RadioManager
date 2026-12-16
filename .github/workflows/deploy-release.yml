@@ -5,6 +5,11 @@ on:
 
 permissions: {}
 
+env:
+  RELEASE_REPOSITORY_ID: ${{ vars.RELEASE_REPOSITORY_ID }}
+  REGISTRY: ghcr.io
+  IMAGE_PLATFORM: linux/amd64
+
 concurrency:
   group: radiomanager-production-release
   queue: max
@@ -13,7 +18,7 @@ concurrency:
 jobs:
   prepare:
     if: >-
-      github.repository == 'zemskovmm/RadioManager' &&
+      github.event.repository.fork == false && github.repository_id == vars.RELEASE_REPOSITORY_ID &&
       ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
        (github.event_name == 'push' && github.event.created && startsWith(github.ref, 'refs/tags/v')))
     runs-on: ubuntu-24.04
@@ -60,6 +65,9 @@ jobs:
       PUBLISHED: ${{ needs.prepare.outputs.published }}
       WEB_PACKAGE: ${{ vars.WEB_PACKAGE }}
       CLOUD_PACKAGE: ${{ vars.CLOUD_PACKAGE }}
+      WEB_PACKAGE_ID: ${{ vars.WEB_PACKAGE_ID }}
+      CLOUD_PACKAGE_ID: ${{ vars.CLOUD_PACKAGE_ID }}
+      QUALIFICATION_IMAGE: qualification:${{ github.run_id }}
       DOCKER_BUILD_RECORD_UPLOAD: 'false'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -68,7 +76,7 @@ jobs:
           persist-credentials: false
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
-          registry: ghcr.io
+          registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ github.token }}
       - name: Resolve existing private images
@@ -90,26 +98,28 @@ jobs:
         with:
           context: source
           target: qualification
-          platforms: linux/amd64
+          platforms: ${{ env.IMAGE_PLATFORM }}
           load: true
-          tags: radiomanager-qualification:linux-amd64
+          tags: ${{ env.QUALIFICATION_IMAGE }}
           cache-from: type=gha,scope=qualification
           cache-to: type=gha,scope=qualification,mode=max
       - name: Run isolated Storage and Web qualification
         if: env.PUBLISHED != 'true'
-        run: python3 source/tools/test-cloud-container.py --skip-build
+        run: |
+          image=$(docker image inspect "$QUALIFICATION_IMAGE" --format '{{.Id}}')
+          python3 source/tools/test-cloud-container.py --platform "$IMAGE_PLATFORM" --skip-build --image "$image"
       - name: Build Web
         if: steps.find.outputs.web == 'build'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         with:
           context: source
           target: web
-          platforms: linux/amd64
+          platforms: ${{ env.IMAGE_PLATFORM }}
           load: true
           provenance: false
-          tags: radiomanager-web:candidate
+          tags: ${{ env.WEB_PACKAGE }}:candidate
           labels: &labels |
-            org.opencontainers.image.source=https://github.com/zemskovmm/RadioManager
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.version=${{ env.TAG }}
             org.opencontainers.image.revision=${{ env.SOURCE_SHA }}
           cache-from: type=gha,scope=web
@@ -120,10 +130,10 @@ jobs:
         with:
           context: source
           target: cloud
-          platforms: linux/amd64
+          platforms: ${{ env.IMAGE_PLATFORM }}
           load: true
           provenance: false
-          tags: radiomanager-cloud:candidate
+          tags: ${{ env.CLOUD_PACKAGE }}:candidate
           labels: *labels
           cache-from: type=gha,scope=cloud
           cache-to: type=gha,scope=cloud,mode=max

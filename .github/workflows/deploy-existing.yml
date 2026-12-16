@@ -16,7 +16,9 @@ permissions: {}
 
 jobs:
   release:
-    if: github.repository == 'zemskovmm/RadioManager' && github.ref == 'refs/heads/main'
+    if: >-
+      github.event.repository.fork == false && github.repository_id == vars.RELEASE_REPOSITORY_ID &&
+      github.ref == 'refs/heads/main'
     permissions:
       contents: write
       packages: write
