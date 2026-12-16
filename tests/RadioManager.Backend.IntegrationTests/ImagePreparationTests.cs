@@ -14,6 +14,7 @@ sealed class PreparationAttachmentReads(ITopicService inner, Guid? allowedAttach
 {
     internal int AllowedReads, UnexpectedReads;
     public Task<IntakeResult> CreateAsync(CreateTopic request, CancellationToken ct) => inner.CreateAsync(request, ct);
+    public Task<Topic> CreateInboxStoryAsync(Guid id, string title, string body, string? presenter, CancellationToken ct) => inner.CreateInboxStoryAsync(id, title, body, presenter, ct);
     public Task<Topic?> GetAsync(Guid id, CancellationToken ct) => inner.GetAsync(id, ct);
     public Task<(Topic? Topic, SubmissionAddressing? Addressing)> GetForPreparationAsync(Guid id, CancellationToken ct) => inner.GetForPreparationAsync(id, ct);
     public Task<Topic> SaveAsync(Guid id, EditTopic edit, CancellationToken ct) => inner.SaveAsync(id, edit, ct);

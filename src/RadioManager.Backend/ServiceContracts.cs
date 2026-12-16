@@ -4,6 +4,7 @@ namespace RadioManager.Backend;
 public interface ITopicService
 {
     Task<IntakeResult> CreateAsync(CreateTopic request, CancellationToken cancellationToken = default);
+    Task<Topic> CreateInboxStoryAsync(Guid id, string title, string body, string? presenter, CancellationToken cancellationToken = default);
     Task<Topic?> GetAsync(Guid id, CancellationToken cancellationToken = default);
     Task<(Topic? Topic, SubmissionAddressing? Addressing)> GetForPreparationAsync(Guid topicId, CancellationToken ct = default);
     Task<Topic> SaveAsync(Guid id, EditTopic edit, CancellationToken cancellationToken = default);

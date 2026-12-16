@@ -19,7 +19,10 @@ jobs:
   prepare:
     if: >-
       github.event.repository.fork == false && github.repository_id == vars.RELEASE_REPOSITORY_ID &&
-      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      ((github.ref == 'refs/heads/main' &&
+        (github.event_name == 'workflow_dispatch' ||
+         (github.event_name == 'repository_dispatch' && github.event.action == 'main-merged') ||
+         (github.event_name == 'push' && !github.event.deleted && !github.event.created))) ||
        (github.event_name == 'push' && github.event.created && startsWith(github.ref, 'refs/tags/v')))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -28,6 +31,7 @@ jobs:
       deployment: false
     permissions:
       contents: write
+      pull-requests: read
     outputs:
       tag: ${{ steps.plan.outputs.tag }}
       sha: ${{ steps.plan.outputs.sha }}

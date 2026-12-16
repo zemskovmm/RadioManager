@@ -1,0 +1,74 @@
+name: Merge trusted pull requests
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, ready_for_review, synchronize, edited]
+  # Resolving a required conversation does not produce a pull_request_target event.
+  schedule:
+    - cron: '7,37 * * * *'
+
+permissions: {}
+
+jobs:
+  candidates:
+    if: >-
+      github.event_name == 'schedule' && github.ref == 'refs/heads/main' &&
+      github.event.repository.default_branch == 'main' && github.event.repository.fork == false &&
+      github.repository_id == vars.RELEASE_REPOSITORY_ID
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      pulls: ${{ steps.list.outputs.pulls }}
+    steps:
+      # Both triggers run trusted code from the base, never a PR checkout.
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: |
+            tools/merge_pr.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - id: list
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_REPOSITORY_ID: ${{ vars.RELEASE_REPOSITORY_ID }}
+        run: python3 -I tools/merge_pr.py --list
+
+  merge:
+    name: Merge PR ${{ github.event.number || matrix.pr.number }}
+    needs: candidates
+    if: >-
+      !cancelled() &&
+      github.event.repository.fork == false && github.repository_id == vars.RELEASE_REPOSITORY_ID &&
+      ((github.event_name == 'schedule' && needs.candidates.result == 'success' &&
+        needs.candidates.outputs.pulls != '' && needs.candidates.outputs.pulls != '[]') ||
+       (github.event_name == 'pull_request_target' &&
+        github.event.pull_request.head.repo.id == github.event.repository.id &&
+        github.event.pull_request.user.type == 'User' && github.event.sender.type == 'User' &&
+        github.event.pull_request.draft == false))
+    # Keep each snapshot for failed-job reruns, even after the PR has closed.
+    strategy:
+      fail-fast: false
+      matrix:
+        pr: ${{ fromJSON(needs.candidates.outputs.pulls || '[{"number":0}]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency:
+      group: merge-pr-${{ github.event.number || matrix.pr.number }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - *checkout
+      - name: Check current writers, merge the exact head and request its release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_REPOSITORY_ID: ${{ vars.RELEASE_REPOSITORY_ID }}
+          SCHEDULED_PR: ${{ toJSON(matrix.pr) }}
+        run: python3 -I tools/merge_pr.py

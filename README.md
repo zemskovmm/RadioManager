@@ -8,7 +8,9 @@ The repository contains implementation, qualification tools, [editable diagrams]
 
 ## Publish a version
 
-In the [original repository](https://github.com/zemskovmm/RadioManager), trusted writers can publish in either of two ways:
+In the [original repository](https://github.com/zemskovmm/RadioManager), open a **draft** to keep work in progress. A ready PR into `main` from a human writer on a branch of this repository merges automatically when GitHub permits it. No human approval is required. Forks, bots and drafts do not auto-merge. Resolve conflicts or open conversations before merging.
+
+Each merge into `main` starts [Publish Next Version](https://github.com/zemskovmm/RadioManager/actions/workflows/publish.yml) for that exact commit. It reserves a patch version and runs isolated qualification before updating production. Trusted writers can still publish manually:
 
 - **Browser:** open [Actions → Publish Next Version](https://github.com/zemskovmm/RadioManager/actions/workflows/publish.yml) → **Run workflow**, leave `main` selected, choose `patch` (default), `minor` or `major`, then **Run workflow**. The first version is `v0.1.0`. Subsequent versions increment the highest stable tag, not the most recent commit or Release.
 - **Git:** on the exact commit already in `main` history that you want to ship, use a new, higher stable version. For example:
@@ -18,7 +20,7 @@ In the [original repository](https://github.com/zemskovmm/RadioManager), trusted
   git push origin v1.2.3
   ```
 
-Pushing or merging to `main` alone does not deploy. A tag reserves a version; the [GitHub Release](https://github.com/zemskovmm/RadioManager/releases) records a verified deployment. If a tagged run fails, open [Deploy Existing Version](https://github.com/zemskovmm/RadioManager/actions/workflows/deploy-existing.yml) on `main`, enter **that same tag**, leave rollback off, and run it. Do not move the tag or bump again to retry. See [owner setup and recovery](infra/README.md#production-releases) before restoring an older version.
+A tag reserves a version; the [GitHub Release](https://github.com/zemskovmm/RadioManager/releases) records a verified deployment. If a tagged run fails, open [Deploy Existing Version](https://github.com/zemskovmm/RadioManager/actions/workflows/deploy-existing.yml) on `main`, enter **that same tag**, leave rollback off, and run it. Do not move the tag or bump again to retry. See [owner setup and recovery](infra/README.md#production-releases) before restoring an older version.
 
 ## Local Aspire AppHost
 
@@ -49,6 +51,8 @@ Cookies are HTTPS-only, HttpOnly and host-only, with an eight-hour absolute life
 **Settings → Team access:** Any approved web member can add or remove a Google email or a numeric Telegram user ID and internal name. Add both entries to authorize both channels. A Telegram username or group chat ID is not a user ID. At least one web member remains. Changes persist without restart; Google OAuth client/consent settings are managed separately in Google Cloud.
 
 ## Presenter console
+
+To write a story without Telegram, open **Inbox → New story**. Enter a title, add any Markdown text, then choose **Save**. The story goes straight to Inbox without AI preparation. **Cancel** leaves no card behind.
 
 In **Inbox**, select a saved story and use **Add to current episode** next to **Save**. You can rename an Inbox or current-episode story, but you cannot save a blank title there. Save or discard a draft before moving the story.
 

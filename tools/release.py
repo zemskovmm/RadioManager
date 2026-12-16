@@ -124,26 +124,48 @@ def create_tag(tag, sha):
         raise RuntimeError(f'Could not create {tag}; check for a collision or tag restrictions. Never move it.') from None
 
 
+def merged_commit(event, sha):
+    # GITHUB_TOKEN merges do not trigger a push workflow. The handoff names
+    # the actual merge, which can differ from main by the time it is handled.
+    if env['GITHUB_EVENT_NAME'] == 'repository_dispatch' and event.get('action') == 'main-merged':
+        sha = event['client_payload']['sha']
+    elif not (env['GITHUB_EVENT_NAME'] == 'push' and event.get('after') == sha
+              and not event.get('created') and not event.get('deleted')):
+        raise ValueError('Expected a main merge')
+    if not re.fullmatch('[0-9a-f]{40}', sha):
+        raise ValueError('Invalid merge commit')
+    pulls = json.loads(run('gh', 'api', f'repos/{repository()}/commits/{sha}/pulls'))
+    if not any(pr['merged_at'] and pr['merge_commit_sha'] == sha and pr['base']['ref'] == 'main'
+               and str(pr['base']['repo']['id']) == env['GITHUB_REPOSITORY_ID'] for pr in pulls):
+        raise ValueError('No matching merged pull request into main')
+    return sha
+
+
 def prepare():
     event = json.loads(Path(env['GITHUB_EVENT_PATH']).read_text())
     inputs = event.get('inputs') or {}
     ref, sha = env['GITHUB_REF'], env['GITHUB_SHA']
     tags = remote_tags()
-    manual = env['GITHUB_EVENT_NAME'] == 'workflow_dispatch' and ref == 'refs/heads/main'
+    main = ref == 'refs/heads/main'
+    manual = env['GITHUB_EVENT_NAME'] == 'workflow_dispatch' and main
     retry = manual and 'tag' in inputs
     rollback = retry and inputs.get('rollback') == 'true'
     if retry:
         tag = inputs['tag']
         version(tag)
         sha = tags.get(tag, '')
-    elif manual:
+    elif main:
         if env['GITHUB_RUN_ATTEMPT'] != '1':
             raise ValueError('Use Deploy Existing Version instead of minting a second tag on rerun')
-        tag = next_tag(tags, inputs['bump'])
+        if not manual:
+            sha = merged_commit(event, sha)
+            if sha in tags.values():
+                raise ValueError('Merge already tagged; use Deploy Existing Version')
+        tag = next_tag(tags, inputs['bump'] if manual else 'patch')
     elif env['GITHUB_EVENT_NAME'] == 'push' and ref.startswith('refs/tags/') and event['created']:
         tag = ref.removeprefix('refs/tags/')
     else:
-        raise ValueError('Expected a new version tag or dispatch on main')
+        raise ValueError('Expected a new version tag, dispatch or merged PR on main')
     version(tag)
     control = run('git', 'rev-parse', 'HEAD')
     if not re.fullmatch('[0-9a-f]{40}', sha):
@@ -156,7 +178,7 @@ def prepare():
     if run('git', 'diff', '--name-only', baseline, sha, '--', 'infra', ':(exclude)infra/README.md'):
         raise ValueError('Infrastructure changed: review and apply separately before updating INFRA_BASE')
     published = releases()
-    if retry or not manual:
+    if retry or not main:
         existing = release_by_tag(tag, required=rollback or tag in published)
         if existing:
             published[tag] = existing
@@ -165,7 +187,10 @@ def prepare():
         if version(previous) > version(tag) or previous not in tags:
             raise ValueError('Cannot supersede a newer or unresolvable release')
         run('git', 'merge-base', '--is-ancestor', tags[previous], sha)
-    if manual and not retry:
+    if main and not retry:
+        # A newer merge may already be live even if recording its Release failed.
+        if tags:
+            run('git', 'merge-base', '--is-ancestor', tags[max(tags, key=version)], sha)
         create_tag(tag, sha)
         tags = remote_tags()
     check_target(tags, tag, sha, rollback)

@@ -85,12 +85,17 @@
                     { <button disabled="@NavigationLocked" @onclick="() => ReportAfterAiring(airedId)">Generate report for aired episode</button> }
                 </div>
             }
-            @if (Dirty || EpisodeDirty) { <div class="notice">Unsaved changes. Save before navigating, or <button disabled="@saving" @onclick="Discard">Discard changes</button>.</div> }
+            @if (newStoryId is null && (Dirty || EpisodeDirty)) { <div class="notice">Unsaved changes. Save before navigating, or <button disabled="@saving" @onclick="Discard">Discard changes</button>.</div> }
         </div>
         <div class="columns @(contextOpen ? "" : "context-hidden")">
             <section class="feed" aria-label="Topic feed" aria-busy="@(loading ? "true" : "false")">
                 <header class="location-header">
-                    <div class="location-heading"><span class="location-icon"><ConsoleIcon Name="@(selectedFolder is SystemFolder locationFolder ? FolderIcon(locationFolder) : "play")" /></span><div><h1>@LocationHeading</h1><small>@FeedCountText</small></div></div>
+                    <div class="location-heading">
+                        <span class="location-icon"><ConsoleIcon Name="@(selectedFolder is SystemFolder locationFolder ? FolderIcon(locationFolder) : "play")" /></span>
+                        <div><h1>@LocationHeading</h1><small>@FeedCountText</small></div>
+                        @if (selectedFolder == SystemFolder.Inbox)
+                        { <button type="button" class="primary new-story" disabled="@NavigationLocked" @onclick="NewStory"><span aria-hidden="true">+</span> New story</button> }
+                    </div>
                     @if (IsSearchActive || searchLoading || searchError.Length != 0)
                     {
                         <div class="feed-filter-status" role="status" aria-live="polite">
@@ -112,7 +117,7 @@
                     }
                 </header>
                 @if (loading) { <div class="empty feed-empty"><ConsoleIcon Name="processing" /><p>Loading…</p></div> }
-                else if (VisibleFeed.Count == 0) { <div class="empty feed-empty"><ConsoleIcon Name="@(IsSearchActive ? "search" : "inbox")" /><p>@(IsSearchActive ? "No matching topics." : "No topics here yet.")</p>@if (IsSearchActive) { <small>Select another location or clear the search.</small> <button type="button" disabled="@NavigationLocked" @onclick="ClearSearch">Clear search</button> } else { <small>Select another location or add material from Inbox.</small> }</div> }
+                else if (VisibleFeed.Count == 0) { <div class="empty feed-empty"><ConsoleIcon Name="@(IsSearchActive ? "search" : "inbox")" /><p>@(IsSearchActive ? "No matching topics." : "No topics here yet.")</p>@if (IsSearchActive) { <small>Select another location or clear the search.</small> <button type="button" disabled="@NavigationLocked" @onclick="ClearSearch">Clear search</button> } else if (selectedFolder == SystemFolder.Inbox) { <small>Choose New story to write your first item.</small> } else { <small>Select another location or add material from Inbox.</small> }</div> }
                 <div class="topic-list" data-order-view="@(CanOrder ? (long?)request : null)" @ontopicreorder="Reorder">
                     @{ var visible = VisibleFeed; }
                     @for (var index = 0; index < visible.Count; index++)
@@ -140,12 +145,12 @@
             </section>
             <section class="editor" aria-label="@(reportText is null ? "Topic editor" : "Episode report")">
                 @if (reportText is not null) { <NewsReportPreview @key="reportText" Text="@reportText" EpisodeName="@LocationHeading" OnClose="() => reportText = null" /> }
-                else if (selected is null) { <div class="empty editor-empty"><span class="empty-illustration"><ConsoleIcon Name="file" /></span><small>Presenter workspace</small><h2>Your programme starts here</h2><p>Select a topic to read and edit in place.</p></div> }
+                else if (selected is null && newStoryId is null) { <div class="empty editor-empty"><span class="empty-illustration"><ConsoleIcon Name="file" /></span><small>Presenter workspace</small><h2>Your programme starts here</h2><p>Select a topic to read and edit in place.</p></div> }
                 else
                 {
                     <div class="editor-sticky">
                         <div class="editor-heading @(HeldForTitle ? "title-hold-heading" : "")">
-                            @if (selected.NeedsDemo) { <span class="demo-cue" role="img" aria-label="Needs demo" title="Needs demo"><ConsoleIcon Name="demo" /></span> }
+                            @if (selected?.NeedsDemo == true) { <span class="demo-cue" role="img" aria-label="Needs demo" title="Needs demo"><ConsoleIcon Name="demo" /></span> }
                             @if (HeldForTitle)
                             {
                                 <label class="sr-only" for="held-title">Missing title</label>
@@ -156,42 +161,50 @@
                             }
                             else
                             {
-                                <label class="sr-only" for="topic-title">Title</label><input id="topic-title" placeholder="Untitled" aria-invalid="@(MissingRequiredTitle ? "true" : null)" aria-describedby="@(MissingRequiredTitle ? "title-required" : null)" @bind="title" @bind:event="oninput" disabled="@ReadOnly" /><button class="primary" disabled="@(ReadOnly || !Dirty || MissingRequiredTitle)" @onclick="Save"><ConsoleIcon Name="save" />@(saving ? "Saving…" : "Save")</button>
+                                <label class="sr-only" for="topic-title">Title</label>
+                                <input id="topic-title" @ref="titleInput" placeholder="@(newStoryId is null ? "Untitled" : "Story title")" aria-invalid="@(MissingRequiredTitle ? "true" : null)" aria-describedby="@(MissingRequiredTitle ? "title-required" : null)" @bind="title" @bind:event="oninput" disabled="@ReadOnly" />
+                                <button class="primary" disabled="@(ReadOnly || !Dirty || MissingRequiredTitle)" @onclick="Save"><ConsoleIcon Name="save" />@(saving ? "Saving…" : "Save")</button>
                             }
-                            @if (selected.Location.Folder == SystemFolder.Inbox)
-                            { <button type="button" disabled="@(ActionsLocked || MissingRequiredTitle)" @onclick="AddToCurrent">Add to current episode</button> }
-                            @if (selected.Location.Folder == SystemFolder.AiProcessing)
-                            { <button type="button" disabled="@ActionsLocked" @onclick="RegenerateTextAndTitle" title="Regenerate both fields from the saved original.">Regenerate lead text and title</button> }
-                            <details class="topic-actions" @key="filingFolder">
-                                <summary aria-label="Topic actions" title="Topic actions"><ConsoleIcon Name="more" /></summary>
-                                <div class="topic-action-menu" aria-label="Topic actions">
-                                    <div class="action-menu-heading">Topic actions</div>
+                            @if (selected is null)
+                            { <button type="button" disabled="@saving" @onclick="Discard">Cancel</button> }
+                            else
+                            {
+                                @if (selected.Location.Folder == SystemFolder.Inbox)
+                                { <button type="button" disabled="@(ActionsLocked || MissingRequiredTitle)" @onclick="AddToCurrent">Add to current episode</button> }
+                                @if (selected.Location.Folder == SystemFolder.AiProcessing)
+                                { <button type="button" disabled="@ActionsLocked" @onclick="RegenerateTextAndTitle" title="Regenerate both fields from the saved original.">Regenerate lead text and title</button> }
+                                <details class="topic-actions" @key="filingFolder">
+                                    <summary aria-label="Topic actions" title="Topic actions"><ConsoleIcon Name="more" /></summary>
+                                    <div class="topic-action-menu" aria-label="Topic actions">
+                                        <div class="action-menu-heading">Topic actions</div>
 
-                                    @if (RecoverableText is not null) { <button type="button" disabled="@ActionsLocked" @onclick="UseSubmittedText">Use submitted text</button> }
-                                    @if (selected.Location.Folder == SystemFolder.Review) { <button disabled="@ActionsLocked" @onclick="AcceptNews">Accept news</button><button disabled="@ActionsLocked" @onclick="RejectDuplicate">Reject as duplicate</button> }
-                                    @if (selected.Location.Folder == SystemFolder.ParsingErrors) { <button disabled="@ActionsLocked" @onclick="RetryAi">Retry AI</button> }
-                                    @if (selected.Location.Folder is SystemFolder.Inbox or SystemFolder.Duplicates or SystemFolder.ParsingErrors)
-                                    { <button disabled="@ActionsLocked" @onclick="MoveToRejected">Move to Rejected</button> }
-                                    @if (selected.Location.Folder == SystemFolder.AiProcessing) { <button disabled="@ActionsLocked" @onclick="StopAi">@(HeldForTitle ? "Move to Raw Input" : "Stop AI")</button> }
-                                    else { <button disabled="@ActionsLocked" @onclick="Regenerate">Regenerate: clear FinalContent and start AI</button> }
-                                    <div class="move-controls">
-                                        <label for="move-destination">Move to</label>
-                                        <select id="move-destination" @bind="destination" disabled="@ActionsLocked">
-                                            <option value="">Choose destination</option>
-                                            @foreach (var folder in SystemFolders) { <option value="folder:@folder" disabled="@(folder == SystemFolder.Inbox && string.IsNullOrWhiteSpace(selected.Title))">@folder.DisplayName()</option> }
-                                            <option value="current" disabled="@string.IsNullOrWhiteSpace(selected.Title)">Current episode</option>
-                                            @foreach (var episode in history) { <option value="episode:@episode.Id">@EpisodeName(episode) · @episode.Id.ToString()[..8]</option> }
-                                        </select>
-                                        <button disabled="@(ActionsLocked || destination == "")" @onclick="Move">Move@(selected.Location.Folder == SystemFolder.AiProcessing && !HeldForTitle ? " and cancel AI" : "")</button>
+                                        @if (RecoverableText is not null) { <button type="button" disabled="@ActionsLocked" @onclick="UseSubmittedText">Use submitted text</button> }
+                                        @if (selected.Location.Folder == SystemFolder.Review) { <button disabled="@ActionsLocked" @onclick="AcceptNews">Accept news</button><button disabled="@ActionsLocked" @onclick="RejectDuplicate">Reject as duplicate</button> }
+                                        @if (selected.Location.Folder == SystemFolder.ParsingErrors) { <button disabled="@ActionsLocked" @onclick="RetryAi">Retry AI</button> }
+                                        @if (selected.Location.Folder is SystemFolder.Inbox or SystemFolder.Duplicates or SystemFolder.ParsingErrors)
+                                        { <button disabled="@ActionsLocked" @onclick="MoveToRejected">Move to Rejected</button> }
+                                        @if (selected.Location.Folder == SystemFolder.AiProcessing) { <button disabled="@ActionsLocked" @onclick="StopAi">@(HeldForTitle ? "Move to Raw Input" : "Stop AI")</button> }
+                                        else { <button disabled="@ActionsLocked" @onclick="Regenerate">Regenerate: clear FinalContent and start AI</button> }
+                                        <div class="move-controls">
+                                            <label for="move-destination">Move to</label>
+                                            <select id="move-destination" @bind="destination" disabled="@ActionsLocked">
+                                                <option value="">Choose destination</option>
+                                                @foreach (var folder in SystemFolders) { <option value="folder:@folder" disabled="@(folder == SystemFolder.Inbox && string.IsNullOrWhiteSpace(selected.Title))">@folder.DisplayName()</option> }
+                                                <option value="current" disabled="@string.IsNullOrWhiteSpace(selected.Title)">Current episode</option>
+                                                @foreach (var episode in history) { <option value="episode:@episode.Id">@EpisodeName(episode) · @episode.Id.ToString()[..8]</option> }
+                                            </select>
+                                            <button disabled="@(ActionsLocked || destination == "")" @onclick="Move">Move@(selected.Location.Folder == SystemFolder.AiProcessing && !HeldForTitle ? " and cancel AI" : "")</button>
+                                        </div>
                                     </div>
-                                </div>
-                            </details>
+                                </details>
+                            }
                         </div>
                         <div class="topic-meta">
-                            @if (selected.SenderLabel is { } sender) { <span class="topic-sender"><ConsoleIcon Name="user" /><span>@sender</span></span> }
-                            <span title="@ActualLocation(selected)"><ConsoleIcon Name="folder" /><span>@ActualLocation(selected)</span></span>
+                            @if (selected?.SenderLabel is { } sender) { <span class="topic-sender"><ConsoleIcon Name="user" /><span>@sender</span></span> }
+                            @if (selected is null) { <span><ConsoleIcon Name="inbox" />New story · Inbox</span> }
+                            else { <span title="@ActualLocation(selected)"><ConsoleIcon Name="folder" /><span>@ActualLocation(selected)</span></span> }
                         </div>
-                        @if (selected.Location.Folder is SystemFolder.Review or SystemFolder.Duplicates)
+                        @if (selected?.Location.Folder is SystemFolder.Review or SystemFolder.Duplicates)
                         {
                             var label = selected.Location.Folder == SystemFolder.Review ? "Possible duplicate of" : "Duplicate of";
                             <section class="duplicate-links" aria-label="@label"><strong>@label</strong>
@@ -220,7 +233,7 @@
                             </div>
                             @if (InvalidHeldTitle) { <div class="notice editing-notice" id="held-title-invalid" role="status">Enter a single-line title of at most 500 characters.</div> }
                         }
-                        else if (selected.Location.Folder == SystemFolder.AiProcessing)
+                        else if (selected?.Location.Folder == SystemFolder.AiProcessing)
                         { <div class="notice editing-notice"><ConsoleIcon Name="info" /><span>Processing · Viewing only. Manual editing is unavailable.</span></div> }
                         else if (AwaitingPictureText)
                         { <div class="notice editing-notice" id="picture-text-notice" role="status">Picture saved. Add text to the story body, save, then regenerate to prepare a story.</div> }
@@ -236,6 +249,10 @@
                     @if (reportText is not null)
                     {
                         <div class="empty context-empty"><ConsoleIcon Name="file" /><p>Saved headlines and available article links, in programme order.</p></div>
+                    }
+                    else if (newStoryId is not null)
+                    {
+                        <div class="empty context-empty"><ConsoleIcon Name="inbox" /><p>Save directly to Inbox.</p><small>Your text stays as written. No AI preparation or Telegram messages.</small></div>
                     }
                     else if (selected is not null)
                     {
@@ -360,8 +377,7 @@
             searchFilter = result; submittedQuery = query;
             if (selected is { } open && !result.TopicIds.Contains(open.Id))
             {
-                selected = null; submittedText = null; diagnostics = null; steps = []; duplicateTargets = [];
-                filingFolder = null; destination = ""; CopyFields(); preview = false; reportText = null;
+                ClearSelection();
             }
         }
         catch
@@ -424,6 +440,11 @@
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (firstRender) interactiveReady = true;
+        if (focusNewTitle)
+        {
+            focusNewTitle = false;
+            await titleInput.FocusAsync();
+        }
         var link = LinkedTopic;
         if (link == linkedTopicHandled) { if (firstRender) StateHasChanged(); return; }
 
@@ -446,6 +467,9 @@
     }
     private bool currentSelected = true, loading, saving, preview, contextOpen = true;
     private Topic? selected;
+    private Guid? newStoryId;
+    private ElementReference titleInput;
+    private bool focusNewTitle;
     private IReadOnlyList<Topic> duplicateTargets = [];
     private SystemFolder? filingFolder;
     private IReadOnlyDictionary<SystemFolder, int>? folderCounts;
@@ -469,7 +493,7 @@
     private bool episodeThemeTouched, episodeAired;
     private bool EpisodeDirty => selectedFolder is null && (episodeDate != selectedEpisode?.BroadcastDate || episodeAired != (selectedEpisode?.Aired ?? false) || (episodeThemeTouched && episodeTheme != selectedEpisode?.Theme));
     private bool TopicFieldsDirty => selected is not null && (title != (selected.Title ?? "") || final != selected.FinalContent);
-    private bool Dirty => TopicFieldsDirty || HeldForTitle && heldTitle.Length != 0;
+    private bool Dirty => newStoryId is not null || TopicFieldsDirty || HeldForTitle && heldTitle.Length != 0;
     private static bool HasTitleHoldShape(Topic topic) => topic.Location.Folder == SystemFolder.AiProcessing &&
         string.IsNullOrWhiteSpace(topic.Title) && !string.IsNullOrWhiteSpace(topic.FinalContent);
     private bool HeldForTitle => selected is { } topic && HasTitleHoldShape(topic) &&
@@ -481,8 +505,8 @@
     private bool CanResolveHeldTitle => CanEditHeldTitle && !string.IsNullOrWhiteSpace(heldTitle) && !InvalidHeldTitle;
     private void ChangeHeldTitle(string? value) { if (CanEditHeldTitle) heldTitle = value ?? ""; }
     private bool ActionsLocked => NavigationLocked || selected is null;
-    private bool MissingRequiredTitle => selected is not null && string.IsNullOrWhiteSpace(title) &&
-        (selected.Location.Folder == SystemFolder.Inbox || currentSelected && selected.Location.EpisodeId is not null);
+    private bool MissingRequiredTitle => string.IsNullOrWhiteSpace(title) &&
+        (newStoryId is not null || selected?.Location.Folder == SystemFolder.Inbox || currentSelected && selected?.Location.EpisodeId is not null);
     private bool NavigationLocked => !interactiveReady || Dirty || EpisodeDirty || loading || saving || searchLoading;
     private bool CanOrder => !IsSearchActive && !searchLoading && (selectedFolder == SystemFolder.Inbox || selectedEpisode is not null);
     private bool ReadOnly => !interactiveReady || saving || loading || searchLoading || EpisodeDirty || selected?.Location.Folder == SystemFolder.AiProcessing;
@@ -571,7 +595,23 @@
     }
     private void UseSubmittedText() { if (!ActionsLocked && RecoverableText is { } text) final = text; }
     private void CopyFields() { title = selected?.Title ?? ""; final = selected?.FinalContent ?? ""; heldTitle = ""; }
-    private void Discard() { if (!saving) { CopyFields(); CopyEpisode(); message = "Changes discarded. Refresh to retrieve the latest saved version."; } }
+    private void ClearSelection()
+    {
+        selected = null; submittedText = null; diagnostics = null; steps = []; duplicateTargets = [];
+        filingFolder = null; destination = ""; CopyFields(); preview = false; reportText = null;
+    }
+    private void NewStory()
+    {
+        if (NavigationLocked || selectedFolder != SystemFolder.Inbox) return;
+        ClearSelection();
+        newStoryId = Guid.NewGuid(); focusNewTitle = true; message = "";
+    }
+    private void Discard()
+    {
+        if (saving) return;
+        message = newStoryId is null ? "Changes discarded. Refresh to retrieve the latest saved version." : "Draft cancelled.";
+        newStoryId = null; CopyFields(); CopyEpisode();
+    }
 
     private void CopyEpisode() { episodeDate = selectedEpisode?.BroadcastDate; episodeTheme = selectedEpisode?.Theme ?? ""; episodeThemeTouched = false; episodeAired = selectedEpisode?.Aired ?? false; }
     private void ThemeChanged(ChangeEventArgs e) { episodeTheme = e.Value?.ToString() ?? ""; episodeThemeTouched = true; }
@@ -799,13 +839,26 @@
     }
     private async Task Save()
     {
-        if (ReadOnly || selected is null || !Dirty || MissingRequiredTitle) return;
+        if (ReadOnly || !Dirty || MissingRequiredTitle) return;
         saving = true; message = "";
         var observed = selected;
-        var draft = new EditTopic(observed.Revision, observed.OriginalContent, title == "" && observed.Title is null ? null : title, final);
+        var headline = title; var body = final;
         try
         {
             if (!await CanWrite()) return;
+            if (newStoryId is Guid id)
+            {
+                var presenter = (await AuthState).User.FindFirstValue(ClaimTypes.Name);
+                selected = await Topics.CreateInboxStoryAsync(id, headline, body, presenter);
+                newStoryId = null; CopyFields(); saving = false;
+                await Refresh();
+                if (message != "") message = "Story saved to Inbox. Refresh to update this view.";
+                else if (IsSearchActive && !VisibleFeed.Any(t => t.Id == id)) message = "Story saved to Inbox. Clear search to see it.";
+                else message = "Story saved to Inbox.";
+                return;
+            }
+            if (observed is null) return;
+            var draft = new EditTopic(observed.Revision, observed.OriginalContent, headline == "" && observed.Title is null ? null : headline, body);
             var result = await Topics.SaveAsync(observed.Id, draft);
             selected = result; CopyFields(); feed = feed.Select(t => t.Id == result.Id ? result : t).ToArray();
             await RefreshSearchAsync();

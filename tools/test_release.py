@@ -4,6 +4,7 @@ import subprocess
 import unittest
 from unittest.mock import call, mock_open, patch
 
+import merge_pr
 import release
 import release_azure as azure
 import release_images as images
@@ -92,6 +93,251 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'concurrent change'):
                 azure.rollout(True)
             run.assert_not_called()
+
+
+class TrustedPullTests(unittest.TestCase):
+    def setUp(self):
+        self.author = dict(login='writer', type='User', id=11)
+        self.repo = dict(id=42, fork=False, default_branch='main')
+        self.head = dict(sha='a' * 40, repo=self.repo)
+        self.pr = dict(number=7, user=self.author, state='open', draft=False, head=self.head,
+                       base=dict(ref='main', repo=self.repo), mergeable=True)
+        self.event = dict(repository=self.repo, sender=self.author, number=7, pull_request=self.pr)
+        self.writer = dict(user=self.author, permission='write')
+        self.sha = 'b' * 40
+        self.result = dict(merged=True, sha=self.sha)
+        self.bot = dict(login='github-actions[bot]', type='Bot', id=41898282)
+        self.closed = dict(self.pr, state='closed', merged=True, merged_by=self.bot, merge_commit_sha=self.sha)
+        self.parents = [dict(sha='c' * 40), dict(sha=self.head['sha'])]
+        self.commit = dict(sha=self.sha, parents=self.parents)
+        self.enterContext(patch.dict(merge_pr.os.environ, **CONTEXT, GITHUB_EVENT_NAME='pull_request_target',
+                                    GITHUB_RUN_ATTEMPT='1'))
+        self.api = self.enterContext(patch.object(merge_pr, 'api'))
+        self.enterContext(patch('builtins.print'))
+
+    def test_merge_uses_pinned_head_and_dispatches_only_the_returned_commit(self):
+        self.api.side_effect = [self.writer, self.pr, self.result, None]
+        merge_pr.merge(self.event)
+        self.assertEqual(self.api.call_args_list, [
+            call('collaborators/writer/permission'), call('pulls/7'),
+            call('pulls/7/merge', '-X', 'PUT', '-f', f"sha={self.head['sha']}", '-f', 'merge_method=merge'),
+            call('dispatches', '-X', 'POST', '-f', 'event_type=main-merged', '-f',
+                 f"client_payload[sha]={self.result['sha']}")])
+
+    def test_writer_revocation_during_mergeability_wait_blocks_the_put(self):
+        actor = dict(login='other', id=12, type='User')
+        for revoked in ('writer', 'other'):
+            access = {'writer': self.writer.copy(), 'other': dict(user=actor, permission='maintain')}
+
+            def read(path, *args):
+                if path.startswith('collaborators/'):
+                    return access[path.split('/')[1]].copy()
+                if path == 'pulls/7':
+                    return dict(self.pr, mergeable=None if access[revoked]['permission'] != 'read' else True)
+                self.fail(f'Unexpected write after {revoked} lost access: {path}')
+
+            self.api.side_effect = read
+            with self.subTest(revoked=revoked), \
+                    patch('time.sleep', side_effect=lambda _: access[revoked].update(permission='read')):
+                merge_pr.merge(dict(self.event, sender=actor))
+
+    def test_failed_dispatch_rerun_recovers_only_the_verified_merge_without_another_put(self):
+        self.api.side_effect = [self.writer, self.pr, self.result, subprocess.TimeoutExpired('gh', 30),
+                                self.writer, self.closed, self.commit, None]
+        with self.assertRaises(subprocess.TimeoutExpired):
+            merge_pr.merge(self.event)
+        with patch.dict(merge_pr.os.environ, GITHUB_RUN_ATTEMPT='2'):
+            merge_pr.merge(self.event)
+        self.assertEqual(self.api.call_args_list[4:], [
+            call('collaborators/writer/permission'), call('pulls/7'), call('commits/' + self.sha),
+            call('dispatches', '-X', 'POST', '-f', 'event_type=main-merged', '-f',
+                 'client_payload[sha]=' + self.sha)])
+
+    def test_ambiguous_merge_reads_back_the_bound_commit_instead_of_repeating_the_put(self):
+        self.api.side_effect = [self.writer, self.pr, subprocess.TimeoutExpired('gh', 30), self.closed,
+                                self.commit, None]
+        merge_pr.merge(self.event)
+        self.assertEqual([c.args[0] for c in self.api.call_args_list],
+                         ['collaborators/writer/permission', 'pulls/7', 'pulls/7/merge', 'pulls/7',
+                          'commits/' + self.sha, 'dispatches'])
+        self.assertEqual(self.api.call_args.args[-1], 'client_payload[sha]=' + self.sha)
+
+    def test_rerun_refuses_unrelated_or_unverified_merges(self):
+        merge_pr.os.environ['GITHUB_RUN_ATTEMPT'] = '2'
+        for change in [dict(merged=False), dict(merged_by=self.author), dict(merged_by=dict(self.bot, id=1)),
+                       dict(merged_by=dict(self.bot, login='other[bot]')), dict(merged_by=dict(self.bot, type='User')),
+                       dict(head=dict(self.head, sha='c' * 40)), dict(head=dict(self.head, repo=dict(id=19))),
+                       dict(base=dict(ref='other', repo=self.repo)), dict(base=dict(ref='main', repo=dict(id=19))),
+                       dict(user=dict(self.author, id=12)), dict(draft=True)]:
+            self.api.side_effect = [self.writer, dict(self.closed, **change)]
+            merge_pr.merge(self.event)
+        for sha, commit in [('../head', None), (self.sha, dict(self.commit, sha='d' * 40)),
+                            (self.sha, dict(self.commit, parents=self.parents[::-1])),
+                            (self.sha, dict(self.commit, parents=[]))]:
+            self.api.side_effect = [self.writer, dict(self.closed, merge_commit_sha=sha), commit]
+            with self.assertRaises(RuntimeError):
+                merge_pr.merge(self.event)
+        self.assertFalse(any('POST' in c.args or 'PUT' in c.args for c in self.api.call_args_list))
+
+    def test_schedule_rechecks_each_candidate_and_recovers_its_own_handoff(self):
+        merge_pr.os.environ.update(GITHUB_EVENT_NAME='schedule', GITHUB_REF='refs/heads/main',
+                                   GITHUB_ACTOR='writer', GITHUB_ACTOR_ID='11')
+        blocked = dict(self.pr, number=6, mergeable_state='blocked')
+        pages = [[dict(self.pr, draft=True), dict(self.pr, user=self.bot),
+                  dict(self.pr, head=dict(self.head, repo=dict(id=19))), blocked],
+                 [dict(self.pr, number=8), dict(self.pr, title='untrusted')]]
+        self.api.side_effect = [pages, self.writer, blocked, dict(self.writer, permission='read'),
+                                self.writer, self.pr, self.result, subprocess.TimeoutExpired('gh', 30),
+                                self.writer, self.closed, self.commit, None]
+        candidates = merge_pr.candidates(42)
+        self.api.assert_called_once_with('pulls?state=open&base=main&per_page=100', '--paginate', '--slurp')
+        self.assertEqual([pr['number'] for pr in candidates], [6, 8, 7])
+        self.assertNotIn('untrusted', json.dumps(candidates))
+        event = dict(repository=self.repo)
+        for candidate in candidates[:2]:
+            merge_pr.os.environ['SCHEDULED_PR'] = json.dumps(candidate)
+            merge_pr.merge(event)
+        merge_pr.os.environ['SCHEDULED_PR'] = json.dumps(candidates[-1])
+        with self.assertRaises(subprocess.TimeoutExpired):
+            merge_pr.merge(event)
+        merge_pr.os.environ['GITHUB_RUN_ATTEMPT'] = '2'
+        merge_pr.merge(event)
+        self.assertEqual([c.args[0] for c in self.api.call_args_list if 'PUT' in c.args], ['pulls/7/merge'])
+        self.assertEqual([c.args[-1] for c in self.api.call_args_list if 'POST' in c.args],
+                         ['client_payload[sha]=' + self.sha] * 2)
+
+    def test_schedule_requires_original_default_branch_and_protects_the_snapshot(self):
+        merge_pr.os.environ.update(GITHUB_EVENT_NAME='schedule', GITHUB_REF='refs/heads/main',
+                                   GITHUB_ACTOR='writer', GITHUB_ACTOR_ID='11', SCHEDULED_PR=json.dumps(self.pr))
+        for repo in [dict(self.repo, fork=True), dict(self.repo, id=1), dict(self.repo, default_branch='other')]:
+            merge_pr.merge(dict(self.event, repository=repo))
+        with patch.dict(merge_pr.os.environ, GITHUB_REF='refs/heads/other'):
+            merge_pr.merge(self.event)
+        self.api.assert_not_called()
+        for change in [dict(user=self.bot), dict(draft=True), dict(head=dict(self.head, repo=dict(id=19))),
+                       dict(head=dict(self.head, sha='e' * 40)), dict(user=dict(self.author, id=31))]:
+            self.api.side_effect = [self.writer, dict(self.pr, **change)]
+            merge_pr.merge(dict(repository=self.repo))
+        self.assertFalse(any('PUT' in c.args or 'POST' in c.args for c in self.api.call_args_list))
+
+    def test_forks_bots_drafts_and_non_writers_cannot_merge(self):
+        for change in [dict(user=dict(self.author, type='Bot')), dict(draft=True),
+                       dict(head=dict(self.head, repo=dict(id=19))), dict(base=dict(ref='other', repo=self.repo))]:
+            merge_pr.merge(dict(self.event, pull_request=dict(self.pr, **change)))
+        merge_pr.merge(dict(self.event, sender=dict(self.author, type='Bot')))
+        with patch.dict(merge_pr.os.environ, RELEASE_REPOSITORY_ID='99'):
+            merge_pr.merge(self.event)
+        self.api.assert_not_called()
+        self.api.side_effect = [self.writer, dict(self.writer, permission='read')]
+        merge_pr.merge(dict(self.event, sender=dict(login='other', id=12, type='User')))
+        self.assertEqual(self.api.call_args_list, [call('collaborators/writer/permission'),
+                                                   call('collaborators/other/permission')])
+
+    def test_stale_head_conflict_and_failed_merge_never_dispatch(self):
+        for change in [dict(head=dict(self.head, sha='c' * 40)), dict(draft=True), dict(mergeable=False),
+                       dict(state='closed'), dict(base=dict(ref='other', repo=self.repo))]:
+            self.api.side_effect = [self.writer, dict(self.pr, **change)]
+            merge_pr.merge(self.event)
+        self.api.side_effect = [self.writer, self.pr, dict(merged=False)]
+        with self.assertRaises(RuntimeError):
+            merge_pr.merge(self.event)
+        self.assertEqual(sum(c.args[0].endswith('/merge') for c in self.api.call_args_list), 1)
+        self.assertNotIn('dispatches', [c.args[0] for c in self.api.call_args_list])
+
+
+class MergeReleaseTests(unittest.TestCase):
+    sha, control = 'a' * 40, 'b' * 40
+
+    def setUp(self):
+        self.event = {'action': 'main-merged', 'client_payload': {'sha': self.sha}}
+        self.merged = dict(merge_commit_sha=self.sha, merged_at='now', base=dict(ref='main', repo=dict(id=42)))
+        self.tags = {'v1.2.3': 'c' * 40}
+        self.enterContext(patch.dict(release.env, **CONTEXT, GITHUB_EVENT_NAME='repository_dispatch',
+                                    GITHUB_REF='refs/heads/main', GITHUB_SHA=self.control, GITHUB_RUN_ATTEMPT='1',
+                                    GITHUB_EVENT_PATH='event', INFRA_BASE='d' * 40))
+        self.enterContext(patch.object(release.Path, 'read_text', side_effect=lambda: json.dumps(self.event)))
+        self.enterContext(patch.object(release, 'remote_tags', side_effect=self.tags.copy))
+        self.enterContext(patch.object(release, 'releases', return_value={}))
+        self.create = self.enterContext(patch.object(release, 'create_tag', side_effect=self.tags.__setitem__))
+        self.output = self.enterContext(patch.object(release, 'output'))
+        self.commands = self.enterContext(patch.object(release, 'run', side_effect=self.command))
+        self.enterContext(patch('builtins.print'))
+
+    def command(self, *args):
+        if args[:2] == ('gh', 'api'):
+            self.assertEqual(args[2], f'repos/example/service/commits/{self.sha}/pulls')
+            return json.dumps([self.merged])
+        if args[:2] == ('git', 'rev-parse'):
+            return self.control
+        self.assertIn(args[:2], [('git', 'merge-base'), ('git', 'diff')])
+        return ''
+
+    def test_automatic_merge_pins_the_merged_sha_even_if_main_moved_and_refuses_replay(self):
+        release.prepare()
+        self.create.assert_called_once_with('v1.2.4', self.sha)
+        self.commands.assert_any_call('git', 'merge-base', '--is-ancestor', self.sha, self.control)
+        self.assertEqual(self.output.call_args.kwargs['sha'], self.sha)
+        with self.assertRaises(ValueError):
+            release.prepare()
+        self.create.assert_called_once()
+
+    def test_out_of_order_dispatch_cannot_downgrade_a_reservation_without_a_receipt(self):
+        self.tags.update({'v1.10.0': self.control, 'v1.9.9': 'e' * 40})
+
+        def ancestry(*args):
+            if args == ('git', 'merge-base', '--is-ancestor', self.control, self.sha):
+                raise subprocess.CalledProcessError(1, args)
+            return self.command(*args)
+
+        self.commands.side_effect = ancestry
+        with self.assertRaises(subprocess.CalledProcessError):
+            release.prepare()
+        self.create.assert_not_called()
+        self.output.assert_not_called()
+
+    def test_existing_version_retry_and_explicit_rollback_do_not_reserve_tags(self):
+        self.tags['v1.2.4'] = self.control
+        release.env.update(GITHUB_EVENT_NAME='workflow_dispatch')
+        for tag, rollback in [('v1.2.4', 'false'), ('v1.2.3', 'true')]:
+            self.event = {'inputs': {'tag': tag, 'rollback': rollback}}
+            with patch.object(release, 'release_by_tag', return_value={'tag_name': tag}):
+                release.prepare()
+            self.assertEqual(self.output.call_args.kwargs['sha'], self.tags[tag])
+            self.assertEqual(self.output.call_args.kwargs['rollback'], rollback)
+        self.assertNotIn(call('git', 'merge-base', '--is-ancestor', self.control, self.tags['v1.2.3']),
+                         self.commands.call_args_list)
+        self.create.assert_not_called()
+
+    def test_main_push_requires_a_matching_merged_pr_before_creating_a_tag(self):
+        self.event = {'created': False, 'deleted': False, 'after': self.sha}
+        release.env.update(GITHUB_EVENT_NAME='push', GITHUB_SHA=self.sha)
+        match = self.merged
+        for bad in [dict(match, merged_at=None), dict(match, merge_commit_sha=self.control),
+                    dict(match, base=dict(ref='other', repo=dict(id=42))),
+                    dict(match, base=dict(ref='main', repo=dict(id=99)))]:
+            self.merged = bad
+            with self.assertRaises(ValueError):
+                release.prepare()
+        self.create.assert_not_called()
+        self.merged = match
+        release.prepare()
+        self.create.assert_called_once_with('v1.2.4', self.sha)
+
+    def test_spoofed_dispatch_and_wrong_branch_cannot_reserve_a_version(self):
+        for key, value in [('GITHUB_REF', 'refs/heads/other'), ('GITHUB_EVENT_NAME', 'pull_request_target'),
+                           ('GITHUB_RUN_ATTEMPT', '2'), ('GITHUB_REPOSITORY_ID', '99')]:
+            with patch.dict(release.env, {key: value}), self.assertRaises(ValueError):
+                release.prepare()
+        for change in [dict(action='other'), dict(client_payload=dict(sha='../refs'))]:
+            with patch.dict(self.event, change), self.assertRaises(ValueError):
+                release.prepare()
+        self.create.assert_not_called()
+
+    def test_manual_bump_still_uses_dispatch_commit_and_increment(self):
+        self.event = {'inputs': {'bump': 'minor'}}
+        release.env.update(GITHUB_EVENT_NAME='workflow_dispatch')
+        release.prepare()
+        self.create.assert_called_once_with('v1.3.0', self.control)
 
 
 class RecordTests(unittest.TestCase):

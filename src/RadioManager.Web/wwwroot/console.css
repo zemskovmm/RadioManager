@@ -142,6 +142,7 @@ summary { cursor: pointer; }
 .location-header { margin: 0 2px 14px; }
 .location-heading { display: flex; align-items: center; gap: 9px; margin-bottom: 2px; }
 .location-heading > div { min-width: 0; }
+.new-story { margin-left: auto; flex: none; font-size: 12px; font-weight: 600; }
 .location-icon { display: flex; align-items: center; justify-content: center; flex-shrink: 0; width: 31px; height: 31px; border: 1px solid #dee7fc; border-radius: 8px; background: #f0f5ff; color: var(--blue); }
 .location-header h1 { margin: 0 0 1px; color: #253047; font-size: 17px; font-weight: 700; line-height: 1.25; letter-spacing: -.4px; overflow-wrap: anywhere; }
 .location-heading small { font-size: 10px; }

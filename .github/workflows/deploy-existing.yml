@@ -21,6 +21,7 @@ jobs:
       github.ref == 'refs/heads/main'
     permissions:
       contents: write
+      pull-requests: read
       packages: write
       id-token: write
     uses: zemskovmm/RadioManager/.github/workflows/deploy-release.yml@main
